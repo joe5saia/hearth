@@ -160,6 +160,7 @@ try {
       assert(await page.getByLabel("Page options", { exact: true }).evaluate(element => element === document.activeElement), "Focus returns to entry point");
       savedTicket = submitted;
       const envelope = Schema.decodeUnknownSync(FeedbackSchema)(JSON.parse(await readFile(".amp/feedback-state/validation-envelope-v2.json", "utf8")));
+      assert("context" in envelope, "Browser submission produces a browser envelope, not an MCP one");
       assert.deepEqual(envelope.context, submitted.context);
       assert.equal(envelope.clientSubmittedAt, submitted.clientSubmittedAt);
       assert.equal(envelope.delivery.identity, null, "Local demo does not invent an authenticated user");

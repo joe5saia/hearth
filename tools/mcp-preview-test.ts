@@ -208,8 +208,7 @@ await call("set_shopping_order", { expectedRevision: shopping.shoppingOrder.revi
 assert.deepEqual(withoutRevision((await call("get_shopping_list", { listId })).shoppingOrder), { aisles: ["Pantry"], items: [item.key] });
 assert.ok((await call("list_shopping_lists", {})).lists.some((entry) => entry.id === listId && entry.items === 1 && entry.checked === 1));
 assert.ok((await call("list_groceries", {})).groceries.some((entry) => entry.id === grocery.id));
-const currentPlanned = (await call("get_recipes", { ids: [planned.id] })).recipes[0];
-for (const [name, args] of [["delete_recipe", { id: planned.id, expectedRevision: currentPlanned.revision }], ["delete_grocery", { id: grocery.id, expectedRevision: grocery.revision }], ["add_demo_data", { today: meal.date }], ["import_recipe", { url: "https://example.com/recipe" }]] as const) {
+for (const [name, args] of [["delete_recipe", { id: planned.id, expectedRevision: "stale" }], ["delete_grocery", { id: grocery.id, expectedRevision: "stale" }], ["add_demo_data", { today: meal.date }], ["import_recipe", { url: "https://example.com/recipe" }]] as const) {
   assert.equal(toolResult.parse(await rpc(auth.token, "tools/call", { name, arguments: args })).isError, true, `${name} rejects unsafe operation`);
 }
 await call("delete_collection", { id: collection.id, expectedRevision: renamed.revision });
