@@ -29,7 +29,8 @@ async function login() {
   let page: Response;
   for (let attempt = 0; ; attempt++) {
     page = await request(`/authorize?${query}`, { headers: accessHeaders });
-    if (![302, 403].includes(page.status) || attempt === 11) break;
+    // A just-created MCP Preview can also answer 404 before its routes and Access settle.
+    if (![302, 403, 404].includes(page.status) || attempt === 11) break;
     await page.body?.cancel();
     await new Promise((resolve) => setTimeout(resolve, 5000));
   }
