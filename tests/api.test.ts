@@ -1788,6 +1788,8 @@ describe("real Worker with disposable SQLite D1", () => {
     expect((await send(`groceries/${encodeURIComponent(product.id)}`, "DELETE", "")).status).toBe(200);
     expect(await membership()).toBeNull();
     const late = await add([{ groceryId: product.id }]);
+    // Read now: Miniflare cancels an unread dispatchFetch body once its inner Response is garbage-collected.
+    const lateBody: unknown = await late.json();
     expect((await patch({ checked: 1 })).status).toBe(400);
     const orphan = await membership();
     expect((await put("groceries", product)).status).toBe(200);
@@ -1795,7 +1797,7 @@ describe("real Worker with disposable SQLite D1", () => {
     expect(orphan).toBeNull();
     expect(revived).toBeNull();
     expect(late.status).toBe(400);
-    expect(await late.json()).toEqual({
+    expect(lateBody).toEqual({
       error:
         "Some of those groceries no longer exist. Refresh the groceries before adding them; no items were added.",
     });

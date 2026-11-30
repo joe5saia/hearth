@@ -417,14 +417,24 @@ export async function previewFetch(
 async function smoke(name: string): Promise<void> {
   const directory = resolve(stateRoot, name);
   const { url } = previewStateSchema.parse(JSON.parse(await readFile(resolve(directory, "preview.json"), "utf8")));
+  // New Access apps (the gate and the install-file bypass) reach edges at different times,
+  // so anonymous probes poll for about a minute before a wrong status fails the smoke check.
+  const anonymousFetch = async (path: string, expected: readonly number[], method = "GET") => {
+    for (let attempt = 0; ; attempt++) {
+      const response = await fetch(url + path, { method, redirect: "manual" });
+      if (expected.includes(response.status) || attempt >= 11) return response;
+      await response.body?.cancel();
+      await new Promise((done) => setTimeout(done, 5_000));
+    }
+  };
   for (const path of ["/", "/api/household", "/brand/", "/favicon.ico", "/icons/favicon-32.png", "/icons/missing.png", "/apple-touch-icon.png/private", "/site.webmanifest/private"]) {
-    const anonymous = await fetch(url + path, { redirect: "manual" });
+    const anonymous = await anonymousFetch(path, [302, 401, 403]);
     if (![302, 401, 403].includes(anonymous.status))
       throw new Error(`Unauthenticated ${path} returned ${anonymous.status}`);
     await anonymous.body?.cancel();
   }
   for (const path of publicInstallPaths) {
-    const asset = await fetch(url + path, { redirect: "manual" });
+    const asset = await anonymousFetch(path, [200]);
     if (asset.status !== 200) throw new Error(`Public installation file ${path} returned ${asset.status}`);
     if (path.endsWith(".png")) {
       const bytes = Buffer.from(await asset.arrayBuffer());
@@ -438,9 +448,10 @@ async function smoke(name: string): Promise<void> {
         throw new Error("Public manifest identity or icon URLs are incorrect.");
       }
     }
-    const head = await fetch(url + path, { method: "HEAD", redirect: "manual" });
+    const head = await anonymousFetch(path, [200], "HEAD");
     if (head.status !== 200) throw new Error(`Public HEAD ${path} returned ${head.status}`);
-    const write = await fetch(url + path, { method: "POST", redirect: "manual" });
+    // The Worker refuses every write to these files, so retrying this POST cannot change data.
+    const write = await anonymousFetch(path, [403], "POST");
     if (write.status !== 403) throw new Error(`Public POST ${path} returned ${write.status}`);
     await write.body?.cancel();
   }
