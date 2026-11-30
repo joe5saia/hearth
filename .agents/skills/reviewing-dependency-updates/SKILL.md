@@ -94,7 +94,7 @@ Run these checks on the branch, and read the output of each:
 3. For an npm update, a smoke check of a Cloudflare Preview (README, "On-demand Cloudflare Previews"):
    1. `npx task preview -- up`. It builds the branch, applies the migrations to an isolated D1 seeded from production, deploys a native Worker Preview, smoke-tests it, and prints its URL.
    2. `npx task preview -- test`.
-   3. When the update touches the MCP Worker (`@modelcontextprotocol/server`, `@cloudflare/workers-oauth-provider`, `jose`, `zod`, or `src/mcp-worker.ts`), also run `npx task mcp:preview -- up`, then `npx task mcp:preview:test`.
+   3. When the update touches the MCP Worker (`@modelcontextprotocol/server`, `@cloudflare/workers-oauth-provider`, `jose`, `zod`, or `src/mcp-worker.ts`), start a fresh `npx task mcp:preview -- up --empty`, then run `npx task mcp:preview:test`. The test writes evaluation fixtures; `--empty` never clears an existing database.
    4. `npx task preview -- down` (and `npx task mcp:preview -- down` if you made one), also when the deploy or the smoke check failed. Then check with `npx task preview -- list` that nothing of this thread is left.
 4. For a GitHub Actions update, the CI run of the pull request is the smoke check. Its `check` job uses each action that the deploy job uses.
 5. Wait until each check on the head commit of the pull request has passed: `gh pr checks <n> --watch`.

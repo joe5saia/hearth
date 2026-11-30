@@ -125,6 +125,8 @@ tasks:
     cmds: ["npm run lint -- {{.CLI_ARGS}}"]
   test:
     desc: Run local integration smoke tests (optional -- test paths or Vitest flags)
+    env:
+      MINIFLARE_ASSERT_BODIES_CONSUMED: "true"
     cmds: ["npm test -- {{.CLI_ARGS}}"]
   recipes:import:smoke:
     desc: Live non-NYT URL import/save round-trips in disposable Worker/D1 (-- private-sources.json private-report.json)

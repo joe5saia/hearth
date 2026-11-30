@@ -1,12 +1,14 @@
 import { beforeAll, afterAll, expect, it } from "vitest";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { rolldown } from "rolldown";
-import { readFile } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import { generateKeyPair, exportJWK, SignJWT, type JWTPayload } from "jose";
 import { z } from "zod";
 import { CallToolRequestParamsSchema, CallToolResultSchema } from "@modelcontextprotocol/core";
 import { Schema } from "effect";
 import { CollectionSchema, RecipeSchema, RecipeId } from "../src/domain.ts";
+import { checkHousehold } from "../tools/mcp-preview-test";
+import { bufferResponse } from "./fixtures/test-worker";
 
 const CollectionsOutput = Schema.Struct({ collections: Schema.Array(CollectionSchema) });
 
@@ -59,23 +61,25 @@ async function request(
 
   if (params.name) headers.set("Mcp-Name", params.name);
 
-  return service.fetch(targetOrigin + path, {
-    method: "POST",
-    headers: Object.fromEntries(headers),
-    body: JSON.stringify({
-      jsonrpc: "2.0",
-      id: 1,
-      method,
-      params: {
-        ...params,
-        _meta: {
-          "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-          "io.modelcontextprotocol/clientInfo": { name: "eval-smoke", version: "1" },
-          "io.modelcontextprotocol/clientCapabilities": {},
+  return service
+    .fetch(targetOrigin + path, {
+      method: "POST",
+      headers: Object.fromEntries(headers),
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method,
+        params: {
+          ...params,
+          _meta: {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo": { name: "eval-smoke", version: "1" },
+            "io.modelcontextprotocol/clientCapabilities": {},
+          },
         },
-      },
-    }),
-  });
+      }),
+    })
+    .then(bufferResponse);
 }
 
 beforeAll(async () => {
@@ -98,7 +102,8 @@ beforeAll(async () => {
     const script = output.output.find((item) => item.type === "chunk");
 
     if (!script || script.type !== "chunk") throw new Error("Bundle missing");
-    workers.push({
+
+    const config = {
       name,
       modules: true,
       script: script.code,
@@ -116,40 +121,47 @@ beforeAll(async () => {
         req.url === `${issuer}/jwks.json`
           ? Response.json(publicKeys)
           : new Response("Not found", { status: 404 }),
-    });
+    };
+
+    workers.push(config);
+
+    if (name === "preview")
+      workers.push({
+        ...config,
+        name: "contracts",
+        d1Databases: { DB: "contract-database" },
+      });
   }
 
   worker = new Miniflare(convertV4MiniflareOptions({ workers }));
-  const db = await worker.getD1Database("DB", "preview");
 
-  for (const file of [
-    "0001_initial.sql",
-    "0002_recipe_rating.sql",
-    "0003_collections.sql",
-    "0004_groceries.sql",
-    "0005_ingredient_matching.sql",
-    "0006_meal_notes.sql",
-    "0007_shopping_membership.sql",
-    "0008_grocery_delete_unlink.sql",
-    "0010_shopping_packages.sql",
-    "0011_meal_recipes.sql",
-    "0012_entity_revisions.sql",
-    "0013_photos.sql",
-    "0014_detached_meals.sql",
-    "0015_shopping_lists.sql",
-  ]) {
-    const sql = await readFile(`migrations/${file}`, "utf8");
-    await db.batch(
-      sql
-        .replace(/^--.*$/gm, "")
-        .split(/;\s*\n(?=CREATE|INSERT|DROP|ALTER|UPDATE)|;\s*$/)
-        .filter((statement) => statement.trim())
-        .map((statement) => db.prepare(statement)),
-    );
+  for (const name of ["preview", "contracts"]) {
+    const db = await worker.getD1Database("DB", name);
+
+    for (const file of (await readdir("migrations")).filter((name) => name.endsWith(".sql")).sort()) {
+      const sql = await readFile(`migrations/${file}`, "utf8");
+      await db.batch(
+        sql
+          .replace(/^--.*$/gm, "")
+          .split(/;\s*\n(?=CREATE|INSERT|DROP|ALTER|UPDATE)|;\s*$/)
+          .filter((statement) => statement.trim())
+          .map((statement) => db.prepare(statement)),
+      );
+    }
   }
 }, 30000);
 
 afterAll(async () => worker?.dispose());
+
+it("runs the Preview household contract probes against an isolated Worker and D1", async () => {
+  const bearer = await sign();
+  await checkHousehold(async (method, params) => {
+    const response = await request(bearer, method, params, "/eval/mcp", "contracts");
+    expect(response.status).toBe(200);
+
+    return z.object({ result: z.object({}).passthrough() }).parse(await response.json()).result;
+  }, false);
+});
 
 it("lets separate authorized eval threads discover collections and patch recipes through real D1", async () => {
   const first = await sign();
@@ -239,8 +251,12 @@ it("lets separate authorized eval threads discover collections and patch recipes
 
 it("rejects invalid identities before writes, fails closed without policy, and leaves production OAuth intact", async () => {
   const db = await worker.getD1Database("DB", "preview");
+  await db
+    .prepare(
+      "INSERT INTO recipes(id,title,description,servings,minutes,category,photo,source,ingredients,instructions) VALUES('identity-control','Control','',1,1,'','','','[]','[]')",
+    )
+    .run();
   const before = (await db.prepare("SELECT * FROM recipes ORDER BY id").all()).results;
-  const firstRecipe = Schema.decodeUnknownSync(Schema.Struct({ id: RecipeId }))(before[0]);
 
   const invalid = [
     "",
@@ -261,7 +277,7 @@ it("rejects invalid identities before writes, fails closed without policy, and l
   for (const bearer of invalid) {
     const denied = await request(bearer, "tools/call", {
       name: "update_recipes",
-      arguments: { updates: [{ id: firstRecipe.id, changes: { title: "Must not persist" } }] },
+      arguments: { updates: [{ id: "identity-control", changes: { title: "Must not persist" } }] },
     });
 
     expect(denied.status).toBe(401);

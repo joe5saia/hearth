@@ -1,5 +1,6 @@
 import { beforeAll, beforeEach, afterAll, expect, it } from "vitest";
-import { Miniflare, convertV4MiniflareOptions, type V4WorkerdStructuredLog } from "miniflare";
+import { convertV4MiniflareOptions, type V4WorkerdStructuredLog } from "miniflare";
+import { TestWorker as Miniflare } from "./fixtures/test-worker";
 import { rolldown } from "rolldown";
 import { readFile, readdir } from "node:fs/promises";
 import { Schema } from "effect";
@@ -18,6 +19,14 @@ let peakCalls = 0;
 let beforeSelect: (() => Promise<void>) | undefined;
 
 let modelGate: Promise<void> | undefined;
+
+let delayedModel: Promise<void> | undefined;
+
+function delayModel(ms: number) {
+  delayedModel = new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+  return delayedModel;
+}
 
 const seen = new Set<string>();
 
@@ -261,9 +270,9 @@ beforeAll(async () => {
             await modelGate;
 
             if (mode === "deadline" && (await request.clone().text()).includes("Slow onion"))
-              await new Promise((resolve) => setTimeout(resolve, 12_000));
+              await delayModel(12_000);
 
-            if (mode === "cancel") await new Promise((resolve) => setTimeout(resolve, 200));
+            if (mode === "cancel") await delayModel(200);
 
             if (mode === "concurrency") {
               peakCalls = Math.max(peakCalls, ++activeCalls);
@@ -276,7 +285,7 @@ beforeAll(async () => {
             if (mode === "private-invalid-json") return new Response("private-model-response-secret");
 
             if (request.url.endsWith("llama-3.2-3b-instruct")) {
-              if (mode === "timeout") await new Promise((resolve) => setTimeout(resolve, 16_000));
+              if (mode === "timeout") await delayModel(16_000);
 
               if (mode === "partial") {
                 const input = Schema.decodeUnknownSync(
@@ -415,6 +424,7 @@ beforeEach(async () => {
   peakCalls = 0;
   beforeSelect = undefined;
   modelGate = undefined;
+  delayedModel = undefined;
   seen.clear();
   histories.length = 0;
   logs.length = 0;
@@ -680,7 +690,8 @@ it("persists completed background decisions when slow inference exceeds the dead
   const expected = [{ ...input.ingredients[0], groceryItemId: "white" }, input.ingredients[1]];
   expect((await state()).recipes.find((entry) => entry.id === input.id)?.ingredients).toEqual(expected);
   // The late upstream response must not write after the partial result has committed.
-  await new Promise((resolve) => setTimeout(resolve, 5000));
+  expect(delayedModel).toBeDefined();
+  await delayedModel;
   expect((await state()).recipes.find((entry) => entry.id === input.id)?.ingredients).toEqual(expected);
 }, 30_000);
 
@@ -810,7 +821,8 @@ it.each(["http", "mcp"])(
     await expect.poll(() => logs.some((entry) => entry.message === "test_model_aborted")).toBe(true);
     // Wait beyond the upstream response. Cancellation must stop selection and persistence,
     // not merely stop the transport from delivering the result.
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(delayedModel).toBeDefined();
+    await delayedModel;
     expect(calls).toBe(1);
     expect((await state()).recipes[0].ingredients).toEqual(recipe.ingredients);
     const db = await worker.getD1Database("DB");
@@ -1079,7 +1091,8 @@ it("times out inference without persisting a late response and retries the ingre
     reason: "timeout",
   });
   // Let the deliberately slow upstream finish; its late result must not reach D1.
-  await new Promise((resolve) => setTimeout(resolve, 1_200));
+  expect(delayedModel).toBeDefined();
+  await delayedModel;
   expect((await state()).recipes[0].ingredients).toEqual(recipe.ingredients);
   const db = await worker.getD1Database("DB");
   expect(await db.prepare("SELECT COUNT(*) AS count FROM ingredient_match_cache").first("count")).toBe(0);

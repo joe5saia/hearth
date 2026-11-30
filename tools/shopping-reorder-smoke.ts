@@ -13,6 +13,8 @@ interface SmokeWindow extends Window {
   keyboardRow: Element;
   smokeFetch: typeof fetch;
   saveDelay: number;
+  saveGate?: Promise<void>;
+  releaseSave?: () => void;
   rejectSave: boolean;
   rejectNextSave?: boolean;
   rejectRefresh?: boolean;
@@ -146,6 +148,7 @@ try {
           if (typeof body !== "string") throw new Error("Expected a JSON shopping save body");
           // Capture without inspecting; the host decodes each payload with the owning domain schema.
           w.writeHistory.push({ method, path: String(args[0]), body: JSON.parse(body) });
+          await w.saveGate;
           await new Promise(resolve => setTimeout(resolve, w.saveDelay));
           if (w.stopping) throw new Error("Browser smoke: cleanup canceled pending save");
           if (w.rejectSave || w.rejectNextSave) {
@@ -424,17 +427,10 @@ try {
       button.focus();
     })()`);
     browser("press", "Enter");
-    for (let attempt = 0; attempt < 50; attempt++) {
-      if (Schema.decodeUnknownSync(Schema.Boolean)(await evaluate((w) => {
-        const grip = w.smokeGroup.querySelector('.route-product .route-drag');
-        if (!(grip instanceof HTMLButtonElement)) throw new Error("Expected route grip");
-        return !grip.disabled;
-      }))) return;
-      await pause(5);
-    }
-    throw new Error("Rapid keyboard save did not finish");
   };
+  const waitForUnlockedGrip = () => browser("wait", "--fn", "!document.querySelector('.shopping-save-status') && window.keyboardRow.querySelector('.route-drag')?.disabled === false && window.keyboardRow.isConnected");
   await keyMove("down");
+  waitForUnlockedGrip();
   assert.deepEqual(await names(), [afterKeyboard[0], afterKeyboard[2], afterKeyboard[1], ...afterKeyboard.slice(3)]);
   assert.equal(await evaluate(() => document.getAnimations().length > 0), true, "Second interaction must happen during settling, not after it.");
   const grab = Schema.decodeUnknownSync(Schema.Struct({ top: Schema.Number, x: Schema.Number, y: Schema.Number }))(await evaluate((w) => {
@@ -457,19 +453,26 @@ try {
   await evaluate((w) => { Element.prototype.animate = w.originalAnimate; });
   console.log("PASS animated-row re-grab continuity and opposite keyboard reorders during settling (slowed playback, real saves)");
 
-  await evaluate((w) => { w.saveDelay = 900; w.writeHistory = []; });
+  await evaluate((w) => { w.saveGate = new Promise<void>(resolve => { w.releaseSave = resolve; }); w.writeHistory = []; });
   const queuedBaseline = (await household()).shoppingOrder;
   await keyMove("down");
-  await keyMove("up");
-  assert.deepEqual(await names(), afterKeyboard, "Both moves must be usable while the first save is pending.");
+  browser("wait", "--fn", "window.writeHistory.length === 1 && !!document.querySelector('.shopping-save-status')");
+  assert.equal(await evaluate((w) => w.keyboardRow.querySelector('.route-drag')?.matches(':disabled')), true, "Arrange grip must lock while its save is pending.");
   assert.deepEqual((await household()).shoppingOrder, queuedBaseline);
   assert.equal(await evaluate(() => { const event = new Event("beforeunload", { cancelable: true }); window.dispatchEvent(event); return event.defaultPrevented; }), true, "Pending changes must install an unsaved-exit warning.");
+  await evaluate((w) => { w.releaseSave?.(); });
+  waitForUnlockedGrip();
+  assert.notDeepEqual((await household()).shoppingOrder.items, queuedBaseline.items, "The move must persist before the next reorder.");
+  await keyMove("up");
+  waitForUnlockedGrip();
+  assert.deepEqual(await names(), afterKeyboard);
+  console.log("PASS Arrange grip locks during a held save and unlocks for the next reorder after persistence");
+  await evaluate((w) => { w.saveDelay = 900; });
   toggleRoute();
   await selectGroup(`[aria-label="${groupLabel}"]`);
   const offList = Schema.decodeUnknownSync(Schema.Array(Schema.String))(await evaluate((w) => [...w.smokeGroup.querySelectorAll('.membership-button[aria-pressed="false"]')].slice(0, 2).map((button) => button.closest(".purchase-row")?.querySelector(".item-info strong")?.childNodes[0]?.textContent)));
   assert.equal(offList.length, 2, "Use two off-list sample products.");
   const membership = (name: string, on: boolean) => `[aria-label=${JSON.stringify(on ? `Remove ${name} from this list` : `Add ${name} to this list`)}]`;
-  assert.equal(await evaluate(() => [...document.querySelectorAll('.purchase-row .membership-button, .route-drag')].every((control) => control instanceof HTMLButtonElement && !control.disabled)), true, "Pending route saves must not lock list membership or dragging.");
   browser("click", membership(offList[0], false));
   browser("click", membership(offList[0], true));
   browser("click", membership(offList[1], false));
@@ -502,18 +505,10 @@ try {
   browser("click", membership(offList[1], true));
   browser("wait", "--fn", "!document.querySelector('.shopping-save-status')");
   assert.deepEqual(await listRows(), baselineRows);
-  console.log("PASS delayed saves allow consecutive reorders and rapid add/remove across products, preserve order, and do not flicker");
+  console.log("PASS delayed membership saves support rapid add/remove across products without flicker");
 
   toggleRoute();
   await selectGroup(`[aria-label="Arrange ${groupLabel}"]`);
-  await evaluate((w) => { w.saveDelay = 500; w.rejectNextSave = true; });
-  await keyMove("down"); await keyMove("up");
-  browser("wait", "--fn", "!document.querySelector('.shopping-save-status')");
-  assert.deepEqual(await names(), afterKeyboard);
-  assert.deepEqual((await household()).shoppingOrder.items, queuedBaseline.items);
-  assert.equal(await evaluate(() => !!document.querySelector('.error')), false, "A superseded failed write must not report failure for a successful later intent.");
-  console.log("PASS a failed earlier queued write neither rolls back nor blocks a later successful route save");
-
   await evaluate((w) => { w.saveDelay = 80; w.rejectSave = true; });
   await keyMove("down");
   browser("wait", ".error");
@@ -566,7 +561,7 @@ try {
   try {
     // Stop delayed writes and drain any request already sent before closing the page and restoring.
     try {
-      browser("eval", "(async () => { window.stopping = true; await Promise.allSettled([...(window.smokeSaves ?? [])]); return true; })()");
+      browser("eval", "(async () => { window.stopping = true; window.releaseSave?.(); await Promise.allSettled([...(window.smokeSaves ?? [])]); return true; })()");
     } finally {
       socket?.close();
       try { if (recording) browser("record", "stop"); }

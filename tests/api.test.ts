@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, expectTypeOf, it } from "vitest";
-import { Miniflare, convertV4MiniflareOptions } from "miniflare";
+import { convertV4MiniflareOptions } from "miniflare";
+import { TestWorker as Miniflare } from "./fixtures/test-worker";
 import { rolldown } from "rolldown";
 import { readFile, readdir } from "node:fs/promises";
 import { createHash, createHmac } from "node:crypto";

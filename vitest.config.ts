@@ -1,4 +1,4 @@
 import { defineConfig } from "vitest/config";
 
-/** Discovers the repository's local integration smoke suites without deploying cloud resources. */
-export default defineConfig({ test: { include: ["tests/**/*.test.ts"] } });
+/** Shuffle local integration cases so CI exercises isolation; replay the seed printed by Vitest. */
+export default defineConfig({ test: { include: ["tests/**/*.test.ts"], sequence: { shuffle: true } } });

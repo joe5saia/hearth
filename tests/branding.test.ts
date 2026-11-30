@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
-import { Miniflare, convertV4MiniflareOptions } from "miniflare";
+import { convertV4MiniflareOptions } from "miniflare";
+import { TestWorker as Miniflare } from "./fixtures/test-worker";
 import { rolldown } from "rolldown";
 
 let worker: Miniflare;

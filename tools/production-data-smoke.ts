@@ -130,7 +130,7 @@ try {
   const checkout = async (name: string) => {
     const path = resolve(scratch, name);
     await mkdir(path, { mode: 0o700 });
-    for (const file of ["Taskfile.yml", "package.json", "cloudflare.config.ts", ".agents/resume", "tools/production-data.ts", "tools/preview.ts", "src/install-assets.ts", "migrations"]) {
+    for (const file of ["Taskfile.yml", "package.json", "cloudflare.config.ts", ".agents/resume", "tools/production-data.ts", "tools/preview.ts", "tools/readiness.ts", "src/install-assets.ts", "migrations"]) {
       const target = resolve(path, file);
       await mkdir(resolve(target, ".."), { recursive: true });
       await cp(resolve(file), target, { recursive: true });

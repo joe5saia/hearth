@@ -1,8 +1,9 @@
-import { beforeAll, afterAll, expect, it } from "vitest";
-import { Miniflare, convertV4MiniflareOptions } from "miniflare";
+import { beforeAll, beforeEach, afterEach, expect, it } from "vitest";
+import { convertV4MiniflareOptions } from "miniflare";
+import { TestWorker as Miniflare } from "./fixtures/test-worker";
 import { rolldown } from "rolldown";
 import { parseAst } from "rolldown/parseAst";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { generateKeyPair, exportJWK, SignJWT } from "jose";
 import { Option, Schema } from "effect";
 import { createHmac } from "node:crypto";
@@ -28,6 +29,8 @@ import {
 } from "@modelcontextprotocol/core";
 
 let worker: Miniflare;
+
+let startWorker: () => Miniflare;
 
 let assertion: string;
 
@@ -456,106 +459,97 @@ beforeAll(async () => {
   const script = output.output.find((o) => o.type === "chunk");
 
   if (!script || script.type !== "chunk") throw new Error("Bundle missing");
-  worker = new Miniflare(
-    convertV4MiniflareOptions({
-      workers: [
-        {
-          name: "mcp",
-          modules: true,
-          script: script.code,
-          compatibilityDate: "2026-09-08",
-          compatibilityFlags: ["nodejs_compat", "global_fetch_strictly_public"],
-          d1Databases: ["DB"],
-          kvNamespaces: ["OAUTH_KV"],
-          bindings: {
-            MCP_ORIGIN: origin,
-            ACCESS_AUD: "mcp-test",
-            PREVIEW_CLIENT_ID: "preview-test.access",
-            AXIOM_TOKEN: "disposable-mcp-ingestion",
-            AXIOM_EVENTS_DATASET: "mcp-smoke-events",
-            AXIOM_TRACES_DATASET: "mcp-smoke-traces",
-            FEEDBACK_WEBHOOK_URL: "https://intake.example.test/tickets",
-            FEEDBACK_SIGNING_KEY: "disposable-mcp-feedback-signing-key",
-          },
-          outboundService: async (req) => {
-            if (req.url === "https://intake.example.test/tickets") {
-              intake.push({ body: await req.text(), signature: req.headers.get("X-Hearth-Signature") });
+  startWorker = () =>
+    new Miniflare(
+      convertV4MiniflareOptions({
+        workers: [
+          {
+            name: "mcp",
+            modules: true,
+            script: script.code,
+            compatibilityDate: "2026-09-08",
+            compatibilityFlags: ["nodejs_compat", "global_fetch_strictly_public"],
+            d1Databases: ["DB"],
+            kvNamespaces: ["OAUTH_KV"],
+            bindings: {
+              MCP_ORIGIN: origin,
+              ACCESS_AUD: "mcp-test",
+              PREVIEW_CLIENT_ID: "preview-test.access",
+              AXIOM_TOKEN: "disposable-mcp-ingestion",
+              AXIOM_EVENTS_DATASET: "mcp-smoke-events",
+              AXIOM_TRACES_DATASET: "mcp-smoke-traces",
+              FEEDBACK_WEBHOOK_URL: "https://intake.example.test/tickets",
+              FEEDBACK_SIGNING_KEY: "disposable-mcp-feedback-signing-key",
+            },
+            outboundService: async (req) => {
+              if (req.url === "https://intake.example.test/tickets") {
+                intake.push({ body: await req.text(), signature: req.headers.get("X-Hearth-Signature") });
 
-              return new Response(null, { status: intakeStatus });
-            }
+                return new Response(null, { status: intakeStatus });
+              }
 
-            if (["api.axiom.co", "us-east-1.aws.edge.axiom.co"].includes(new URL(req.url).hostname)) {
-              const body = await req.text();
-              telemetryPayloads.push(body);
+              if (["api.axiom.co", "us-east-1.aws.edge.axiom.co"].includes(new URL(req.url).hostname)) {
+                const body = await req.text();
+                telemetryPayloads.push(body);
 
-              if (new URL(req.url).pathname.startsWith("/v1/ingest/"))
-                telemetryEvents.push(
-                  ...Schema.decodeUnknownSync(
-                    Schema.Array(
-                      Schema.Record(
-                        Schema.String,
-                        Schema.Union([Schema.String, Schema.Number, Schema.Boolean]),
+                if (new URL(req.url).pathname.startsWith("/v1/ingest/"))
+                  telemetryEvents.push(
+                    ...Schema.decodeUnknownSync(
+                      Schema.Array(
+                        Schema.Record(
+                          Schema.String,
+                          Schema.Union([Schema.String, Schema.Number, Schema.Boolean]),
+                        ),
                       ),
-                    ),
-                  )(JSON.parse(body)),
-                );
+                    )(JSON.parse(body)),
+                  );
 
-              return Response.json({ ingested: 1, failed: 0 });
-            }
+                return Response.json({ ingested: 1, failed: 0 });
+              }
 
-            if (new URL(req.url).hostname === "cloudflare-dns.com")
-              return Response.json({ Status: 0, Answer: [{ type: 1, data: "1.1.1.1" }] });
+              if (new URL(req.url).hostname === "cloudflare-dns.com")
+                return Response.json({ Status: 0, Answer: [{ type: 1, data: "1.1.1.1" }] });
 
-            if (
-              req.url === "https://cooking.nytimes.com/recipes/1021434-coq-au-vin" ||
-              req.url === "https://recipes.example.com/coq-au-vin"
-            )
-              return new Response(await readFile("tests/fixtures/nyt-coq-au-vin.html", "utf8"));
+              if (
+                req.url === "https://cooking.nytimes.com/recipes/1021434-coq-au-vin" ||
+                req.url === "https://recipes.example.com/coq-au-vin"
+              )
+                return new Response(await readFile("tests/fixtures/nyt-coq-au-vin.html", "utf8"));
 
-            if (req.url === "https://cooking.nytimes.com/recipes/999-redirect")
-              return new Response(null, {
-                status: 302,
-                headers: { Location: "https://127.0.0.1/private" },
-              });
+              if (req.url === "https://cooking.nytimes.com/recipes/999-redirect")
+                return new Response(null, {
+                  status: 302,
+                  headers: { Location: "https://127.0.0.1/private" },
+                });
 
-            if (req.url === "https://saiaai.cloudflareaccess.com/cdn-cgi/access/certs")
-              return Response.json(publicKeys);
+              if (req.url === "https://saiaai.cloudflareaccess.com/cdn-cgi/access/certs")
+                return Response.json(publicKeys);
 
-            if (req.url === clientId)
-              return Response.json({
-                client_id: clientId,
-                client_name: "Test client",
-                redirect_uris: [redirectUri],
-                token_endpoint_auth_method: "none",
-                grant_types: ["authorization_code", "refresh_token"],
-                response_types: ["code"],
-              });
+              if (req.url === clientId)
+                return Response.json({
+                  client_id: clientId,
+                  client_name: "Test client",
+                  redirect_uris: [redirectUri],
+                  token_endpoint_auth_method: "none",
+                  grant_types: ["authorization_code", "refresh_token"],
+                  response_types: ["code"],
+                });
 
-            return new Response("Not found", { status: 404 });
+              return new Response("Not found", { status: 404 });
+            },
           },
-        },
-      ],
-    }),
-  );
+        ],
+      }),
+    );
+}, 30000);
+
+beforeEach(async () => {
+  intakeStatus = 200;
+  telemetryPayloads.length = telemetryEvents.length = intake.length = 0;
+  worker = startWorker();
   const db = await worker.getD1Database("DB");
 
-  for (const file of [
-    "0001_initial.sql",
-    "0002_recipe_rating.sql",
-    "0003_collections.sql",
-    "0004_groceries.sql",
-    "0005_ingredient_matching.sql",
-    "0006_meal_notes.sql",
-    "0007_shopping_membership.sql",
-    "0008_grocery_delete_unlink.sql",
-    "0009_feedback.sql",
-    "0010_shopping_packages.sql",
-    "0011_meal_recipes.sql",
-    "0012_entity_revisions.sql",
-    "0013_photos.sql",
-    "0014_detached_meals.sql",
-    "0015_shopping_lists.sql",
-  ]) {
+  for (const file of (await readdir("migrations")).filter((name) => name.endsWith(".sql")).sort()) {
     const sql = await readFile(`migrations/${file}`, "utf8");
     await db.batch(
       sql
@@ -569,7 +563,7 @@ beforeAll(async () => {
   token = await login();
 }, 30000);
 
-afterAll(async () => worker?.dispose());
+afterEach(async () => worker?.dispose());
 
 it("allows OAuth grants for only the configured preview service and rejects unrelated identities", async () => {
   const sign = (claims: { sub: string; common_name?: string; email?: string }) =>
@@ -2172,15 +2166,6 @@ it("does not derive shopping needs from scaled meals and seeds only an empty hou
   expect((await success("list_shopping_lists", {})).lists).toEqual([]);
   await success("delete_meal", { id: meal.id });
   await success("delete_recipe", { id: large.id });
-
-  // Earlier legacy scenarios deliberately leave recipes; remove them through the public tools.
-  while (true) {
-    const { recipes } = await success("search_recipes", {});
-
-    if (!recipes.length) break;
-
-    for (const recipe of recipes) await success("delete_recipe", { id: recipe.id });
-  }
 
   // 2033-04-04 is Monday; samples are placed in the containing Saturday–Friday week.
   await success("add_demo_data", { today: "2033-04-04" });

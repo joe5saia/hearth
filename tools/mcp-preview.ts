@@ -9,6 +9,7 @@ import { workerRuntime } from "../cloudflare.config.ts";
 import { Cloudflare, previewName, appInventorySchema, sourceAuthSchema } from "./preview.ts";
 import { ampIdentity } from "./mcp-eval.ts";
 import { initializePreviewSeed, previewSeedPending, seedPreview } from "./production-data.ts";
+import { waitForAbsence } from "./readiness.ts";
 
 const directory = resolve(".wrangler/mcp-preview");
 const statePath = resolve(directory, "state.json");
@@ -38,7 +39,7 @@ export async function removeMcpPreview(api: Cloudflare, state: State) {
     const schema = key === "uuid" ? z.object({ uuid: z.string() }).transform((item) => item.uuid) : z.object({ id: z.string() }).transform((item) => item.id);
     const exists = async () => (await api.list(path, schema)).includes(id);
     if (await exists()) await api.request(`${path}/${id}`, z.unknown(), "DELETE");
-    if (await exists()) throw new Error(`Resource still exists at ${path}; retry cleanup after deletion propagates.`);
+    await waitForAbsence(path, exists);
   };
   if (await parentExists()) await removeListed(`${parentPath}/previews`, state.preview);
   await removeListed("/access/apps", state.app);
@@ -46,7 +47,7 @@ export async function removeMcpPreview(api: Cloudflare, state: State) {
   await removeListed("/d1/database", state.db, "uuid");
   await removeListed("/storage/kv/namespaces", state.kv);
   if (await parentExists()) await api.request(parentPath, z.unknown(), "DELETE");
-  if (await parentExists()) throw new Error("Parent Worker still exists; retry cleanup after deletion propagates.");
+  await waitForAbsence("Parent Worker", parentExists);
 }
 
 async function main() {

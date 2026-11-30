@@ -8,6 +8,7 @@ import { z } from "zod";
 import { workerRuntime } from "../cloudflare.config.ts";
 import { publicInstallPaths } from "../src/install-assets.ts";
 import { initializePreviewSeed, previewSeedPending, seedPreview } from "./production-data.ts";
+import { readyGet, readyInstallMethod, waitForAbsence } from "./readiness.ts";
 
 const prefix = "hearth-preview-";
 const stateRoot = resolve(".wrangler/hearth-previews");
@@ -193,9 +194,7 @@ export class Previews {
     const preview = inventory.previews.find((p) => p.name === name);
     // Keep Access and D1 intact if Preview deletion fails. Never unprotect a live deployment.
     if (preview) await this.api.request(`${this.path}/${preview.id}`, z.unknown(), "DELETE");
-    if ((await this.api.list(this.path, previewSchema)).some((p) => p.name === name)) {
-      throw new Error("Preview still exists; retry teardown after deletion propagates.");
-    }
+    await waitForAbsence(name, async () => (await this.api.list(this.path, previewSchema)).some((p) => p.name === name));
     for (const db of inventory.databases.filter((r) => r.name === prefix + name)) {
       await this.api.request(`/d1/database/${db.uuid}`, z.unknown(), "DELETE");
     }
@@ -205,7 +204,7 @@ export class Previews {
     for (const token of inventory.tokens.filter((r) => r.name === prefix + name)) {
       await this.api.request(`/access/service_tokens/${token.id}`, z.unknown(), "DELETE");
     }
-    if (this.names(await this.inventory()).includes(name)) throw new Error("Cleanup incomplete; retry down.");
+    await waitForAbsence(name, async () => this.names(await this.inventory()).includes(name));
     await rm(resolve(stateRoot, name), { recursive: true, force: true });
     console.log(`Deleted ${name}: Preview, D1, Access application, service token, local credentials.`);
   }
@@ -354,7 +353,7 @@ export async function up(
       deployment: deployed.id,
       expires: new Date(expiresAt(name)).toISOString(),
     });
-    await verify(name);
+    await verify(name, performance.now() + 60_000);
     console.log(
       JSON.stringify(
         { name, url, deployment: deployed.id, expires: new Date(expiresAt(name)).toISOString() },
@@ -374,18 +373,13 @@ export async function up(
   }
 }
 
-/**
- * Sends local service credentials only to the saved origin; retries only Access rejections.
- * @param transport Must honor manual redirects to avoid forwarding service credentials.
- * @param wait Delays between Access propagation checks, never ambiguous write failures.
- */
+/** Sends credentials only to the saved origin. Only a provisioning GET can wait for readiness. */
 export async function previewFetch(
   name: string,
   path: string,
   method = "GET",
   body?: string,
-  transport = fetch,
-  wait = () => new Promise<void>((done) => setTimeout(done, 5_000)),
+  readinessDeadline?: number,
 ): Promise<Response> {
   if (!path.startsWith("/") || path.startsWith("//")) throw new Error("Use an absolute path, not a URL.");
   const directory = resolve(stateRoot, name);
@@ -394,38 +388,18 @@ export async function previewFetch(
   if (!token.client_secret) throw new Error("No local service secret; run up to rotate the Preview token.");
   const target = new URL(path, url);
   if (target.origin !== new URL(url).origin) throw new Error("Cross-origin preview request refused.");
-  for (let attempt = 0; ; attempt++) {
-    const response = await transport(target, {
-      method,
-      body,
-      redirect: "manual",
-      signal: AbortSignal.timeout(30_000),
-      headers: {
-        "CF-Access-Client-Id": token.client_id,
-        "CF-Access-Client-Secret": token.client_secret,
-        "Content-Type": "application/json",
-      },
-    });
-    // Newly created/rotated Access policies can briefly disagree across edges.
-    // Only retry authentication rejections, never ambiguous network errors or 5xx writes.
-    if (![302, 401, 403].includes(response.status) || attempt >= 11) return response;
-    await response.body?.cancel();
-    await wait();
-  }
+  const headers = { "CF-Access-Client-Id": token.client_id, "CF-Access-Client-Secret": token.client_secret, "Content-Type": "application/json" };
+  if (method === "GET" && readinessDeadline !== undefined) return readyGet(target, [200], readinessDeadline, headers);
+  return fetch(target, { method, body, headers, redirect: "manual", signal: AbortSignal.timeout(30_000) });
 }
 
-async function smoke(name: string): Promise<void> {
+async function smoke(name: string, readinessDeadline?: number): Promise<void> {
   const directory = resolve(stateRoot, name);
   const { url } = previewStateSchema.parse(JSON.parse(await readFile(resolve(directory, "preview.json"), "utf8")));
-  // New Access apps (the gate and the install-file bypass) reach edges at different times,
-  // so anonymous probes poll for about a minute before a wrong status fails the smoke check.
-  const anonymousFetch = async (path: string, expected: readonly number[], method = "GET") => {
-    for (let attempt = 0; ; attempt++) {
-      const response = await fetch(url + path, { method, redirect: "manual" });
-      if (expected.includes(response.status) || attempt >= 11) return response;
-      await response.body?.cancel();
-      await new Promise((done) => setTimeout(done, 5_000));
-    }
+  const anonymousFetch = (path: string, expected: readonly number[], method: "GET" | "HEAD" | "POST" = "GET") => {
+    if (readinessDeadline === undefined) return fetch(url + path, { method, redirect: "manual", signal: AbortSignal.timeout(30_000) });
+    const target = new URL(path, url);
+    return method === "GET" ? readyGet(target, expected, readinessDeadline) : readyInstallMethod(target, method, readinessDeadline);
   };
   for (const path of ["/", "/api/household", "/brand/", "/favicon.ico", "/icons/favicon-32.png", "/icons/missing.png", "/apple-touch-icon.png/private", "/site.webmanifest/private"]) {
     const anonymous = await anonymousFetch(path, [302, 401, 403]);
@@ -450,22 +424,22 @@ async function smoke(name: string): Promise<void> {
     }
     const head = await anonymousFetch(path, [200], "HEAD");
     if (head.status !== 200) throw new Error(`Public HEAD ${path} returned ${head.status}`);
-    // The Worker refuses every write to these files, so retrying this POST cannot change data.
     const write = await anonymousFetch(path, [403], "POST");
     if (write.status !== 403) throw new Error(`Public POST ${path} returned ${write.status}`);
     await write.body?.cancel();
   }
-  const response = await previewFetch(name, "/api/household");
+  const response = await previewFetch(name, "/api/household", "GET", undefined, readinessDeadline);
   if (!response.ok) throw new Error(`Authenticated API returned ${response.status}`);
   const initial = householdSmokeSchema.parse(await response.json());
   if (!Array.isArray(initial.recipes) || !Array.isArray(initial.shoppingLists))
     throw new Error("Invalid household response.");
-  const html = await previewFetch(name, "/");
+  const html = await previewFetch(name, "/", "GET", undefined, readinessDeadline);
   const markup = await html.text();
   if (!html.ok || !markup.includes('<div id="root">')) throw new Error("Static HTML missing.");
   const asset = markup.match(/src="(\/assets\/[^\"]+\.js)"/)?.[1];
   if (!asset) throw new Error("JavaScript asset URL missing.");
-  const javascript = await previewFetch(name, asset);
+  const javascript = await previewFetch(name, asset, "GET", undefined, readinessDeadline);
+  await javascript.body?.cancel();
   if (!javascript.ok || !javascript.headers.get("Content-Type")?.includes("javascript")) {
     throw new Error("JavaScript asset missing.");
   }
@@ -477,6 +451,7 @@ async function smoke(name: string): Promise<void> {
       "PUT",
       JSON.stringify({ id, date: "2026-01-01", label: "Preview persistence check", expectedRevision: null }),
     );
+    await saved.body?.cancel();
     if (!saved.ok) throw new Error(`D1 write failed: ${saved.status}`);
     const household = householdSmokeSchema.parse(await (await previewFetch(name, "/api/household")).json());
     if (!household.shoppingLists.some((list) => list.id === id && list.label === "Preview persistence check"))
@@ -486,6 +461,7 @@ async function smoke(name: string): Promise<void> {
     const saved = current.shoppingLists.find(list => list.id === id);
     if (saved) {
       const deleted = await previewFetch(name, `/api/shopping-lists/${id}`, "DELETE", JSON.stringify({ expectedRevision: saved.revision }));
+      await deleted.body?.cancel();
       if (!deleted.ok) throw new Error(`Smoke fixture cleanup failed: ${deleted.status}`);
     }
   }

@@ -731,7 +731,8 @@ npx task preview -- request <name-from-list> POST '/api/demo?today=2026-09-28' '
 
 The built-in smoke test checks anonymous installation PNG/manifest GET/HEAD, denied installation POST
 and private/descendant paths, authenticated HTML/JavaScript/API, and a disposable D1 write/read/delete
-cycle without clearing existing fixtures. Its ten warm API timings include Access
+cycle without clearing existing fixtures. During `up`, read-only route probes share a one-minute
+readiness budget. Standalone `test` probes once, and neither path replays mutations. Its ten warm API timings include Access
 and network latency from the orb, not Worker CPU or a load test. For performance comparisons use the
 same fixtures, client location, and multiple runs. Preview logs are enabled in Cloudflare's Preview
 Observability tab; `cf` does not yet stream native Preview logs.
@@ -1058,7 +1059,8 @@ and preview credentials live under `.wrangler/mcp-preview/`; preserve that direc
 a partial deployment or tear it down. `up` preserves its URL and data on subsequent runs.
 Run `down` when review ends; the name's date is a cleanup reminder, not an automatic TTL.
 `down` also removes the disposable parent, Access app/service token, D1 and KV.
-The live test exercises CIMD/PKCE consent and all 26 tools against disposable data, including
+CI runs the same post-login household probes against an isolated local Worker and D1. The live test also
+checks real Access, CIMD/PKCE consent, tool discovery and Cloudflare AI. Its household checks include
 real AI matching (consuming model credits), returned matching reports, meal scaling, package rounding,
 dated list conflicts, route order, collection propagation and deletion guards.
 Import's successful parsing is covered locally with a saved NYT fixture and non-NYT

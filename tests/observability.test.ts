@@ -1,5 +1,6 @@
-import { afterAll, beforeAll, expect, it } from "vitest";
-import { Miniflare, convertV4MiniflareOptions, type V4WorkerdStructuredLog } from "miniflare";
+import { afterEach, beforeAll, beforeEach, expect, it } from "vitest";
+import { convertV4MiniflareOptions, type V4WorkerdStructuredLog } from "miniflare";
+import { TestWorker as Miniflare } from "./fixtures/test-worker";
 import { rolldown } from "rolldown";
 import { readFile, readdir } from "node:fs/promises";
 import { Schema } from "effect";
@@ -97,6 +98,12 @@ beforeAll(async () => {
 
   if (!entry || entry.type !== "chunk") throw new Error("Missing Worker bundle");
   script = entry.code;
+}, 30000);
+
+beforeEach(async () => {
+  events.length = traces.length = payloads.length = logs.length = 0;
+  ingestionStatus = 200;
+  partialFailure = false;
   worker = new Miniflare(options());
   const db = await worker.getD1Database("DB");
 
@@ -112,7 +119,7 @@ beforeAll(async () => {
   }
 }, 30000);
 
-afterAll(async () => worker?.dispose());
+afterEach(async () => worker?.dispose());
 
 it("exports correlated request, D1 and decode spans without household content", async () => {
   const secret = "PRIVATE-RECIPE-CONTENT-NEVER-EXPORT-🍋";
@@ -359,7 +366,9 @@ it("reports HTTP and partial ingestion failures safely without failing household
 it("records D1 failure duration without SQL or stored private data", async () => {
   const db = await worker.getD1Database("DB");
   await db
-    .prepare("UPDATE recipes SET ingredients=? WHERE id='private-recipe'")
+    .prepare(
+      "INSERT INTO recipes(id,title,description,servings,minutes,category,photo,source,ingredients,instructions) VALUES('broken','Test','',1,1,'','','',?,'[]')",
+    )
     .bind(JSON.stringify([{ name: "PRIVATE-CORRUPT-DATA", quantity: -3, unit: "each" }]))
     .run();
   const invalid = await worker.dispatchFetch("https://hearth.test/api/household");
@@ -398,13 +407,15 @@ it("records D1 failure duration without SQL or stored private data", async () =>
 });
 
 it("bounds browser batch volume within an isolate and returns retry guidance", async () => {
-  const remaining = 60000 - (Date.now() % 60000);
-
-  // Avoid crossing the real fixed-window boundary during the burst; no mocked clocks.
-  if (remaining < 5000) await new Promise((resolve) => setTimeout(resolve, remaining + 50));
   const limited = new Miniflare(options("0"));
 
   try {
+    await limited.ready;
+    const remaining = 60000 - (Date.now() % 60000);
+
+    // Reserve the entire burst budget in one real quota window, after Worker startup.
+    if (remaining < 15_000) await new Promise((resolve) => setTimeout(resolve, remaining + 1));
+
     const body = JSON.stringify([
       { event: "browser_navigation", page: "plan", device: "wide", durationMs: 12 },
     ]);
@@ -430,4 +441,4 @@ it("bounds browser batch volume within an isolate and returns retry guidance", a
   } finally {
     await limited.dispose();
   }
-}, 15000);
+}, 30_000);

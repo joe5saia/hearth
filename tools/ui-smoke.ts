@@ -691,19 +691,25 @@ async function shoppingAndTimers(page: Page, touch: boolean, label: string, capt
     const names = () => sections.locator("h3").allTextContents();
     const initial = await names();
     assert(initial.length >= 3, "aisle smoke needs three aisles");
-    const sourceIndex = 2;
-    const grip = sections.nth(sourceIndex).locator(".aisle-heading > .route-drag");
-    await grip.scrollIntoViewIfNeeded();
-    const box = await grip.boundingBox();
-    assert(box, "Aisle drag grip must have a visible box");
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-    await page.mouse.down();
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2 - 12);
+    const startAisleDrag = async (index: number) => {
+      const grip = sections.nth(index).locator(".aisle-heading > .route-drag");
+      // A fully intersecting grip can still be covered by the phone's fixed navigation.
+      await grip.evaluate((element: HTMLElement) => element.scrollIntoView({ block: "center", behavior: "instant" }));
+      await grip.hover(); // Playwright verifies the grip receives pointer events at the action point.
+      await page.mouse.down();
+      await sections.nth(index).locator(":scope.is-dragging").waitFor();
+      const box = await grip.boundingBox();
+      assert(box, "Dragged aisle grip must have a visible box");
+      const x = box.x + box.width / 2;
+      await page.mouse.move(x, box.y + box.height / 2 - 12);
+      return x;
+    };
+    const dragX = await startAisleDrag(2);
     await sections.first().evaluate((element: HTMLElement) => element.scrollIntoView({ block: "center" }));
     const target = await sections.first().boundingBox();
     assert(target, "Aisle drag destination must have a visible box");
-    await page.mouse.move(box.x + box.width / 2, target.y + target.height / 2 - 10, { steps: 15 });
-    await page.waitForFunction(() => !!document.querySelector(".route-aisle.drop-target"));
+    await page.mouse.move(dragX, target.y + target.height / 2 - 10, { steps: 15 });
+    await sections.first().locator(":scope.drop-target").waitFor();
     if (capture) await screenshot(page, `${label}-aisle-dragging`);
     changedOrder = true;
     await page.mouse.up();
@@ -715,18 +721,12 @@ async function shoppingAndTimers(page: Page, touch: boolean, label: string, capt
     assert.deepEqual(moved.shoppingItems, before.shoppingItems);
     const viewport = page.viewportSize();
     assert(viewport, "Resize scenario requires a configured viewport");
-    const cancelGrip = sections.first().locator(".aisle-heading > .route-drag");
-    await cancelGrip.scrollIntoViewIfNeeded();
-    const cancelBox = await cancelGrip.boundingBox();
-    assert(cancelBox, "Canceled aisle drag grip must have a visible box");
-    await page.mouse.move(cancelBox.x + 22, cancelBox.y + 22);
-    await page.mouse.down();
-    await page.mouse.move(cancelBox.x + 22, cancelBox.y + 40);
-    await page.waitForFunction(() => !!document.querySelector(".route-aisle.is-dragging"));
+    await startAisleDrag(0);
     await page.setViewportSize({ ...viewport, width: viewport.width + 20 });
     await page.waitForFunction(() => !document.querySelector(".route-aisle.is-dragging"));
     await page.mouse.up();
     await page.setViewportSize(viewport);
+    await page.waitForFunction((width: number) => innerWidth === width, viewport.width);
     assert.deepEqual((await household()).shoppingOrder, moved.shoppingOrder, "resizing must cancel an aisle drag without saving");
     await page.waitForFunction(() => !document.getAnimations().some(animation => animation.playState === "running"));
     await page.evaluate(() => {
@@ -739,15 +739,16 @@ async function shoppingAndTimers(page: Page, touch: boolean, label: string, capt
       await page.evaluate(() => {
         const aisle = document.querySelector(".route-aisle");
         if (!aisle) throw new Error("Route aisle is missing");
+        const heading = aisle.querySelector(".aisle-heading");
         const product = aisle.querySelector(".route-product");
-        if (!product) throw new Error("Route product is missing");
-        const relativeTop = product.getBoundingClientRect().top - aisle.getBoundingClientRect().top;
+        if (!heading || !product) throw new Error("Expected an aisle heading followed by its first product");
         const start = performance.now();
         const w = window;
         w.aisleFrameErrors = [];
         w.aisleFramesDone = false;
         const sample = () => {
-          w.aisleFrameErrors.push(Math.abs(product.getBoundingClientRect().top - aisle.getBoundingClientRect().top - relativeTop));
+          // Their adjoining edges must stay together, including when a narrow heading wraps.
+          w.aisleFrameErrors.push(Math.abs(product.getBoundingClientRect().top - heading.getBoundingClientRect().bottom));
           if (performance.now() - start < 700) requestAnimationFrame(sample);
           else w.aisleFramesDone = true;
         };

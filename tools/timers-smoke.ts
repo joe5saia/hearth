@@ -1,5 +1,4 @@
 import { execFileSync } from "node:child_process";
-import { setTimeout } from "node:timers/promises";
 import { Schema } from "effect";
 import { HouseholdSchema } from "../src/domain.ts";
 
@@ -151,8 +150,7 @@ try {
   browser("wait", ".timer-create > summary");
   browser("click", '[aria-label="Collapse timers"]');
   console.log("Waiting for a real one-minute timer to expire while the drawer is collapsed…");
-  await setTimeout(61_000);
-  browser("wait", ".timer-toggle.timer-due");
+  browser("wait", ".timer-toggle.timer-due", "--timeout", "90000");
   check("document.querySelector('.timer-toggle strong').textContent === '00:00:00' && document.querySelector('[role=status]').textContent.includes('1 timer finished')", "expiry clamps to zero, flashes header, and announces completion");
   check("window.timerTones.length >= 2 && window.timerTones[0].frequency === 523.25 && window.timerTones[1].frequency === 659.25 && window.timerTones.every(t => t.state === 'running' && t.type === 'sine')", "expiry schedules both gentle tones through running native Web Audio");
   browser("click", ".timer-toggle");
@@ -184,6 +182,7 @@ try {
       browser("click", ".timer-create > summary");
     }
     check(`smokeElement('[name=timerName]', HTMLInputElement).value === ${JSON.stringify(expected)}`, `${expected} default uses Roman numerals`);
+    browser("eval", `smokeElement('.timer-form button[type="submit"]').scrollIntoView({ block: 'center', behavior: 'instant' })`);
     browser("click", '.timer-form button[type="submit"]');
     browser("wait", `[aria-label="Cancel ${expected}"]`);
   }
