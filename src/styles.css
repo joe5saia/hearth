@@ -2095,6 +2095,46 @@ main {
 .ingredient-list li > span {
   overflow-wrap: anywhere;
 }
+.ingredient-section {
+  font-size: 1.125rem;
+  font-weight: 700;
+  margin-top: 24px;
+  overflow-wrap: anywhere;
+}
+.ingredient-section + .ingredient-list {
+  margin-top: 4px;
+}
+.ingredient-section-editor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 30px;
+  gap: 2px;
+  margin-top: 18px;
+}
+.recipe-form .ingredient-section-editor > input {
+  font-size: 1.125rem;
+  font-weight: 700;
+  background: transparent;
+  border-color: transparent;
+  padding: 8px 4px;
+  min-height: 44px;
+}
+.recipe-form .ingredient-section-editor > input:hover {
+  border-color: var(--line);
+  background: #f1f2e9;
+}
+.recipe-form .ingredient-section-editor > input:focus {
+  background: #fffefa;
+  border-color: var(--olive);
+}
+.ingredient-editor-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 20px;
+}
+.ingredient-section-editor > .icon-button {
+  min-width: 30px;
+  min-height: 44px;
+}
 .ingredient-list strong {
   text-align: right;
   white-space: nowrap;

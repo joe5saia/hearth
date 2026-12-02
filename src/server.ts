@@ -18,8 +18,8 @@ import {
   RecipeId,
   GroceryId,
 } from "./domain";
-import { ValidationError, NotFound, ExpectedRevisionSchema, requireRevision } from "./storage";
-import { saveRecipe, deleteRecipe, rateRecipe, importRecipeDraft } from "./recipes";
+import { ValidationError, NotFound, Conflict, ExpectedRevisionSchema, requireRevision } from "./storage";
+import { saveRecipe, deleteRecipe, rateRecipe, importRecipeDraft, hasStoredSections } from "./recipes";
 import { saveGrocery, saveGroceryToList, deleteGrocery, renameAisle } from "./groceries";
 import {
   getHousehold,
@@ -66,6 +66,29 @@ const brandedId = <S extends Schema.Constraint>(path: string, prefix: string, sc
     return yield* Schema.decodeUnknownEffect(schema)(id).pipe(
       Effect.mapError(() => invalid("Invalid item ID.")),
     );
+  });
+
+// Browser tabs loaded before ingredient sections existed silently drop the field when they save.
+// Their saves cannot remove sections; current clients send the marker header and may.
+const keepSections = (
+  request: Request,
+  db: D1Database,
+  kind: "recipe" | "meal",
+  id: string,
+  ingredients: readonly { readonly section?: string }[],
+) =>
+  Effect.gen(function* () {
+    if (
+      request.headers.has("X-Hearth-Ingredient-Sections") ||
+      ingredients.some((item) => item.section !== undefined) ||
+      !(yield* hasStoredSections(db, kind, id))
+    )
+      return;
+
+    return yield* new Conflict({
+      message:
+        "This recipe has ingredient sections that this version of Hearth can’t keep. Nothing was saved. Reload Hearth, then make your change again.",
+    });
   });
 
 function api(request: Request, db: D1Database, ai?: Ai, ctx?: ExecutionContext) {
@@ -166,6 +189,8 @@ function api(request: Request, db: D1Database, ai?: Ai, ctx?: ExecutionContext) 
     } else if (method === "PUT" && path === "/api/recipes") {
       const recipe = yield* readJson(request, RecipeSchema, "The recipe is missing required fields.");
 
+      yield* keepSections(request, db, "recipe", recipe.id, recipe.ingredients);
+
       const saved = yield* saveRecipe(db, recipe, expectedRevision);
 
       if (saved.created) matchNewRecipes(db, ai, ctx, [recipe.id]);
@@ -182,11 +207,10 @@ function api(request: Request, db: D1Database, ai?: Ai, ctx?: ExecutionContext) 
     } else if (method === "DELETE" && path.startsWith("/api/recipes/")) {
       yield* deleteRecipe(db, yield* brandedId(path, "/api/recipes/", RecipeId), expectedRevision);
     } else if (method === "PUT" && path === "/api/meals") {
-      yield* saveMeal(
-        db,
-        yield* readJson(request, MealSchema, "The meal is missing required fields."),
-        expectedRevision,
-      );
+      const meal = yield* readJson(request, MealSchema, "The meal is missing required fields.");
+
+      if (meal.recipe) yield* keepSections(request, db, "meal", meal.id, meal.recipe.ingredients);
+      yield* saveMeal(db, meal, expectedRevision);
     } else if (method === "PATCH" && path.startsWith("/api/meals/")) {
       yield* patchMealNote(
         db,

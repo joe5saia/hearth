@@ -96,6 +96,10 @@ export const IngredientSchema = Schema.Struct({
   originalText: Schema.optional(Schema.String.check(nonblank, Schema.isMaxLength(4000))).annotate({
     description: "Original ingredient line, including preparation notes, when available.",
   }),
+  section: Schema.optional(Schema.String.check(nonblank, Schema.isMaxLength(100))).annotate({
+    description:
+      "Ingredient-list heading, such as Sauce. Set it on every ingredient of a recipe or on none; ingredients display grouped under their section.",
+  }),
   quantity: IngredientQuantitySchema,
   unit: UnitSchema,
   groceryItemId: Schema.optional(Schema.NullOr(GroceryId)).annotate({
@@ -124,7 +128,15 @@ export const RecipeFields = Schema.Struct({
   photo: PhotoSchema,
   source: SourceSchema,
   rating: Schema.Literals(["up", "down", "neutral"]),
-  ingredients: Schema.Array(IngredientSchema).check(Schema.isBetweenLength(1, 100)),
+  ingredients: Schema.Array(IngredientSchema).check(
+    Schema.isBetweenLength(1, 100),
+    Schema.makeFilter(
+      (ingredients) =>
+        ingredients.every((item) => item.section === undefined) ||
+        ingredients.every((item) => item.section !== undefined),
+      { expected: "a section on every ingredient or on none" },
+    ),
+  ),
   instructions: Schema.Array(Schema.String.check(nonblank, Schema.isMaxLength(10000))).check(
     Schema.isBetweenLength(1, 100),
   ),
@@ -165,6 +177,23 @@ export const MealSchema = Schema.Struct({
 
 /** Validated ingredient with optional matching hints and link intent. */
 export type Ingredient = typeof IngredientSchema.Type;
+
+/**
+ * Groups ingredients under their sections in first-appearance order, keeping each
+ * ingredient's original index. Unsectioned ingredients form one group without a heading.
+ */
+export function ingredientSections<T extends { readonly section?: string }>(ingredients: readonly T[]) {
+  const groups = new Map<string | undefined, { item: T; index: number }[]>();
+
+  ingredients.forEach((item, index) => {
+    const group = groups.get(item.section);
+
+    if (group) group.push({ item, index });
+    else groups.set(item.section, [{ item, index }]);
+  });
+
+  return [...groups].map(([section, items]) => ({ section, items }));
+}
 
 /** Validated saved recipe; write size is checked separately. */
 export type Recipe = typeof RecipeSchema.Type;

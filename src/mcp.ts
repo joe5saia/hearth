@@ -66,7 +66,7 @@ const fields = Schema.Struct({
     description: "Original recipe URL; empty string means no source.",
   }),
   ingredients: RecipeFields.fields.ingredients.annotate({
-    description: `Use {name:string, quantity:number>0, unit:${units.join("|")}}.`,
+    description: `Use {name:string, quantity:number>0, unit:${units.join("|")}, section?:string}. Give every ingredient a section heading, such as Sauce, or none.`,
   }),
   instructions: Schema.Array(Schema.Trim).pipe(Schema.decodeTo(RecipeFields.fields.instructions)),
 });

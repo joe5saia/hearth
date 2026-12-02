@@ -35,7 +35,8 @@ tokens or claim a write succeeded without a successful tool response.
   partial import after failure.
 - For edits, read the latest recipe first. `update_recipes` patches supplied fields,
   but supplied ingredient and instruction arrays **replace the entire arrays**.
-  Preserve all unedited entries, original text, and grocery links. Use small patches
+  Preserve all unedited entries, original text, sections, and grocery links. An
+  ingredient `section` (such as Sauce) must be set on every ingredient or none. Use small patches
   for scalar edits. Each entry needs `expectedRevision` from that recipe's `revision`.
   Changing a recipe does not change already planned meals' independent snapshots.
   Collection saves and all deletes also require the original entity's revision;

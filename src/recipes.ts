@@ -310,6 +310,19 @@ export function updateRecipes(
 }
 
 /** Saves exactly the observed recipe version; ratings stay unchanged. */
+/**
+ * Whether a saved recipe, or a meal's recipe snapshot, has ingredient sections. Reads only; callers
+ * still rely on the revision guard, which fails if sections were added after this read.
+ */
+export function hasStoredSections(db: D1Database, kind: "recipe" | "meal", id: string) {
+  const sql =
+    kind === "recipe"
+      ? "SELECT 1 AS found FROM recipes, json_each(recipes.ingredients) WHERE recipes.id=? AND json_extract(json_each.value,'$.section') IS NOT NULL LIMIT 1"
+      : "SELECT 1 AS found FROM meals, json_each(meals.recipe,'$.ingredients') WHERE meals.id=? AND json_extract(json_each.value,'$.section') IS NOT NULL LIMIT 1";
+
+  return database(() => db.prepare(sql).bind(id).first()).pipe(Effect.map((row) => row !== null));
+}
+
 export function saveRecipe(db: D1Database, recipe: Recipe, expectedRevision?: string | null) {
   return Effect.gen(function* () {
     const revision = yield* checkRevision(db, "recipes", recipe.id, expectedRevision);

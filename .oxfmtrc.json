@@ -1,4 +1,12 @@
 {
-  "ignorePatterns": ["tools/**", ".alchemy/**", ".cloudflare/**", ".amp/**", "dist/**", "package-lock.json"],
+  "ignorePatterns": [
+    "tools/**",
+    ".alchemy/**",
+    ".cloudflare/**",
+    ".amp/**",
+    "dist/**",
+    "package-lock.json",
+    "tests/fixtures/smitten-kitchen-fruit-galette.html"
+  ],
   "printWidth": 110
 }

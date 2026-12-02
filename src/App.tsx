@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { Option, Schema } from "effect";
 import { KitchenTimers } from "./KitchenTimers";
 import { GroceryForm, GroceryManager } from "./GroceryManager";
@@ -57,6 +66,7 @@ import {
   weekStart,
   nextDinnerDate,
   matchesRecipeSearch,
+  ingredientSections,
   RecipeSchema,
   HouseholdSchema,
   UnitSchema,
@@ -228,7 +238,12 @@ async function api(
 
   const init: RequestInit = {
     method,
-    headers: { "Content-Type": "application/json", "X-Hearth-Operation-Id": operationId },
+    // Marks a client that keeps ingredient sections; the server stops older tabs from dropping them.
+    headers: {
+      "Content-Type": "application/json",
+      "X-Hearth-Operation-Id": operationId,
+      "X-Hearth-Ingredient-Sections": "1",
+    },
   };
 
   if (body && method !== "GET") {
@@ -3377,68 +3392,73 @@ function RecipeDetail({
                 ))}
             </select>
           </div>
-          <ul className="ingredient-list">
-            {recipe.ingredients.map((item, index) => {
-              const grocery = groceries.find((entry) => entry.id === item.groceryItemId);
+          {ingredientSections(recipe.ingredients).map(({ section, items }) => (
+            <Fragment key={section ?? ""}>
+              {section !== undefined && <h3 className="ingredient-section">{section}</h3>}
+              <ul className="ingredient-list">
+                {items.map(({ item, index }) => {
+                  const grocery = groceries.find((entry) => entry.id === item.groceryItemId);
 
-              const suggestions = (item.grocerySuggestions ?? []).flatMap((id) => {
-                const product = groceries.find((entry) => entry.id === id);
+                  const suggestions = (item.grocerySuggestions ?? []).flatMap((id) => {
+                    const product = groceries.find((entry) => entry.id === id);
 
-                return product ? [product] : [];
-              });
+                    return product ? [product] : [];
+                  });
 
-              return (
-                <li key={index}>
-                  <span>
-                    {item.name}
-                    {grocery ? (
-                      grocery.url ? (
-                        <a
-                          className="ingredient-product-link"
-                          href={grocery.url}
-                          target="_blank"
-                          rel="noreferrer"
-                        >
-                          {grocery.name}
-                        </a>
-                      ) : (
-                        <span className="ingredient-product-link">{grocery.name}</span>
-                      )
-                    ) : (
-                      <span className="ingredient-product-link unlinked">No grocery item linked</span>
-                    )}
-                  </span>
-                  <strong>{displayAmount({ ...item, quantity: item.quantity * scale })}</strong>
-                  {!!suggestions.length && (
-                    <div
-                      className="ingredient-suggestions"
-                      role="group"
-                      aria-label={`Potential matches for ${item.name}`}
-                    >
+                  return (
+                    <li key={index}>
                       <span>
-                        Potential matches <small>Choose the product you use</small>
+                        {item.name}
+                        {grocery ? (
+                          grocery.url ? (
+                            <a
+                              className="ingredient-product-link"
+                              href={grocery.url}
+                              target="_blank"
+                              rel="noreferrer"
+                            >
+                              {grocery.name}
+                            </a>
+                          ) : (
+                            <span className="ingredient-product-link">{grocery.name}</span>
+                          )
+                        ) : (
+                          <span className="ingredient-product-link unlinked">No grocery item linked</span>
+                        )}
                       </span>
-                      {suggestions.map((product) => (
-                        <button
-                          key={product.id}
-                          type="button"
-                          disabled={busy || returnToMeal}
-                          aria-pressed={item.groceryItemId === product.id}
-                          onClick={() => selectGrocery(index, product.id)}
+                      <strong>{displayAmount({ ...item, quantity: item.quantity * scale })}</strong>
+                      {!!suggestions.length && (
+                        <div
+                          className="ingredient-suggestions"
+                          role="group"
+                          aria-label={`Potential matches for ${item.name}`}
                         >
                           <span>
-                            {product.name}
-                            <small>{displayAmount(product)} per package</small>
+                            Potential matches <small>Choose the product you use</small>
                           </span>
-                          {item.groceryItemId === product.id ? <Check size={16} /> : <Plus size={16} />}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
+                          {suggestions.map((product) => (
+                            <button
+                              key={product.id}
+                              type="button"
+                              disabled={busy || returnToMeal}
+                              aria-pressed={item.groceryItemId === product.id}
+                              onClick={() => selectGrocery(index, product.id)}
+                            >
+                              <span>
+                                {product.name}
+                                <small>{displayAmount(product)} per package</small>
+                              </span>
+                              {item.groceryItemId === product.id ? <Check size={16} /> : <Plus size={16} />}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </Fragment>
+          ))}
           {error && (
             <p className="error" role="alert">
               {error}
@@ -3844,6 +3864,21 @@ function RecipeForm({
   const [syncing, setSyncing] = useState(false);
   const [syncMessage, setSyncMessage] = useState("");
   const [syncFailed, setSyncFailed] = useState(false);
+  const focusSection = useRef<number | null>(null);
+
+  // Each ingredient's section id. Ids are independent of section names, so typing a name that
+  // matches a neighbor, or clearing one, never merges sections mid-edit. Saving groups equal names.
+  const [runIds, setRunIds] = useState(() => {
+    const ids: number[] = [];
+
+    recipe.ingredients.forEach((item, index) =>
+      ids.push(index && item.section === recipe.ingredients[index - 1].section ? ids[index - 1] : index),
+    );
+
+    return ids;
+  });
+
+  const nextRunId = useRef(recipe.ingredients.length);
 
   const syncIngredients = async () => {
     if (syncing || busy) return;
@@ -3881,6 +3916,88 @@ function RecipeForm({
       ingredients: draft.ingredients.map((item, position) => (position === index ? ingredient : item)),
     });
 
+  const sectionRuns = draft.ingredients.reduce<{ id: number; section?: string; indices: number[] }[]>(
+    (runs, item, index) => {
+      const last = runs.at(-1);
+
+      if (last && last.id === runIds[index]) last.indices.push(index);
+      else runs.push({ id: runIds[index], section: item.section, indices: [index] });
+
+      return runs;
+    },
+    [],
+  );
+
+  // Ingredient changes that add, remove, or regroup rows keep section ids aligned with them.
+  const setIngredients = (ingredients: IngredientDraft[], ids: number[]) => {
+    setDraft({ ...draft, ingredients });
+    setRunIds(ids);
+  };
+
+  const sectioned = draft.ingredients.some((item) => item.section !== undefined);
+
+  const setSection = (indices: readonly number[], section: string | undefined) =>
+    setDraft({
+      ...draft,
+      ingredients: draft.ingredients.map((item, position) =>
+        indices.includes(position) ? { ...item, section } : item,
+      ),
+    });
+
+  const addSection = (form: HTMLFormElement | null) => {
+    const last = sectionRuns.length - 1;
+
+    if (!sectioned) {
+      focusSection.current = sectionRuns[0].id;
+      setSection(
+        draft.ingredients.map((_, index) => index),
+        "",
+      );
+
+      return;
+    }
+
+    const blank = form?.elements.namedItem(`section-${last}`);
+
+    if (!sectionRuns[last].section?.trim() && blank instanceof HTMLInputElement) {
+      blank.reportValidity();
+
+      return;
+    }
+
+    const id = nextRunId.current++;
+
+    focusSection.current = id;
+    setIngredients(
+      [...draft.ingredients, { name: "", quantity: 1, unit: "each", section: "" }],
+      [...runIds, id],
+    );
+  };
+
+  const emptySection = (run: number) =>
+    sectionRuns.length > 1 &&
+    sectionRuns[run].indices.every((index) => !draft.ingredients[index].name.trim());
+
+  // Removing a heading keeps its ingredients in the neighboring section, or ungroups the list.
+  // A section whose ingredients are all still blank, such as one just added, disappears.
+  const removeSection = (run: number) => {
+    const { indices } = sectionRuns[run];
+    const neighbor = sectionRuns[run - 1] ?? sectionRuns[run + 1];
+
+    if (emptySection(run))
+      setIngredients(
+        draft.ingredients.filter((_, position) => !indices.includes(position)),
+        runIds.filter((_, position) => !indices.includes(position)),
+      );
+    else
+      setIngredients(
+        draft.ingredients.map((item, position) =>
+          indices.includes(position) ? { ...item, section: neighbor?.section } : item,
+        ),
+        runIds.map((id, position) => (indices.includes(position) && neighbor ? neighbor.id : id)),
+      );
+  };
+
   const upload = async (file?: File) => {
     if (!file) return;
 
@@ -3909,7 +4026,20 @@ function RecipeForm({
         onSubmit={(event) => {
           event.preventDefault();
 
-          if (!syncing) save(draft, plannedMeal);
+          const ingredients = draft.ingredients.map((item) =>
+            item.section === undefined ? item : { ...item, section: item.section.trim() },
+          );
+
+          if (!syncing)
+            save(
+              {
+                ...draft,
+                ingredients: ingredientSections(ingredients).flatMap(({ items }) =>
+                  items.map(({ item }) => item),
+                ),
+              },
+              plannedMeal,
+            );
         }}
       >
         <div className="recipe-fields">
@@ -4068,112 +4198,179 @@ function RecipeForm({
                     {syncMessage}
                   </p>
                 )}
-                {draft.ingredients.map((item, index) => {
-                  const automatic =
-                    item.groceryItemId === undefined ? matchGrocery(item.name, groceries) : undefined;
-
-                  const linked = groceries.find(
-                    (entry) => entry.id === (item.groceryItemId ?? automatic?.id),
-                  );
-
-                  return (
-                    <div className="ingredient-editor" key={index}>
-                      <textarea
-                        rows={1}
-                        data-select-on-focus
-                        aria-label={`Ingredient ${index + 1} name`}
-                        placeholder="Ingredient"
-                        maxLength={150}
-                        required
-                        value={item.name}
-                        onChange={(event) =>
-                          updateIngredient(index, {
-                            ...item,
-                            name: event.target.value,
-                            originalText: undefined,
-                            groceryItemId: undefined,
-                            grocerySuggestions: undefined,
-                          })
-                        }
-                      />
-                      <input
-                        aria-label={`Ingredient ${index + 1} quantity`}
-                        type="number"
-                        min="0.01"
-                        max="1000000"
-                        step="any"
-                        required
-                        value={item.quantity}
-                        onChange={(event) =>
-                          updateIngredient(index, { ...item, quantity: event.target.valueAsNumber })
-                        }
-                      />
-                      <select
-                        aria-label={`Ingredient ${index + 1} unit`}
-                        value={item.unit}
-                        onChange={(event) =>
-                          updateIngredient(index, {
-                            ...item,
-                            unit: Schema.decodeUnknownSync(UnitSchema)(event.target.value),
-                          })
-                        }
-                      >
-                        {units.map((unit) => (
-                          <option key={unit}>{unit}</option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        className="icon-button"
-                        aria-label={`Remove ingredient ${index + 1}`}
-                        disabled={draft.ingredients.length === 1}
-                        onClick={() =>
-                          setDraft({
-                            ...draft,
-                            ingredients: draft.ingredients.filter((_, position) => position !== index),
-                          })
-                        }
-                      >
-                        <X size={16} />
-                      </button>
-                      <details className="ingredient-link-editor">
-                        <summary>{linked?.name ?? "No grocery item linked"}</summary>
-                        <IngredientMatch
-                          item={item}
-                          groceries={groceries}
-                          index={index}
-                          change={(ingredient) => updateIngredient(index, ingredient)}
-                          createProduct={() =>
-                            setGroceryEditor({ item: newGrocery(item.name, item.unit), index })
-                          }
-                          busy={busy}
+                {sectionRuns.map((run, runIndex) => (
+                  <Fragment key={run.id}>
+                    {run.section !== undefined && (
+                      <div className="ingredient-section-editor">
+                        <input
+                          name={`section-${runIndex}`}
+                          aria-label={`Section ${runIndex + 1} name`}
+                          placeholder="Section name, such as Sauce"
+                          maxLength={100}
+                          required
+                          pattern=".*\S.*"
+                          title="Enter a section name, such as Sauce."
+                          value={run.section}
+                          ref={(element) => {
+                            if (element && focusSection.current === run.id) {
+                              focusSection.current = null;
+                              element.focus();
+                            }
+                          }}
+                          onChange={(event) => setSection(run.indices, event.target.value)}
                         />
-                        {linked && (
+                        <button
+                          type="button"
+                          className="icon-button"
+                          aria-label={
+                            emptySection(runIndex)
+                              ? `Remove empty section ${runIndex + 1}`
+                              : `Remove section ${runIndex + 1} heading and keep its ingredients`
+                          }
+                          title={
+                            emptySection(runIndex)
+                              ? "Remove empty section"
+                              : "Remove heading (keeps ingredients)"
+                          }
+                          onClick={() => removeSection(runIndex)}
+                        >
+                          <X size={16} />
+                        </button>
+                      </div>
+                    )}
+                    {run.indices.map((index) => {
+                      const item = draft.ingredients[index];
+
+                      const automatic =
+                        item.groceryItemId === undefined ? matchGrocery(item.name, groceries) : undefined;
+
+                      const linked = groceries.find(
+                        (entry) => entry.id === (item.groceryItemId ?? automatic?.id),
+                      );
+
+                      return (
+                        <div className="ingredient-editor" key={index}>
+                          <textarea
+                            rows={1}
+                            data-select-on-focus
+                            aria-label={`Ingredient ${index + 1} name`}
+                            placeholder="Ingredient"
+                            maxLength={150}
+                            required
+                            value={item.name}
+                            onChange={(event) =>
+                              updateIngredient(index, {
+                                ...item,
+                                name: event.target.value,
+                                originalText: undefined,
+                                groceryItemId: undefined,
+                                grocerySuggestions: undefined,
+                              })
+                            }
+                          />
+                          <input
+                            aria-label={`Ingredient ${index + 1} quantity`}
+                            type="number"
+                            min="0.01"
+                            max="1000000"
+                            step="any"
+                            required
+                            value={item.quantity}
+                            onChange={(event) =>
+                              updateIngredient(index, { ...item, quantity: event.target.valueAsNumber })
+                            }
+                          />
+                          <select
+                            aria-label={`Ingredient ${index + 1} unit`}
+                            value={item.unit}
+                            onChange={(event) =>
+                              updateIngredient(index, {
+                                ...item,
+                                unit: Schema.decodeUnknownSync(UnitSchema)(event.target.value),
+                              })
+                            }
+                          >
+                            {units.map((unit) => (
+                              <option key={unit}>{unit}</option>
+                            ))}
+                          </select>
                           <button
                             type="button"
-                            className="text-button"
-                            disabled={busy}
-                            onClick={() => setGroceryEditor({ item: linked, index })}
+                            className="icon-button"
+                            aria-label={`Remove ingredient ${index + 1}`}
+                            disabled={draft.ingredients.length === 1}
+                            onClick={() =>
+                              setIngredients(
+                                draft.ingredients.filter((_, position) => position !== index),
+                                runIds.filter((_, position) => position !== index),
+                              )
+                            }
                           >
-                            <Pencil size={13} /> Edit product
+                            <X size={16} />
                           </button>
-                        )}
-                      </details>
+                          <details className="ingredient-link-editor">
+                            <summary>{linked?.name ?? "No grocery item linked"}</summary>
+                            <IngredientMatch
+                              item={item}
+                              groceries={groceries}
+                              index={index}
+                              change={(ingredient) => updateIngredient(index, ingredient)}
+                              createProduct={() =>
+                                setGroceryEditor({ item: newGrocery(item.name, item.unit), index })
+                              }
+                              busy={busy}
+                            />
+                            {linked && (
+                              <button
+                                type="button"
+                                className="text-button"
+                                disabled={busy}
+                                onClick={() => setGroceryEditor({ item: linked, index })}
+                              >
+                                <Pencil size={13} /> Edit product
+                              </button>
+                            )}
+                          </details>
+                        </div>
+                      );
+                    })}
+                    <div className="ingredient-editor-actions">
+                      <button
+                        type="button"
+                        className="text-button"
+                        aria-label={
+                          run.section === undefined
+                            ? undefined
+                            : `Add ingredient to ${run.section.trim() || `section ${runIndex + 1}`}`
+                        }
+                        onClick={() => {
+                          const after = run.indices[run.indices.length - 1] + 1;
+
+                          setIngredients(
+                            draft.ingredients.toSpliced(after, 0, {
+                              name: "",
+                              quantity: 1,
+                              unit: "each",
+                              section: run.section,
+                            }),
+                            runIds.toSpliced(after, 0, run.id),
+                          );
+                        }}
+                      >
+                        <Plus size={15} /> Add ingredient
+                      </button>
+                      {runIndex === sectionRuns.length - 1 && (
+                        <button
+                          type="button"
+                          className="text-button"
+                          onClick={(event) => addSection(event.currentTarget.form)}
+                        >
+                          <Plus size={15} /> Add section
+                        </button>
+                      )}
                     </div>
-                  );
-                })}
-                <button
-                  type="button"
-                  className="text-button"
-                  onClick={() =>
-                    setDraft({
-                      ...draft,
-                      ingredients: [...draft.ingredients, { name: "", quantity: 1, unit: "each" }],
-                    })
-                  }
-                >
-                  <Plus size={15} /> Add ingredient
-                </button>
+                  </Fragment>
+                ))}
               </section>
               <section className="editor-section">
                 <h2>Let’s make it</h2>

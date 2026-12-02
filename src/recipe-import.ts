@@ -45,6 +45,26 @@ const RecipeData = Schema.Struct({
 
 const Graph = Schema.Struct({ "@graph": Schema.Array(Schema.Unknown) });
 
+interface ProseNode {
+  readonly type: string;
+  readonly text?: string;
+  readonly content?: readonly ProseNode[];
+}
+
+const ProseNode: Schema.Codec<ProseNode> = Schema.Struct({
+  type: Schema.String,
+  text: Schema.optional(Schema.String),
+  content: Schema.optional(Schema.Array(Schema.suspend(() => ProseNode))),
+});
+
+const NytPage = Schema.Struct({
+  props: Schema.Struct({
+    pageProps: Schema.Struct({
+      scoopRecipe: Schema.Struct({ ingredients: Schema.Struct({ doc: ProseNode }) }),
+    }),
+  }),
+});
+
 const plainText = (text: string) =>
   decodeHTML(text.replace(/<[^>]*>/g, " "))
     .replace(/\s+/g, " ")
@@ -240,14 +260,228 @@ function instructionText(value: typeof Instructions.Type, depth = 0): string[] {
     : instructionText(value.text ?? "", depth + 1);
 }
 
-function recipeDraft(data: typeof RecipeData.Type, source: string) {
+/** An ingredient-like list item on the page and the heading in effect where it starts. */
+interface PageItem {
+  readonly text: string;
+  readonly section?: string;
+  readonly heading: number;
+}
+
+/** Cleans a page heading into a section name; card headings such as "Ingredients" are not sections. */
+function sectionName(text: string) {
+  const heading = plainText(text).replace(/:$/, "").trim();
+
+  if (
+    !heading ||
+    /^(?:ingredients?|instructions|directions|method|preparation|equipment|notes?)\b/i.test(heading)
+  )
+    return;
+
+  // Headings often arrive as "FOR THE SAUCE:"; keep the words, not the shouting or colon.
+  const name =
+    heading === heading.toUpperCase() ? heading.charAt(0) + heading.slice(1).toLowerCase() : heading;
+
+  // Case changes can lengthen text, so the stored limit is checked last.
+  return name.length <= 100 ? name : undefined;
+}
+
+// NYT Cooking keeps ingredient headings in its Next.js page data rather than its HTML.
+function nytItems(html: string): PageItem[] | undefined {
+  const script = html.match(/<script\b[^>]*\bid\s*=\s*["']__NEXT_DATA__["'][^>]*>([\s\S]*?)<\/script\s*>/i);
+
+  if (!script) return;
+  let json: unknown;
+
+  try {
+    json = JSON.parse(script[1]);
+  } catch {
+    return;
+  }
+
+  const page = Schema.decodeUnknownOption(NytPage)(json);
+
+  if (Option.isNone(page)) return;
+  const text = (node: ProseNode): string => node.text ?? (node.content ?? []).map(text).join("");
+  const items: PageItem[] = [];
+  let section: string | undefined;
+  let heading = 0;
+
+  for (const node of page.value.props.pageProps.scoopRecipe.ingredients.doc.content ?? []) {
+    if (/^h[1-6]$/.test(node.type)) {
+      heading++;
+      section = sectionName(text(node));
+    } else if (node.type.endsWith("_list"))
+      for (const item of node.content ?? []) items.push({ text: text(item), section, heading });
+  }
+
+  return items;
+}
+
+// Recipe plugins (WP Recipe Maker, Tasty, Mediavine, Jetpack) render ingredient groups as a
+// heading followed by list items; headings and items are read in document order. Only text
+// inside list items and headings is collected, and each buffer is capped, so large pages stay cheap.
+async function htmlItems(html: string) {
+  const items: PageItem[] = [];
+  let section: string | undefined;
+  let heading = 0;
+  let depth = 0;
+  let item: { text: string; depth: number; section?: string; heading: number; done: boolean } | undefined;
+  let title: { text: string } | undefined;
+
+  const append = (buffer: { text: string }, text: string) => {
+    if (buffer.text.length < 4100) buffer.text += text;
+  };
+
+  // An item ends at its end tag, at a sibling <li> that omits the previous end tag, or with its list.
+  const finish = () => {
+    if (item && !item.done) {
+      item.done = true;
+      items.push({ text: item.text, section: item.section, heading: item.heading });
+    }
+
+    item = undefined;
+  };
+
+  const rewriter = new HTMLRewriter()
+    .on("ul, ol", {
+      element(element) {
+        depth++;
+        element.onEndTag(() => {
+          depth--;
+
+          if (item && item.depth > depth) finish();
+        });
+      },
+    })
+    // Group headings are h3–h6 or plugin group names; h1/h2 usually title the post or recipe card.
+    .on("h3, h4, h5, h6, [class*='group-name'], [class*='group-title']", {
+      element(element) {
+        const buffer = { text: "" };
+        title = buffer;
+        element.onEndTag(() => {
+          if (title === buffer) title = undefined;
+          heading++;
+          section = sectionName(buffer.text);
+        });
+      },
+      text(chunk) {
+        if (title) append(title, chunk.text);
+      },
+    })
+    .on("li", {
+      element(element) {
+        // A nested list's items belong to the outer item and are not ingredients themselves.
+        if (item && item.depth < depth) return;
+        finish();
+        const current = { text: "", depth, section, heading, done: false };
+        item = current;
+        element.onEndTag(() => {
+          if (item === current) finish();
+        });
+      },
+      text(chunk) {
+        if (item && item.depth === depth) append(item, chunk.text);
+      },
+    });
+
+  try {
+    await rewriter.transform(new Response(html)).text();
+  } catch {
+    // Headings are optional; a page the parser can't scan still imports, without sections.
+    return [];
+  }
+
+  finish();
+
+  return items;
+}
+
+const comparable = (text: string) =>
+  plainText(text)
+    .replace(/[¼½¾⅓⅔⅛⅜⅝⅞]/g, (value) => ` ${fractions.get(value)}`)
+    .replace(/⁄/g, "/")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}/.]+/gu, " ")
+    .trim();
+
+/**
+ * Assigns each ingredient line the heading above its matching page list item. The lines must
+ * match consecutive list items in order, and a heading that also covers unrelated list items
+ * (such as a recipe title above servings and time), or one repeating the recipe title, is not a section.
+ */
+function pageSections(items: readonly PageItem[], lines: readonly string[], title: string) {
+  const wanted = lines.map(comparable);
+  const recipeTitle = comparable(title);
+  let sections: (string | undefined)[] = [];
+  let stale = -1;
+
+  for (const item of items) {
+    if (sections.length === wanted.length) break;
+    const text = comparable(item.text);
+
+    const matches = (index: number) =>
+      !!wanted[index] && (text === wanted[index] || text.includes(wanted[index]));
+
+    if (!matches(sections.length)) {
+      sections = [];
+
+      if (!matches(0)) {
+        stale = item.heading;
+        continue;
+      }
+    }
+
+    sections.push(
+      item.heading === stale || (item.section !== undefined && comparable(item.section) === recipeTitle)
+        ? undefined
+        : item.section,
+    );
+  }
+
+  return sections.length === wanted.length ? grouped(sections) : undefined;
+}
+
+/** Requires at least two groups and names an unnamed leading group "Main"; otherwise no sections. */
+function grouped(sections: readonly (string | undefined)[]) {
+  const first = sections.findIndex((section) => section !== undefined);
+
+  if (first < 0 || sections.slice(first).includes(undefined)) return;
+  const named = sections.map((section) => section ?? "Main");
+
+  return new Set(named).size < 2 ? undefined : named;
+}
+
+async function recipeDraft(
+  data: typeof RecipeData.Type,
+  source: string,
+  items: () => Promise<readonly PageItem[]>,
+) {
   const instructions = instructionText(data.recipeInstructions);
+
+  // Some publishers list headings such as "For the sauce:" as ingredient lines; they head the
+  // lines after them instead of becoming ingredients, but only when they form real groups.
+  const headed: string[] = [];
+  const listed: (string | undefined)[] = [];
+  let heading: string | undefined;
+
+  for (const line of data.recipeIngredient) {
+    const text = plainText(line);
+
+    if (text.endsWith(":") && !/\d/.test(text) && text.length <= 101) heading = sectionName(text) ?? "";
+    else {
+      headed.push(line);
+      listed.push(heading || undefined);
+    }
+  }
+
+  const listedSections = heading === undefined ? undefined : grouped(listed);
+  const lines = listedSections ? headed : data.recipeIngredient;
 
   // Collection pages and partial metadata must never become apparently complete recipes.
   if (
     !plainText(data.name) ||
-    !data.recipeIngredient.length ||
-    data.recipeIngredient.some((line) => !plainText(line)) ||
+    !lines.length ||
+    lines.some((line) => !plainText(line)) ||
     !instructions.length
   )
     return;
@@ -257,13 +491,14 @@ function recipeDraft(data: typeof RecipeData.Type, source: string) {
 
   const yieldText = String(Array.isArray(data.recipeYield) ? data.recipeYield[0] : (data.recipeYield ?? ""));
   const servings = Number(yieldText.match(/\d+(?:\.\d+)?/)?.[0] ?? 0);
-  const ingredients = data.recipeIngredient.map(parseIngredient);
+  const ingredients = lines.map(parseIngredient);
+  const sections = listedSections ?? pageSections(await items(), lines, data.name);
   const image = Schema.is(Schema.Array(Image))(data.image) ? data.image[0] : data.image;
 
   const warnings = ingredients.flatMap((item, index) =>
     item.review
       ? [
-          `Review ingredient ${index + 1}: “${data.recipeIngredient[index]}”. Its original wording is preserved; set the quantity and unit before saving.`,
+          `Review ingredient ${index + 1}: “${lines[index]}”. Its original wording is preserved; set the quantity and unit before saving.`,
         ]
       : [],
   );
@@ -309,7 +544,8 @@ function recipeDraft(data: typeof RecipeData.Type, source: string) {
       rating: "neutral" as const,
       ingredients: ingredients.map((item, index) => ({
         ...item.ingredient,
-        originalText: plainText(data.recipeIngredient[index]),
+        originalText: plainText(lines[index]),
+        ...(sections && { section: sections[index] }),
       })),
       instructions,
     },
@@ -475,6 +711,10 @@ async function structuredHtml(html: string) {
 
 /** Reads JSON-LD or structured HTML into an unsaved draft; missing timing/yield require review. */
 export async function parseRecipeHtml(html: string, source: string) {
+  // The page is only scanned for headings when the recipe data lacks them, once per import.
+  let scanned: Promise<readonly PageItem[]> | undefined;
+  const items = () => (scanned ??= Promise.resolve(nytItems(html) ?? htmlItems(html)));
+
   const scripts = html.matchAll(
     /<script\b[^>]*\btype\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script\s*>/gi,
   );
@@ -504,13 +744,13 @@ export async function parseRecipeHtml(html: string, source: string) {
       const parsed = Schema.decodeUnknownOption(RecipeData)(candidate);
 
       if (Option.isNone(parsed) || !parsed.value["@type"].includes("Recipe")) continue;
-      const draft = recipeDraft(parsed.value, source);
+      const draft = await recipeDraft(parsed.value, source, items);
 
       if (draft) return draft;
     }
   }
 
-  const draft = recipeDraft(await structuredHtml(html), source);
+  const draft = await recipeDraft(await structuredHtml(html), source, items);
 
   if (draft) return draft;
   throw new RecipeImportError(

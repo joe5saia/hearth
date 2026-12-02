@@ -171,6 +171,16 @@ function options(
           }
 
           if (url.hostname === "recipes.example.com") {
+            if (url.pathname === "/sections-edge")
+              return new Response(
+                `<script type="application/ld+json">${JSON.stringify({
+                  "@type": "Recipe",
+                  name: "Apple Pie",
+                  recipeIngredient: ["1 cup flour", "1 egg", "2 apples", "Salt and pepper:"],
+                  recipeInstructions: ["Bake."],
+                })}</script><h2>Apple Pie</h2><ul><li>1 cup flour</li><li>1 egg</li></ul><h4>Filling</h4><ul><li>2 apples<ul><li>or pears</li></ul></li><li>Salt and pepper:</ul>`,
+              );
+
             if (url.pathname === "/redirect")
               return new Response(null, {
                 status: 302,
@@ -277,6 +287,14 @@ function options(
             );
           }
 
+          if (url.hostname === "smittenkitchen.com")
+            return new Response(await readFile("tests/fixtures/smitten-kitchen-fruit-galette.html", "utf8"));
+
+          if (url.hostname === "www.ambitiouskitchen.com")
+            return new Response(
+              await readFile("tests/fixtures/ambitious-kitchen-sesame-chicken.html", "utf8"),
+            );
+
           if (url.hostname === "cooking.nytimes.com") {
             if (url.pathname === "/recipes/2") return new Response("Denied", { status: 403 });
 
@@ -314,6 +332,9 @@ function options(
               });
 
             if (url.pathname === "/recipes/10") return new Response(null, { status: 302 });
+
+            if (url.pathname.startsWith("/recipes/1021734"))
+              return new Response(await readFile("tests/fixtures/nyt-tinga-de-pollo.html", "utf8"));
 
             return new Response(await readFile("tests/fixtures/nyt-coq-au-vin.html", "utf8"));
           }
@@ -4171,6 +4192,7 @@ describe("real Worker with disposable SQLite D1", () => {
     expect(result.recipe).toMatchObject({ title: "Coq au Vin", source, minutes: 120, servings: 4 });
     expect(result.recipe.ingredients).toHaveLength(20);
     expect(result.recipe.ingredients[0].originalText).toBe("3 pounds chicken legs and thighs");
+    expect(result.recipe.ingredients.filter((item) => item.section !== undefined)).toEqual([]);
     expect(result.recipe.instructions).toHaveLength(9);
     expect((await send("recipes", "PUT", JSON.stringify(result.recipe))).status).toBe(200);
 
@@ -4192,6 +4214,132 @@ describe("real Worker with disposable SQLite D1", () => {
     expect(stored.ingredients).toEqual(result.recipe.ingredients);
     expect(stored.instructions).toEqual(result.recipe.instructions);
     expect((await send(`recipes/${result.recipe.id}`, "DELETE", "{}")).status).toBe(200);
+  });
+  it("imports NYT ingredient sections, saves them, and rejects recipes that section only some ingredients", async () => {
+    const source =
+      "https://cooking.nytimes.com/recipes/1021734-tinga-de-pollo-chicken-with-chipotle-and-onions";
+
+    const response = await send("recipes/import", "POST", JSON.stringify({ url: source }));
+
+    expect(response.status, await response.clone().text()).toBe(200);
+
+    const { recipe } = Schema.decodeUnknownSync(
+      Schema.Struct({ recipe: RecipeSchema, warnings: Schema.Array(Schema.String) }),
+    )(await response.json());
+
+    expect(recipe.ingredients.map((item) => [item.section, item.originalText])).toEqual([
+      ["For the chicken", "2 pounds bone-in chicken legs, breasts or a combination"],
+      ["For the chicken", "½ medium white onion"],
+      ["For the chicken", "1 celery stalk, cut into 2-inch pieces"],
+      ["For the chicken", "2 small carrots, cut into 2-inch pieces"],
+      ["For the sauce", "¼ cup vegetable oil"],
+      ["For the sauce", "1 medium white onion, halved and thinly sliced"],
+      ["For the sauce", "¾ cup canned crushed tomatoes"],
+      ["For the sauce", "3 chipotles in adobo with sauce (⅓ cup)"],
+      ["For the sauce", "2 garlic cloves, peeled"],
+      ["For the sauce", "Salt and freshly ground black pepper"],
+    ]);
+
+    const partial = {
+      ...recipe,
+      ingredients: recipe.ingredients.map((item, index) => (index ? item : { ...item, section: undefined })),
+    };
+
+    const rejected = await send("recipes", "PUT", JSON.stringify(partial));
+
+    expect(rejected.status).toBe(400);
+    await rejected.body?.cancel();
+
+    expect((await send("recipes", "PUT", JSON.stringify(recipe))).status).toBe(200);
+
+    const db = await worker.getD1Database("DB");
+
+    const stored = Schema.decodeUnknownSync(
+      Schema.Struct({ ingredients: Schema.fromJsonString(RecipeSchema.fields.ingredients) }),
+    )(await db.prepare("SELECT ingredients FROM recipes WHERE id=?").bind(recipe.id).first());
+
+    expect(stored.ingredients).toEqual(recipe.ingredients);
+
+    // A tab loaded before sections existed omits them; its save must not strip them.
+    const plain = {
+      ...recipe,
+      ingredients: recipe.ingredients.map((item) => ({ ...item, section: undefined })),
+    };
+
+    const legacy = await send("recipes", "PUT", JSON.stringify(plain));
+
+    expect(legacy.status).toBe(409);
+    await legacy.body?.cancel();
+
+    const { revision } = Schema.decodeUnknownSync(Schema.Struct({ revision: Schema.String }))(
+      await db.prepare("SELECT revision FROM recipes WHERE id=?").bind(recipe.id).first(),
+    );
+
+    const current = await worker.dispatchFetch("http://localhost/api/recipes", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-Hearth-Ingredient-Sections": "1" },
+      body: JSON.stringify({ ...plain, expectedRevision: revision }),
+    });
+
+    expect(current.status).toBe(200);
+    await current.body?.cancel();
+    expect((await send(`recipes/${recipe.id}`, "DELETE", "{}")).status).toBe(200);
+  });
+  it("imports ingredient sections from recipe-card headings and from heading lines in other publishers' data", async () => {
+    const sections = async (source: string) => {
+      const response = await send("recipes/import", "POST", JSON.stringify({ url: source }));
+
+      expect(response.status, `${source}: ${await response.clone().text()}`).toBe(200);
+
+      const { recipe } = Schema.decodeUnknownSync(
+        Schema.Struct({ recipe: RecipeSchema, warnings: Schema.Array(Schema.String) }),
+      )(await response.json());
+
+      return recipe.ingredients.map((item) => [item.section, item.originalText]);
+    };
+
+    // Jetpack microdata: <h5> headings among the list items, below an unrelated post heading and links.
+    expect(await sections("https://smittenkitchen.com/2020/05/any-kind-of-fruit-galette/")).toEqual([
+      ["Crust", "1 1/4 cups (165 grams) all-purpose flour"],
+      ["Crust", "1/4 teaspoon fine sea or table salt"],
+      ["Crust", "1 1/2 teaspoons (6 grams) granulated sugar"],
+      ["Crust", "8 tablespoons (4 ounces or 115 grams) cold unsalted butter, cut into pieces"],
+      ["Crust", "1/4 cup (60 grams) plain yogurt or sour cream"],
+      ["Crust", "3 to 4 tablespoons (45 to 60 ml) cold water"],
+      [
+        "Filling",
+        "3 1/2 cups berries, stone fruit, or other fruit, chopped or thinly sliced, or any combination thereof",
+      ],
+      ["Filling", "Pinch of salt"],
+      ["Filling", "Juice of half a lemon or lime (optional)"],
+      ["Filling", "1/4 cup (50 grams) granulated sugar"],
+      ["Filling", "1/2 to 1 1/2 tablespoons tapioca flour/starch (see Note, below)"],
+      ["To finish", "1 egg beaten with 1 teaspoon water (optional)"],
+      ["To finish", "Turbinado or coarse sugar for sprinkling"],
+      ["To finish", "Softly whipped cream or vanilla ice cream, to serve"],
+    ]);
+
+    // WP Recipe Maker JSON-LD lists "For the sauce:" as an ingredient line; it must head the lines after it.
+    const ambitious = await sections("https://www.ambitiouskitchen.com/sheet-pan-sesame-chicken/");
+
+    expect(ambitious).toHaveLength(16);
+    expect(ambitious.map(([section]) => section)).toEqual([
+      ...Array<string>(8).fill("For the sauce"),
+      ...Array<string>(5).fill("For the chicken and veggies"),
+      ...Array<string>(3).fill("Garnish and serving"),
+    ]);
+    expect(ambitious[8]).toEqual([
+      "For the chicken and veggies",
+      "1 ½ pounds boneless skinless chicken thighs",
+    ]);
+
+    // A title <h2> is not a section, nested and unclosed <li> still match, and a colon line stays an ingredient.
+    expect(await sections("https://recipes.example.com/sections-edge")).toEqual([
+      ["Main", "1 cup flour"],
+      ["Main", "1 egg"],
+      ["Filling", "2 apples"],
+      ["Filling", "Salt and pepper:"],
+    ]);
   });
   it("imports through three same-site redirects while preserving gift access and the original source", async () => {
     const source = "https://cooking.nytimes.com/recipes/7?unlocked_article_code=test&smid=share";
