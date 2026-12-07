@@ -27,7 +27,7 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@alchemy.run/cloudflare": "2.0.0-beta.87",
+    "@alchemy.run/cloudflare": "2.0.0-beta.88",
     "@ampcode/plugin": "0.0.0-20261127001236-g46bc8e0",
     "@cloudflare/vite-plugin": "2.0.0-rc.5",
     "@cloudflare/workers-types": "5.20261127.1",
