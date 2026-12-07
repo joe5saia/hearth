@@ -44,8 +44,8 @@ Ask Joe, and do nothing else, in each of these cases:
 - The pull request is not from Dependabot (step 1).
 - The new version has a bug, and only a pin back to the old version corrects it.
 - A correction needs a weaker check: a lint rule off, a test removed, a smaller minimum release age or cooldown.
-- A check fails, and you cannot correct it on the branch of the pull request.
-- A check also fails on unchanged `origin/main` (step 4).
+- A check fails, and you cannot correct it on the branch of the pull request, or on main as step 4 tells.
+- A check also fails on unchanged `origin/main`, and the update might cause the failure or make it worse, or you cannot tell (step 4).
 - A merge condition of step 5 is false, and you cannot make it true.
 - An Alchemy update raises the state store version, and the store is shared or unpinned ("Alchemy updates and the state store").
 - A job of the deploy fails after the merge (step 6).
@@ -113,14 +113,14 @@ When a check fails, and the update does not clearly cause the failure:
 
 1. Run the same check on unchanged `origin/main`.
 2. Run the full `npx task check` two times. A race in the tests can fail only when the full suite runs, and only on a machine with a high load.
-3. When the check also fails on main, the update did not cause the failure. Do not change the update to hide it. Ask Joe, and give the failure on main.
-4. A correction for a failure on main goes to main by a separate push, when Joe permits it. Then rebase this branch onto main, and do step 4 again.
+3. When the check fails the same way on main, and the update does not touch the code or the configuration that the check covers, the update did not cause the failure. Do not change the update to hide it. Merge the update anyway (step 5). Then correct the failure on main by a separate push, and follow its run on main to the end; when it fails, ask Joe. Joe permits this push. Note the failure on main and its correction in your report.
+4. When the update might cause the failure or make it worse, or you cannot tell, ask Joe, and give the failure on main.
 
 ## 5. Merge
 
 Merge only when all these conditions are true:
 
-- Each check of step 4 passed on the head commit that you merge. A passed CI run is not sufficient when a local check failed.
+- Each check of step 4 passed on the head commit that you merge, except a check that fails the same way on main as step 4 tells. A passed CI run is not sufficient when a local check failed.
 - Each change of step 2 does not touch code that the project uses, and a search shows this. Or a correction covers the change, and a check of step 4 runs the correction.
 - The Preview of step 4 is removed.
 - The branch contains the current `origin/main`:
