@@ -545,3 +545,14 @@ export function displayAmount(item: ShoppingNeed): string {
 
   return `${quantity(item.quantity)} ${item.unit === "each" ? "" : item.unit}`.trim();
 }
+
+/** A blank grocery item draft for the editor; `name` and `unit` prefill it. */
+export const newGrocery = (name = "", unit: Unit = "each"): GroceryDraft => ({
+  id: crypto.randomUUID(),
+  name,
+  unit,
+  quantity: 1,
+  url: "",
+  aisle: "",
+  aliases: name ? [name] : [],
+});

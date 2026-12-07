@@ -9,6 +9,17 @@ representation, and Durable Object service conventions do not apply to this app.
 
 - `src/main.tsx` composes the React website. Components own browser interaction;
   `src/domain.ts` owns household schemas and pure domain rules.
+- The website has two UI families. `src/device.ts` picks desktop for a hover-capable fine
+  pointer and touch for everything else, including iPad at any orientation; window width
+  does not decide it, and it is fixed for the page load. `useHearth` in `src/App.tsx` owns
+  household state, routing, writes, and every action, and both families render from it.
+  Presentation belongs to the family: `src/desktop/` (`DesktopApp`, `DesktopShell`, the
+  pages, `HeaderActions`, `Dialogs`, and `desktop.css`) for desktop, and `src/touch/` for
+  iPad and iPhone. Change a desktop workflow's layout there, with styles scoped to
+  `:root[data-device="desktop"]`, so iPad and iPhone stay unchanged. Shared widgets and
+  forms in `src/` (such as `MealCard`, `RecipeForm`, `ShoppingItems`) are building blocks
+  either family may use or replace with its own. Add behavior to `useHearth`, not to a view,
+  so both families keep it.
 - `src/server.ts` and `src/mcp-worker.ts` are separate transport/authentication
   composition roots. Share household operations through `recipes.ts`, `groceries.ts`,
   `household.ts`, and matching modules; do not route one Worker through the other's

@@ -1,0 +1,16 @@
+/*
+ * Desktop design layer. Every rule is scoped to `:root[data-device="desktop"]`, which is
+ * set only when `src/device.ts` classifies the page as desktop, so changes here never reach
+ * iPad or iPhone. It loads after the shared stylesheets and overrides them.
+ * `.desktop-shell` is the root of `DesktopShell`; the desktop pages and dialogs live beside it.
+ */
+
+/* Desktop design tokens; they start equal to the shared tokens in `styles.css`. */
+:root[data-device="desktop"] {
+  color: #252e23;
+  background: #faf9f5;
+  --olive: #3f5136;
+  --muted: #424c3b;
+  --line: #e5e5db;
+  --serif: "Lora Variable", Georgia, serif;
+}
