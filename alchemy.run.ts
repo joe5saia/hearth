@@ -182,8 +182,8 @@ export const Mcp = Cloudflare.Worker(
 );
 
 /**
- * Hearth's own state store, pinned to its account. Not shared with other projects,
- * so an Alchemy bump may upgrade it; the account's default `alchemy-state-store` is shared.
+ * Hearth's only state store, pinned to its account. Not shared with other projects, so an
+ * Alchemy bump may upgrade it. The old shared `alchemy-state-store` was retired on 2026-12-07.
  */
 const remoteState = Cloudflare.state({
   workerName: "hearth-state",

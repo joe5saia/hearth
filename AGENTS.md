@@ -34,9 +34,9 @@ Git, Amp lifecycle/tool calls, and interactive browser inspection remain native 
   (`npx task deploy -- --yes`) upgrades it when an Alchemy bump needs a newer store version, and
   would create an empty store if it were missing, so never delete `hearth-state`.
 - `hearth-state` is not shared with any other project, so upgrading it in the same change as an
-  Alchemy bump is allowed and needs no extra approval. The account's default `alchemy-state-store`
-  Worker is shared (omni_app's Marcus uses it) and still holds Hearth's old records: never point
-  Hearth at it, upgrade it, or delete it or its records.
+  Alchemy bump is allowed and needs no extra approval. Hearth uses only `hearth-state`. The
+  account's old shared default store, `alchemy-state-store`, was retired on 2026-12-07 after Hearth
+  and Marcus moved off it; do not recreate it or point Hearth at the default store.
 
 # Feedback tickets
 
