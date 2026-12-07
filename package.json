@@ -39,7 +39,7 @@
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.3.0",
-    "alchemy": "2.0.0-beta.87",
+    "alchemy": "2.0.0-beta.88",
     "cf": "1.0.0-rc.6",
     "fflate": "0.8.3",
     "miniflare": "5.20261123.1-beta",
