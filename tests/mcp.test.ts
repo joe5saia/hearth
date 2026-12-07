@@ -2201,6 +2201,7 @@ it("does not derive shopping needs from scaled meals and seeds only an empty hou
 
 it("exports MCP tool failures even under HTTP 200 and never exports OAuth credentials or search text", async () => {
   const before = telemetryEvents.length;
+  const payloadsBefore = telemetryPayloads.length;
   await success("search_recipes", { query: "PRIVATE-SEARCH-NEVER-EXPORT" });
   expect((await call("delete_recipe", { id: "PRIVATE-MISSING-ID-NEVER-EXPORT" })).isError).toBe(true);
   await expect
@@ -2208,6 +2209,12 @@ it("exports MCP tool failures even under HTTP 200 and never exports OAuth creden
       telemetryEvents
         .slice(before)
         .some((event) => event.event === "mcp_tool_failure" && event.operation === "delete_recipe"),
+    )
+    .toBe(true);
+  // Events and traces export in parallel after the response, so the trace may land after the event.
+  await expect
+    .poll(() =>
+      telemetryPayloads.slice(payloadsBefore).some((payload) => payload.includes("mcp.delete_recipe")),
     )
     .toBe(true);
 
