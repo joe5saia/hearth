@@ -1,7 +1,8 @@
 # Weekly version updates for each ecosystem in the repository. The minor and
 # patch updates of an ecosystem come together in one pull request; each major
-# update gets its own. Each pull request starts an Amp orb that reviews, corrects
-# and lands it (.agents/skills/reviewing-dependency-updates/SKILL.md).
+# update gets its own, except Alchemy's packages, which always share one. Each
+# pull request starts an Amp orb that reviews, corrects and lands it
+# (.agents/skills/reviewing-dependency-updates/SKILL.md).
 version: 2
 
 updates:
@@ -20,6 +21,11 @@ updates:
     cooldown:
       default-days: 3
     groups:
+      # Alchemy's packages must move together, majors included, and an update may
+      # upgrade Hearth's own state store (AGENTS.md, "Alchemy state store"). The
+      # first matching group wins, so this one must stay above non-major.
+      alchemy:
+        patterns: [alchemy, "@alchemy.run/*"]
       non-major:
         update-types: [minor, patch]
 

@@ -228,10 +228,10 @@ tasks:
       CI: "true"
     cmds: [npx alchemy provider check-env --provider Cloudflare --no-input]
   cloud:bootstrap:
-    desc: Provision shared Alchemy state infrastructure (requires explicit approval)
+    desc: Provision or upgrade Hearth's own Alchemy state store, hearth-state, as alchemy.run.ts configures it
     env:
       CI: "true"
-    cmds: [npx alchemy state bootstrap --backend cloudflare]
+    cmds: [npx alchemy state bootstrap]
   plan:
     desc: Preview production changes; bootstrap remote state separately first
     env:

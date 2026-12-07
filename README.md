@@ -653,7 +653,7 @@ identities fail closed. This does not change the household Google policy or expo
 1. In the Amp project's Secrets & Env Vars, set `CLOUDFLARE_ACCOUNT_ID` as an environment variable and `CLOUDFLARE_API_TOKEN` as a secret. Scope the token to the intended account with **Workers Scripts: Edit**, **D1: Edit**, and **Secrets Store: Edit**. No interactive profile is needed. Outside Amp, export these variables in your private environment.
 2. Set the Google client credentials described above. Never commit credentials or copy them into orb setup scripts or snapshots. Refresh an existing orb with `amp orb restart-processes` after changing Amp secrets.
 3. Run `npx task cloud:check` to validate credential configuration. This checks presence and format, not live authorization or all required permissions.
-4. The current account has Alchemy's shared state store provisioned. When setting up a new account, obtain approval and run `npx task cloud:bootstrap` to provision its state Worker, Durable Objects, and Secrets Store secrets. Do not delete the state store's encryption key.
+4. Hearth keeps its Alchemy state in its own store, the `hearth-state` Worker, pinned in `alchemy.run.ts` to the account it lives in (see `AGENTS.md`, "Alchemy state store"). It is provisioned. When setting up a new account, obtain approval, change the pinned `accountId`, and run `npx task cloud:bootstrap` to provision its state Worker, Durable Objects, and Secrets Store secrets. Do not delete the state store or its encryption key.
 5. Run `npx task plan` to build assets and preview the `production` stage against the bootstrapped state store. Cloud tasks use `CI=true`, so missing credentials or a missing/outdated state store fail instead of prompting to set them up. Do not run a plan with an unfinished local bootstrap: Alchemy may resume it during state initialization.
 6. After reviewing the plan and approving deployment, run `npx task deploy -- --yes`. This builds assets, updates the Worker, binds D1, and applies pending SQL migrations. Serialize deployments to the same stage across orbs. Production access is account-scoped: stage names are not an authorization boundary.
 7. Open the returned HTTPS Worker URL and sign in with one of the two allowed Google accounts.
@@ -664,7 +664,7 @@ not add broad bypass or account-wide policies as a workaround. The separate MCP 
 consent with Access and uses OAuth for its API (see below). Credential configuration and read access
 do not establish deployment permissions; verify cloud writes only during an approved bootstrap or deployment.
 
-`alchemy.run.ts` is the production infrastructure source of truth. Its inferred environment types are used directly by `src/server.ts`. `cloudflare.config.ts` shares the entrypoint, compatibility date, and asset routing with the on-demand Preview workflow below. Its default export configures **cf Preview builds only**; Alchemy still owns production infrastructure and local development. `alchemy dev` keeps its state and SQLite data locally in `.alchemy/`; cloud operations use `Cloudflare.state()` so separate orbs share deployment state. Never run destructive infrastructure commands casually. Keep production bootstrap, deployment, and migrations out of orb setup, resume, and preview services.
+`alchemy.run.ts` is the production infrastructure source of truth. Its inferred environment types are used directly by `src/server.ts`. `cloudflare.config.ts` shares the entrypoint, compatibility date, and asset routing with the on-demand Preview workflow below. Its default export configures **cf Preview builds only**; Alchemy still owns production infrastructure and local development. `alchemy dev` keeps its state and SQLite data locally in `.alchemy/`; cloud operations use the `hearth-state` store (`Cloudflare.state({ workerName, accountId })`) so separate orbs and CI share deployment state. Never run destructive infrastructure commands casually. Keep production bootstrap, deployment, and migrations out of orb setup, resume, and preview services.
 
 The Cloudflare CLI is pinned as a project dependency. Use `npx task cf -- --help` or
 `npx task cf -- cli search "<task>"` for resource commands. These operate on remote resources by default;
@@ -764,7 +764,8 @@ References: [Previews](https://developers.cloudflare.com/workers/previews/),
 Node version from `.node-version` and pinned dependencies, runs `npx task typecheck` and
 `npx task test`, then runs `npx task deploy -- --yes` and the read-only `npx task mcp:smoke`.
 Deployment builds assets and updates both production Workers and pending D1 migrations using
-the existing Cloudflare-hosted Alchemy state. It does not bootstrap shared infrastructure.
+Hearth's existing `hearth-state` Alchemy store. Its `--yes` lets Alchemy upgrade that store when an
+Alchemy bump needs it, and would create the store if it were missing, so never delete `hearth-state`.
 Migrations must tolerate the previous website and MCP Workers writing during rollout: add schema
 compatibly, preserve invariants for old SQL writers, then switch readers/writers. The meal-snapshot
 migration uses compatibility triggers so an old insert captures its recipe and an old source change

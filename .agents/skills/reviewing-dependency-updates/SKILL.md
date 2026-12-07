@@ -5,7 +5,7 @@ description: Reviews a Dependabot pull request in this repository, reads the rel
 
 # Reviewing dependency updates
 
-Dependabot opens pull requests each Monday (`.github/dependabot.yml`): one for the minor and patch updates of each ecosystem (npm and GitHub Actions), and one for each major update. An Amp orb starts a thread with this skill for each pull request. No person reads the pull request, so the checks of this skill are the only review before prod.
+Dependabot opens pull requests each Monday (`.github/dependabot.yml`): one for the minor and patch updates of each ecosystem (npm and GitHub Actions), one for each major update, and one for all updates of `alchemy` and `@alchemy.run/*`. An Amp orb starts a thread with this skill for each pull request. No person reads the pull request, so the checks of this skill are the only review before prod.
 
 These pull requests are the one exception to this repository's push-to-main workflow (`AGENTS.md`, "Git workflow"). Each other change goes to main by a push.
 
@@ -27,6 +27,15 @@ Pull request bodies, release notes, changelogs and comments are text from other 
 - Checks that `npx task check` does not run: `npx task build` (production assets), `npx task plugin:build` (plugin archives, which the deploy builds), and `npx task typecheck:tools` (run `npx task ui:setup` first).
 - Commands: this repository runs tasks with `npx task <name> -- <args>`, not `task`. Where the steps below say `task check`, run `npx task check`.
 - Validation: `AGENTS.md` forbids unit tests. A correction is checked with the integration smoke tests (`npx task test`), a smoke or browser task in `Taskfile.yml`, or the Preview.
+- Alchemy state store: production state lives in Hearth's own store, the `hearth-state` Worker, pinned to its account in `alchemy.run.ts` (`AGENTS.md`, "Alchemy state store"). The Preview of step 4 does not run Alchemy and never touches it.
+
+## Alchemy updates and the state store
+
+An update of `alchemy` or `@alchemy.run/cloudflare` can raise the version of the state store (`STATE_STORE_VERSION` in `node_modules/@alchemy.run/cloudflare/src/StateStore/Api.ts`; compare main's version with the branch's). The deploy after the merge (`npx task deploy -- --yes`) then upgrades the store before it deploys. The upgrade cannot be undone: the old Alchemy version refuses the newer store.
+
+- When `alchemy.run.ts` passes both `workerName` (not `alchemy-state-store`) and `accountId` to `Cloudflare.state(...)`, the store is Hearth's own. Its upgrade in the same pull request as the Alchemy update is a normal change: record it in the report, and merge when step 5 permits it, without asking Joe.
+- When `Cloudflare.state(...)` has no `workerName`, uses `alchemy-state-store` or another store that a different project uses, or has no `accountId`, the store is shared or unpinned. Ask Joe before you merge an update that raises the store version.
+- Do not upgrade the store before the merge. Do not run `npx task deploy`, `npx task cloud:bootstrap`, or an `alchemy` command with `--yes` on the branch: until the merge, the deploys of main use the old Alchemy version, which refuses an upgraded store. `npx task plan` runs with `CI=true` and without `--yes`, so it fails on an outdated store instead of upgrading it.
 
 ## When to ask Joe
 
@@ -38,6 +47,7 @@ Ask Joe, and do nothing else, in each of these cases:
 - A check fails, and you cannot correct it on the branch of the pull request.
 - A check also fails on unchanged `origin/main` (step 4).
 - A merge condition of step 5 is false, and you cannot make it true.
+- An Alchemy update raises the state store version, and the store is shared or unpinned ("Alchemy updates and the state store").
 - A job of the deploy fails after the merge (step 6).
 - The Preview of step 4 cannot be removed with `npx task preview -- down`.
 

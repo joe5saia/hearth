@@ -181,14 +181,21 @@ export const Mcp = Cloudflare.Worker(
   }),
 );
 
+/**
+ * Hearth's own state store, pinned to its account. Not shared with other projects,
+ * so an Alchemy bump may upgrade it; the account's default `alchemy-state-store` is shared.
+ */
+const remoteState = Cloudflare.state({
+  workerName: "hearth-state",
+  accountId: "9a0a3a6cd60ff88c05b497a3c9809757",
+});
+
 /** Owns production resources and remote state; dev uses local state and omits MCP provisioning. */
 export default Alchemy.Stack(
   "hearth",
   {
     providers: Cloudflare.providers(),
-    state: Layer.unwrap(
-      Effect.map(AlchemyContext, ({ dev }) => (dev ? Alchemy.localState() : Cloudflare.state())),
-    ),
+    state: Layer.unwrap(Effect.map(AlchemyContext, ({ dev }) => (dev ? Alchemy.localState() : remoteState))),
   },
   Effect.gen(function* () {
     const { dev } = yield* AlchemyContext;
