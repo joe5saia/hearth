@@ -30,16 +30,31 @@ export interface McpEnv extends TelemetryEnv {
   MARCUS_HOOKS_ACCESS_CLIENT_SECRET?: SecretsStoreSecret;
 }
 
-/** Refuses a grant that mixes `support` with other scopes or gives `support` to any client but Marcus's. */
+/** Refuses `support` to any client but Marcus's; Marcus may hold it with or without `recipes`. */
 function supportGrantProblem(env: McpEnv, clientId: string, scope: readonly string[]) {
   if (!scope.includes("support")) return undefined;
 
   if (!env.SUPPORT_CLIENT_ID || clientId !== env.SUPPORT_CLIENT_ID)
     return "Only Marcus can be granted household support access.";
 
-  if (scope.length > 1) return "Household support access must be granted on its own.";
-
   return undefined;
+}
+
+/** IDs of this person's grants to Marcus's client, which a new consent replaces. */
+async function marcusGrants(oauth: OAuthHelpers, env: McpEnv, userId: string, clientId: string) {
+  const ids: string[] = [];
+
+  if (!env.SUPPORT_CLIENT_ID || clientId !== env.SUPPORT_CLIENT_ID) return ids;
+
+  for (let cursor: string | undefined, first = true; first || cursor; first = false) {
+    const page = await oauth.listUserGrants(userId, cursor ? { cursor } : {});
+    ids.push(
+      ...page.items.filter((grant) => grant.clientId === env.SUPPORT_CLIENT_ID).map((grant) => grant.id),
+    );
+    cursor = page.cursor;
+  }
+
+  return ids;
 }
 
 const issuer = "https://saiaai.cloudflareaccess.com";
@@ -106,6 +121,10 @@ async function authorize(request: Request, env: McpEnv & { OAUTH_PROVIDER: OAuth
 
       if (problem) return new Response(problem, { status: 403, headers: { "Cache-Control": "no-store" } });
 
+      // Marcus holds one grant per person: a step-up or opt-out replaces the earlier ones, so a
+      // dropped scope stops working on refresh too.
+      const replaced = await marcusGrants(oauth, env, subject, approved.request.clientId);
+
       const { redirectTo } = await oauth.completeAuthorization({
         request: approved.request,
         userId: subject,
@@ -113,6 +132,14 @@ async function authorize(request: Request, env: McpEnv & { OAUTH_PROVIDER: OAuth
         scope: approved.request.scope,
         props: {},
       });
+
+      for (const id of replaced) await oauth.revokeGrant(id, subject);
+
+      // Without support, this principal's webhook subscriptions end and their pending deliveries go with them.
+      if (approved.request.clientId === env.SUPPORT_CLIENT_ID && !approved.request.scope.includes("support"))
+        await env.DB.prepare("DELETE FROM event_subscriptions WHERE principal=?")
+          .bind(`${approved.request.clientId} ${subject}`)
+          .run();
 
       approved.headers.set("Location", redirectTo);
 

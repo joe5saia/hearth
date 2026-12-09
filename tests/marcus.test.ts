@@ -229,7 +229,9 @@ async function login(clientId: string, scope: string[]) {
 
   expect(tokens.status, await tokens.clone().text()).toBe(200);
 
-  return { token: OAuthTokensSchema.parse(await tokens.json()).access_token };
+  const granted = OAuthTokensSchema.parse(await tokens.json());
+
+  return { token: granted.access_token, scope: granted.scope, refresh: granted.refresh_token };
 }
 
 type Json = string | number | boolean | null | readonly Json[] | { readonly [key: string]: Json | undefined };
@@ -325,9 +327,9 @@ function verified(delivery: Delivery) {
   return signature === `v1,${expected}` && Math.abs(Date.now() / 1000 - Number(timestamp)) < 300;
 }
 
-it("grants support only to Marcus's client, alone, and keeps it out of household tools", async () => {
+it("grants support only to Marcus's client and keeps it out of other grants", async () => {
   expect(await login(otherClient, ["support"])).toEqual({ refused: 403 });
-  expect(await login(marcusClient, ["support", "recipes"])).toEqual({ refused: 403 });
+  expect(await login(otherClient, ["recipes", "support"])).toEqual({ refused: 403 });
 
   const { token } = await login(marcusClient, ["support"]);
 
@@ -552,4 +554,84 @@ it("runs each of Marcus's changes once per Idempotency-Key and records whom it a
   expect(detail.changes).toEqual([
     { tool: "create_recipes", for: { id: "shannon-sub", name: "Shannon" }, at: expect.any(String) },
   ]);
+});
+
+const refresh = (token: string) =>
+  worker.dispatchFetch(`${mcpOrigin}/oauth/token`, {
+    method: "POST",
+    body: new URLSearchParams({ grant_type: "refresh_token", client_id: marcusClient, refresh_token: token }),
+  });
+
+it("lets Marcus hold recipes and support in one grant, step up to it, and opt out of support", async () => {
+  // Start with a recipes-only grant: household tools, no ticket plane.
+  const before = await login(marcusClient, ["recipes"]);
+
+  if (!before.token || !before.refresh) throw new Error("No recipes token");
+  expect(before.scope).toBe("recipes");
+  const recipesOnly = await result(before.token, "tools/list");
+  expect(JSON.stringify(recipesOnly)).toContain("update_recipes");
+  expect(JSON.stringify(recipesOnly)).not.toContain("support_messages");
+  const refused = await result(before.token, "events/list");
+  expect("error" in refused && refused.error.code).toBe(-32024);
+
+  // Step up: one grant with both scopes, reported in the token response and on refresh.
+  const both = await login(marcusClient, ["recipes", "support"]);
+
+  if (!both.token || !both.refresh) throw new Error("No combined token");
+  expect(both.scope?.split(" ").sort()).toEqual(["recipes", "support"]);
+  const refreshed = await refresh(both.refresh);
+  expect(refreshed.status).toBe(200);
+  const next = OAuthTokensSchema.parse(await refreshed.json());
+  expect(next.scope?.split(" ").sort()).toEqual(["recipes", "support"]);
+
+  // The replaced recipes-only grant no longer refreshes.
+  expect((await refresh(before.refresh)).status).toBe(400);
+
+  // Without the header the combined token acts as its owner and sees both tool sets and Events.
+  const combined = JSON.stringify(await result(next.access_token, "tools/list"));
+  expect(combined).toContain("update_recipes");
+  expect(combined).toContain("support_messages");
+  expect((await tool(next.access_token, "list_collections", {})).isError).not.toBe(true);
+  const subscribed = await subscribe(next.access_token, hookUrl, "0");
+  expect("result" in subscribed).toBe(true);
+
+  // A household write without the header needs no Idempotency-Key and leaves no Marcus record.
+  const created = await tool(next.access_token, "create_recipes", {
+    recipes: [
+      {
+        title: "Owner soup",
+        servings: 2,
+        minutes: 10,
+        category: "",
+        ingredients: [{ name: "Water", quantity: 1, unit: "cup" }],
+        instructions: ["Heat."],
+      },
+    ],
+  });
+
+  expect(created.isError).not.toBe(true);
+  const db = await worker.getD1Database("DB", "mcp");
+  expect(await db.prepare("SELECT COUNT(*) AS n FROM marcus_actions").first("n")).toBe(0);
+
+  // Opt out: re-consent with support unchecked keeps recipes and ends the subscription.
+  const out = await login(marcusClient, ["recipes"]);
+
+  if (!out.token || !out.refresh) throw new Error("No opt-out token");
+  expect(out.scope).toBe("recipes");
+  expect(await db.prepare("SELECT COUNT(*) AS n FROM event_subscriptions").first("n")).toBe(0);
+  expect((await refresh(next.refresh_token ?? "")).status).toBe(400);
+  const afterRefresh = OAuthTokensSchema.parse(await (await refresh(out.refresh)).json());
+  expect(afterRefresh.scope).toBe("recipes");
+  const optedOut = await result(afterRefresh.access_token, "events/list");
+  expect("error" in optedOut && optedOut.error.code).toBe(-32024);
+  expect((await tool(afterRefresh.access_token, "list_collections", {})).isError).not.toBe(true);
+
+  // A message sent after opting out reaches nobody.
+  await site("joe", "/api/marcus/tickets", {
+    ticketId: randomUUID(),
+    messageId: randomUUID(),
+    text: "Anyone?",
+  });
+  await new Promise((r) => setTimeout(r, 300));
+  expect(deliveries).toHaveLength(0);
 });
