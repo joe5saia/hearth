@@ -13,7 +13,7 @@ assert.equal(metadata.issuer, origin);
 assert.equal(metadata.authorization_endpoint, `${origin}/authorize`);
 assert.equal(metadata.token_endpoint, `${origin}/oauth/token`);
 assert.equal(metadata.client_id_metadata_document_supported, true);
-assert.deepEqual(metadata.scopes_supported, ["recipes"]);
+assert.deepEqual(metadata.scopes_supported, ["recipes", "support"]);
 
 const resource = await request("/.well-known/oauth-protected-resource/mcp");
 assert.equal(resource.status, 200, "Public protected-resource discovery");
