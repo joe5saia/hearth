@@ -3689,6 +3689,174 @@ textarea::placeholder {
     width: 44px;
   }
 }
+/* iPad and iPhone conversations with Marcus; desktop renders its own `.messages-page`. */
+.touch-messages {
+  display: grid;
+  grid-template-columns: minmax(220px, 300px) minmax(0, 1fr);
+  gap: 16px;
+  height: calc(100dvh - 96px);
+  min-height: 360px;
+}
+.touch-messages-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  overflow-y: auto;
+}
+.touch-messages-list ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.touch-messages-list li button {
+  width: 100%;
+  display: grid;
+  gap: 4px;
+  text-align: left;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fffefa;
+  color: inherit;
+}
+.touch-messages-list li button.active {
+  border-color: var(--olive);
+  background: #eef0e5;
+}
+.touch-messages-list small,
+.touch-messages-hint,
+.touch-messages-author {
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+.touch-messages-status {
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--muted);
+}
+.touch-messages-status.status-working,
+.touch-messages-status.status-waiting_on_you {
+  color: #8a5a2b;
+}
+.touch-messages-status.status-done {
+  color: var(--olive);
+}
+.touch-messages-status.status-failed {
+  color: #a23b2b;
+}
+.touch-messages-thread {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fffefa;
+  padding: 16px;
+}
+.touch-messages-back {
+  display: none;
+  align-self: flex-start;
+  font-size: 1rem;
+  min-height: 44px;
+}
+.touch-messages-thread > header {
+  display: grid;
+  gap: 2px;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 10px;
+}
+.touch-messages-thread > header h2 {
+  margin: 0;
+  font: 500 1.25rem/1.3 var(--serif);
+}
+.touch-messages-thread .empty-state {
+  flex: 1;
+}
+.touch-messages-bubbles {
+  flex: 1;
+  overflow-y: auto;
+  list-style: none;
+  margin: 0;
+  padding: 12px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.touch-messages-bubbles li {
+  max-width: 85%;
+  display: grid;
+  gap: 4px;
+}
+.touch-messages-bubbles li.from-person {
+  align-self: flex-end;
+  text-align: right;
+}
+.touch-messages-bubbles p {
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: 12px;
+  white-space: pre-wrap;
+  text-align: left;
+  background: #f0f0e7;
+}
+.touch-messages-bubbles .from-person p {
+  background: var(--olive);
+  color: #fffef5;
+}
+.touch-messages-bubbles li.touch-messages-change {
+  max-width: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  align-self: center;
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+.touch-messages-composer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: end;
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+  margin-top: auto;
+}
+.touch-messages-composer .error {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+.touch-messages-composer textarea {
+  resize: none;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.touch-messages-composer .primary {
+  min-height: 44px;
+}
+@media (max-width: 850px) {
+  .touch-messages {
+    grid-template-columns: minmax(0, 1fr);
+    height: calc(100dvh - 72px - 4.75rem - env(safe-area-inset-bottom));
+  }
+  .touch-messages.reading .touch-messages-list,
+  .touch-messages:not(.reading) .touch-messages-thread {
+    display: none;
+  }
+  .touch-messages-back {
+    display: inline-flex;
+  }
+  .touch-messages-thread {
+    padding: 4px 12px 12px;
+  }
+  .touch-messages-composer .primary span {
+    display: none;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .timer-due {
     animation: none;

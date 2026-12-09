@@ -5,6 +5,7 @@ import { ChecklistPage } from "./ChecklistPage";
 import { Dialogs } from "./Dialogs";
 import { GroceriesPage } from "./GroceriesPage";
 import { HeaderActions } from "./HeaderActions";
+import { MessagesPage } from "./MessagesPage";
 import { PlanPage } from "./PlanPage";
 import { RecipesPage } from "./RecipesPage";
 import { ShoppingPage } from "./ShoppingPage";
@@ -97,6 +98,7 @@ export function TouchApp({ hearth }: { hearth: Hearth }) {
           {page === "plan" && <PlanPage hearth={hearth} />}
           {page === "recipes" && <RecipesPage hearth={hearth} />}
           {page === "shopping" && <ShoppingPage hearth={hearth} />}
+          {page === "messages" && <MessagesPage />}
         </>
       )}
     </TouchShell>

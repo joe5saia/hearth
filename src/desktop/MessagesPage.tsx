@@ -1,136 +1,12 @@
 import { MessagesSquare, PencilLine, Plus, Send } from "lucide-react";
-import { Schema } from "effect";
-import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { api, ApiError } from "../api";
-import {
-  TicketDetailSchema,
-  TicketSummarySchema,
-  type TicketDetail,
-  type TicketStatus,
-  type TicketSummary,
-} from "../tickets-contract";
-
-const statusLabel: Record<TicketStatus, string> = {
-  sent: "Sent",
-  working: "Marcus is working",
-  waiting_on_you: "Waiting on you",
-  done: "Done",
-  failed: "Couldn’t finish",
-};
-
-/** A message being sent; its IDs stay fixed until Hearth confirms it, so a retry never duplicates it. */
-type Outgoing = { ticketId: string | null; messageId: string; newTicketId: string; text: string };
-
-/** "update_recipes" reads as "updated recipes". */
-const changeLabel = (tool: string) => {
-  const [verb, ...rest] = tool.split("_");
-  const past = verb.endsWith("e") ? `${verb}d` : `${verb}ed`;
-
-  return [past, ...rest].join(" ");
-};
-
-const time = (at: string) =>
-  new Date(at).toLocaleString(undefined, {
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  });
+import { changeLabel, messageTime, statusLabel, useMarcusConversations } from "../marcus-conversations";
 
 /**
  * Desktop conversations with Marcus: the household's tickets on the left, the open one on the right.
- * Refreshes from Hearth every few seconds while open; Marcus replies through Hearth's MCP tools.
  */
 export function MessagesPage() {
-  const [tickets, setTickets] = useState<readonly TicketSummary[]>([]);
-  const [selected, setSelected] = useState<string | null>(null);
-  const [detail, setDetail] = useState<TicketDetail | null>(null);
-  const [draft, setDraft] = useState("");
-  const [outgoing, setOutgoing] = useState<Outgoing | null>(null);
-  const [sending, setSending] = useState(false);
-  const [error, setError] = useState("");
-
-  const refresh = useCallback(async () => {
-    try {
-      const list = Schema.decodeUnknownSync(Schema.Array(TicketSummarySchema))(
-        await (await api("marcus/tickets")).json(),
-      );
-
-      setTickets(list);
-
-      if (selected) {
-        const ticket = Schema.decodeUnknownSync(TicketDetailSchema)(
-          await (await api(`marcus/tickets/${selected}`)).json(),
-        );
-
-        // Ignore a response for a ticket the person has already left.
-        setDetail((current) => (current === null || current.ticketId === ticket.ticketId ? ticket : current));
-      }
-    } catch {
-      // Background refreshes stay quiet; the next one tries again.
-    }
-  }, [selected]);
-
-  useEffect(() => {
-    void refresh();
-    const timer = window.setInterval(() => void refresh(), 5000);
-
-    return () => window.clearInterval(timer);
-  }, [refresh]);
-
-  const open = (ticketId: string | null) => {
-    if (ticketId === selected) return;
-    setSelected(ticketId);
-    setDetail(null);
-    setDraft("");
-    setOutgoing(null);
-    setError("");
-  };
-
-  const send = async (event: FormEvent) => {
-    event.preventDefault();
-    const text = draft.trim();
-
-    if (!text || sending) return;
-
-    // Reuse the pending IDs while the text is unchanged, so a retry after a lost response is a no-op.
-    const message: Outgoing =
-      outgoing && outgoing.text === text && outgoing.ticketId === selected
-        ? outgoing
-        : { ticketId: selected, messageId: crypto.randomUUID(), newTicketId: crypto.randomUUID(), text };
-
-    setOutgoing(message);
-    setSending(true);
-    setError("");
-
-    try {
-      const response = message.ticketId
-        ? await api(`marcus/tickets/${message.ticketId}/messages`, "POST", {
-            messageId: message.messageId,
-            text,
-          })
-        : await api("marcus/tickets", "POST", {
-            ticketId: message.newTicketId,
-            messageId: message.messageId,
-            text,
-          });
-
-      const ticket = Schema.decodeUnknownSync(TicketDetailSchema)(await response.json());
-      setSelected(ticket.ticketId);
-      setDetail(ticket);
-      setDraft("");
-      setOutgoing(null);
-      void refresh();
-    } catch (failure) {
-      setError(
-        failure instanceof ApiError
-          ? failure.message
-          : "Your message couldn’t be confirmed. Send it again; Marcus won’t get it twice.",
-      );
-    } finally {
-      setSending(false);
-    }
-  };
+  const { tickets, selected, detail, timeline, draft, setDraft, sending, error, open, send } =
+    useMarcusConversations();
 
   return (
     <div className="messages-page">
@@ -152,7 +28,7 @@ export function MessagesPage() {
                   {statusLabel[ticket.status]}
                 </span>
                 <small>
-                  {ticket.openedBy.name} · {time(ticket.updatedAt)}
+                  {ticket.openedBy.name} · {messageTime(ticket.updatedAt)}
                 </small>
               </button>
             </li>
@@ -178,30 +54,25 @@ export function MessagesPage() {
               </span>
             </header>
             <ol className="messages-bubbles">
-              {[
-                ...detail.messages.map((message) => ({ at: message.at, message })),
-                ...detail.changes.map((change, index) => ({ at: change.at, change, index })),
-              ]
-                .sort((a, b) => a.at.localeCompare(b.at))
-                .map((entry) =>
-                  "message" in entry ? (
-                    <li
-                      key={entry.message.id}
-                      className={entry.message.author === "marcus" ? "from-marcus" : "from-person"}
-                    >
-                      <span className="messages-author">
-                        {entry.message.author === "marcus" ? "Marcus" : entry.message.author.name} ·{" "}
-                        {time(entry.message.at)}
-                      </span>
-                      <p>{entry.message.text}</p>
-                    </li>
-                  ) : (
-                    <li key={`change-${entry.index}`} className="messages-change">
-                      <PencilLine size={14} /> Marcus {changeLabel(entry.change.tool)} for{" "}
-                      {entry.change.for.name} · {time(entry.change.at)}
-                    </li>
-                  ),
-                )}
+              {timeline.map((entry) =>
+                "message" in entry ? (
+                  <li
+                    key={entry.message.id}
+                    className={entry.message.author === "marcus" ? "from-marcus" : "from-person"}
+                  >
+                    <span className="messages-author">
+                      {entry.message.author === "marcus" ? "Marcus" : entry.message.author.name} ·{" "}
+                      {messageTime(entry.message.at)}
+                    </span>
+                    <p>{entry.message.text}</p>
+                  </li>
+                ) : (
+                  <li key={`change-${entry.index}`} className="messages-change">
+                    <PencilLine size={14} /> Marcus {changeLabel(entry.change.tool)} for{" "}
+                    {entry.change.for.name} · {messageTime(entry.change.at)}
+                  </li>
+                ),
+              )}
             </ol>
           </>
         )}

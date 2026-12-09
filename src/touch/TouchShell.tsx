@@ -1,4 +1,4 @@
-import { BookOpen, CalendarDays, Package, ShoppingBasket } from "lucide-react";
+import { BookOpen, CalendarDays, MessagesSquare, Package, ShoppingBasket } from "lucide-react";
 import type { MouseEventHandler, ReactNode } from "react";
 import type { Page } from "../navigation";
 import { ShareLink } from "../ShareLink";
@@ -75,6 +75,13 @@ export function TouchShell({
           >
             <Package size={19} /> <span className="nav-label">Groceries</span>
           </a>
+          <a
+            href="#messages"
+            aria-current={page === "messages" ? "page" : undefined}
+            className={page === "messages" ? "active" : ""}
+          >
+            <MessagesSquare size={19} /> <span className="nav-label">Marcus</span>
+          </a>
         </nav>
       </aside>
       <main>
@@ -89,7 +96,9 @@ export function TouchShell({
                 ? "Recipes"
                 : page === "groceries"
                   ? "Groceries"
-                  : "Shopping list"}
+                  : page === "messages"
+                    ? "Marcus"
+                    : "Shopping list"}
           </h1>
           <div className="timer-slot" ref={timerHost} />
           <ShareLink compact />
