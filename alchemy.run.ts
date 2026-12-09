@@ -136,7 +136,7 @@ export type WebsiteEnv = Cloudflare.InferEnv<typeof Website> & { AI?: Ai };
 const marcusHooks = "https://marcus-hooks.joesaia.trade/hooks/mcp-events/hearth";
 
 /** Marcus's OAuth client metadata URL, the only client that may hold the `support` scope. */
-const marcusClientId = process.env.MARCUS_OAUTH_CLIENT_ID ?? "";
+const marcusClientId = "https://marcus-kittenserver-oauth.joe-9a0.workers.dev/mcp/oauth/client.json";
 
 // Access service token for marcus-hooks; its values live only in the account's Secrets Store.
 const hooksToken = () => {
