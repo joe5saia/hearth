@@ -4,6 +4,7 @@ import type { Hearth } from "../App";
 import { ChecklistPage } from "./ChecklistPage";
 import { Dialogs } from "./Dialogs";
 import { GroceriesPage } from "./GroceriesPage";
+import { MessagesPage } from "./MessagesPage";
 import { HeaderActions } from "./HeaderActions";
 import { PlanPage } from "./PlanPage";
 import { RecipesPage } from "./RecipesPage";
@@ -97,6 +98,7 @@ export function DesktopApp({ hearth }: { hearth: Hearth }) {
           {page === "plan" && <PlanPage hearth={hearth} />}
           {page === "recipes" && <RecipesPage hearth={hearth} />}
           {page === "shopping" && <ShoppingPage hearth={hearth} />}
+          {page === "messages" && <MessagesPage />}
         </>
       )}
     </DesktopShell>

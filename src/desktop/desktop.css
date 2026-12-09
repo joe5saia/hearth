@@ -14,3 +14,153 @@
   --line: #e5e5db;
   --serif: "Lora Variable", Georgia, serif;
 }
+
+/* Conversations with Marcus: ticket list beside the open conversation. */
+:root[data-device="desktop"] .messages-page {
+  display: grid;
+  grid-template-columns: minmax(240px, 320px) 1fr;
+  gap: 24px;
+  height: calc(100vh - 140px);
+  min-height: 420px;
+}
+:root[data-device="desktop"] .messages-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+}
+:root[data-device="desktop"] .messages-list ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+:root[data-device="desktop"] .messages-list li button {
+  width: 100%;
+  display: grid;
+  gap: 4px;
+  text-align: left;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fffefa;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+:root[data-device="desktop"] .messages-list li button:hover {
+  background: #f3f4ec;
+}
+:root[data-device="desktop"] .messages-list li button.active {
+  border-color: var(--olive);
+  background: #eef0e5;
+}
+:root[data-device="desktop"] .messages-list small,
+:root[data-device="desktop"] .messages-hint,
+:root[data-device="desktop"] .messages-author {
+  color: var(--muted);
+  font-size: 13px;
+}
+:root[data-device="desktop"] .messages-status {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+}
+:root[data-device="desktop"] .messages-status.status-working,
+:root[data-device="desktop"] .messages-status.status-waiting_on_you {
+  color: #8a5a2b;
+}
+:root[data-device="desktop"] .messages-status.status-done {
+  color: var(--olive);
+}
+:root[data-device="desktop"] .messages-status.status-failed {
+  color: #a23b2b;
+}
+:root[data-device="desktop"] .messages-thread {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fffefa;
+  padding: 20px;
+}
+:root[data-device="desktop"] .messages-thread > header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 12px;
+}
+:root[data-device="desktop"] .messages-thread > header h2 {
+  margin: 0;
+  font: 500 20px/1.3 var(--serif);
+}
+:root[data-device="desktop"] .messages-thread .empty-state {
+  flex: 1;
+}
+:root[data-device="desktop"] .messages-bubbles {
+  flex: 1;
+  overflow-y: auto;
+  list-style: none;
+  margin: 0;
+  padding: 16px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+:root[data-device="desktop"] .messages-bubbles li {
+  max-width: 70%;
+  display: grid;
+  gap: 4px;
+}
+:root[data-device="desktop"] .messages-bubbles li.from-person {
+  align-self: flex-end;
+  text-align: right;
+}
+:root[data-device="desktop"] .messages-bubbles p {
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: 12px;
+  white-space: pre-wrap;
+  text-align: left;
+  background: #f0f0e7;
+}
+:root[data-device="desktop"] .messages-bubbles .from-person p {
+  background: var(--olive);
+  color: #fffef5;
+}
+:root[data-device="desktop"] .messages-composer {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 10px;
+  align-items: end;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+  margin-top: auto;
+}
+:root[data-device="desktop"] .messages-composer .error {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+:root[data-device="desktop"] .messages-composer textarea {
+  resize: vertical;
+  min-height: 64px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font: inherit;
+}
+
+:root[data-device="desktop"] .messages-bubbles li.messages-change {
+  max-width: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  align-self: center;
+  color: var(--muted);
+  font-size: 13px;
+}

@@ -11,6 +11,7 @@ import {
   type ShoppingListSchema,
   type ShoppingOrder,
 } from "./domain";
+import type { NewTicketMessageSchema, NewTicketSchema } from "./tickets-contract";
 
 /** A household request failure whose message is safe to show; only deliberately translated HTTP failures produce one. */
 export class ApiError extends Error {}
@@ -35,7 +36,9 @@ export async function api(
     | { expectedRevision: string | null }
     | { note: string; expectedNote: string }
     | { checked: 0 | 1 }
-    | { rating: Rating },
+    | { rating: Rating }
+    | typeof NewTicketSchema.Encoded
+    | typeof NewTicketMessageSchema.Encoded,
   operationId = crypto.randomUUID(),
 ) {
   const started = performance.now();

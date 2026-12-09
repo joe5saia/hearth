@@ -1,7 +1,7 @@
 import { validDate, weekStart } from "./domain";
 
 /** Top-level destinations accepted by the hash router. */
-export type Page = "plan" | "recipes" | "shopping" | "groceries" | "recipe-checklist";
+export type Page = "plan" | "recipes" | "shopping" | "groceries" | "recipe-checklist" | "messages";
 
 /** Dialog destinations layered over a top-level page. */
 export type View =
@@ -43,7 +43,7 @@ export type Route = {
   date?: string;
 };
 
-const pages: readonly Page[] = ["plan", "recipes", "shopping", "groceries", "recipe-checklist"];
+const pages: readonly Page[] = ["plan", "recipes", "shopping", "groceries", "recipe-checklist", "messages"];
 
 const views: readonly View[] = [
   "recipe",

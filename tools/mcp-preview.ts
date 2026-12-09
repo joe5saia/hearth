@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 import { bindings, type WorkerConfig } from "cf/config";
 import { z } from "zod";
 import { workerRuntime } from "../cloudflare.config.ts";
-import { Cloudflare, previewName, appInventorySchema, sourceAuthSchema } from "./preview.ts";
+import { Cloudflare, previewName, appInventorySchema, sourceAuthSchema, hooksTokenBindings } from "./preview.ts";
 import { ampIdentity } from "./mcp-eval.ts";
 import { initializePreviewSeed, previewSeedPending, seedPreview } from "./production-data.ts";
 import { waitForAbsence } from "./readiness.ts";
@@ -15,7 +15,7 @@ const directory = resolve(".wrangler/mcp-preview");
 const statePath = resolve(directory, "state.json");
 const stateSchema = z.object({
   name: z.string(), parent: z.string(), preview: z.string(), url: z.string(),
-  db: z.string().optional(), kv: z.string().optional(), app: z.string().optional(),
+  db: z.string().optional(), dbName: z.string().optional(), sharedDb: z.boolean().optional(), kv: z.string().optional(), app: z.string().optional(),
   seedIntent: z.enum(["empty", "pending"]).optional(),
   aud: z.string().optional(), token: z.string().optional(), client_id: z.string().optional(), client_secret: z.string().optional(),
 });
@@ -44,7 +44,8 @@ export async function removeMcpPreview(api: Cloudflare, state: State) {
   if (await parentExists()) await removeListed(`${parentPath}/previews`, state.preview);
   await removeListed("/access/apps", state.app);
   await removeListed("/access/service_tokens", state.token);
-  await removeListed("/d1/database", state.db, "uuid");
+  // A database shared with the website Preview belongs to it; its own down removes it.
+  if (!state.sharedDb) await removeListed("/d1/database", state.db, "uuid");
   await removeListed("/storage/kv/namespaces", state.kv);
   if (await parentExists()) await api.request(parentPath, z.unknown(), "DELETE");
   await waitForAbsence("Parent Worker", parentExists);
@@ -52,7 +53,9 @@ export async function removeMcpPreview(api: Cloudflare, state: State) {
 
 async function main() {
   const option = process.argv[3];
-  if (option && !["--empty", "--reseed"].includes(option)) throw new Error("Use up [--empty|--reseed]. --empty preserves existing data.");
+  if (option && !["--empty", "--reseed", "--with-website"].includes(option))
+    throw new Error("Use up [--empty|--reseed|--with-website]. --empty preserves existing data.");
+  const withWebsite = option === "--with-website";
   const generatedName = `${previewName(process.env.AMP_THREAD_ID ?? "")}-mcp`;
   const account = process.env.CLOUDFLARE_ACCOUNT_ID;
   const token = process.env.CLOUDFLARE_API_TOKEN;
@@ -89,6 +92,17 @@ async function main() {
     await save(state);
   }
   if (!state.url) throw new Error("Preview URL missing");
+  if (state.db && withWebsite !== !!state.sharedDb)
+    throw new Error("This MCP Preview was created with a different database mode; run down first.");
+  if (!state.db && withWebsite) {
+    // Bind the thread's website Preview database so tickets sent in the website reach MCP subscribers.
+    const hash = previewName(process.env.AMP_THREAD_ID ?? "").slice(8);
+    const shared = (await api.list("/d1/database", z.object({ uuid: z.string(), name: z.string() })))
+      .filter((db) => new RegExp(`^hearth-preview-p\\d{6}-${hash}$`).test(db.name));
+    if (shared.length !== 1) throw new Error("Run npx task preview -- up first; this thread needs exactly one website Preview database.");
+    Object.assign(state, { db: shared[0].uuid, dbName: shared[0].name, sharedDb: true });
+    await save(state);
+  }
   const newDatabase = !state.db;
   if (!state.db) {
     state.db = (await api.request("/d1/database", z.object({ uuid: z.string() }), "POST", { name: `hearth-${name}` })).uuid;
@@ -122,19 +136,30 @@ async function main() {
   if (!state.aud || !state.client_id || !state.db || !state.kv) {
     throw new Error("MCP Preview state is incomplete; inspect its resources before deploying or run down to clean up.");
   }
+  const supportClient = process.env.MARCUS_OAUTH_CLIENT_ID ?? "";
+  if (state.sharedDb && !supportClient) throw new Error("Set MARCUS_OAUTH_CLIENT_ID to Marcus's OAuth client metadata URL.");
+  const marcus = state.sharedDb
+    ? {
+        EVENTS_WEBHOOK_URLS: bindings.text("https://marcus-hooks.joesaia.trade/hooks/mcp-events/hearth-preview"),
+        SUPPORT_CLIENT_ID: bindings.text(supportClient),
+        ...hooksTokenBindings(),
+      }
+    : {};
   const config: WorkerConfig = {
     name: parent, entrypoint: resolve("tools/mcp-preview-worker.ts"), compatibilityDate: workerRuntime.compatibilityDate,
     compatibilityFlags: ["nodejs_compat", "global_fetch_strictly_public"],
     env: {
       MCP_ORIGIN: bindings.text(state.url), ACCESS_AUD: bindings.text(state.aud), PREVIEW_CLIENT_ID: bindings.text(state.client_id),
       AMP_EVAL_PROJECT_ID: bindings.text(identity.project_id), AMP_EVAL_USER_ID: bindings.text(identity.user_id),
-      AI: bindings.ai(), DB: bindings.d1({ id: state.db, name: `hearth-${name}` }), OAUTH_KV: bindings.kv({ id: state.kv }),
+      AI: bindings.ai(), DB: bindings.d1({ id: state.db, name: state.dbName ?? `hearth-${name}` }), OAUTH_KV: bindings.kv({ id: state.kv }),
+      ...marcus,
     },
   };
   const configPath = resolve(directory, "worker.json");
   await writeFile(configPath, JSON.stringify(config), { mode: 0o600 });
   run(["d1", "migrations", "apply", state.db, "--dir", resolve("migrations"), "--table", "d1_migrations"]);
-  const pendingSeed = await previewSeedPending(api, state.db, option === "--empty" || option === "--reseed");
+  // The website Preview seeds and owns a shared database.
+  const pendingSeed = state.sharedDb ? false : await previewSeedPending(api, state.db, option === "--empty" || option === "--reseed");
   if (pendingSeed && option === "--empty") throw new Error("Preview seed is incomplete; retry up or tear down before empty-fixture testing.");
   if (option === "--reseed" || pendingSeed || (newDatabase && option !== "--empty")) await seedPreview(api, state.db, `hearth-${name}`);
   // Keep REST precreation with ignore_base_config=true; cf does not expose that option.

@@ -124,13 +124,37 @@ export const Website = Cloudflare.Worker(
             FEEDBACK_WEBHOOK_URL: Redacted.make(process.env.FEEDBACK_WEBHOOK_URL ?? ""),
             FEEDBACK_SIGNING_KEY: Redacted.make(process.env.FEEDBACK_SIGNING_KEY ?? ""),
           }
-        : { ...env, ...telemetry, AI: Cloudflare.Workers.AI() },
+        : { ...env, ...telemetry, ...hooksToken(), AI: Cloudflare.Workers.AI() },
     } as const;
   }),
 );
 
 /** InferEnv retains common local/cloud bindings; AI is available only in cloud deployments. */
 export type WebsiteEnv = Cloudflare.InferEnv<typeof Website> & { AI?: Ai };
+
+/** Callback URLs Hearth delivers MCP Events to; `events/subscribe` refuses any other URL. */
+const marcusHooks = "https://marcus-hooks.joesaia.trade/hooks/mcp-events/hearth";
+
+/** Marcus's OAuth client metadata URL, the only client that may hold the `support` scope. */
+const marcusClientId = process.env.MARCUS_OAUTH_CLIENT_ID ?? "";
+
+// Access service token for marcus-hooks; its values live only in the account's Secrets Store.
+const hooksToken = () => {
+  const store = Cloudflare.SecretsStore.Store.lookup({ name: "default_secrets_store" });
+
+  return {
+    EVENTS_WEBHOOK_URLS: marcusHooks,
+    SUPPORT_CLIENT_ID: marcusClientId,
+    MARCUS_HOOKS_ACCESS_CLIENT_ID: Cloudflare.SecretsStore.Secret.lookup({
+      storeId: store.storeId,
+      name: "MARCUS_HOOKS_ACCESS_CLIENT_ID",
+    }),
+    MARCUS_HOOKS_ACCESS_CLIENT_SECRET: Cloudflare.SecretsStore.Secret.lookup({
+      storeId: store.storeId,
+      name: "MARCUS_HOOKS_ACCESS_CLIENT_SECRET",
+    }),
+  };
+};
 
 /** OAuth persistence shared by the production MCP Worker, not by disposable Previews. */
 export const McpOAuth = Cloudflare.KV.Namespace("McpOAuth");
@@ -164,6 +188,8 @@ export const Mcp = Cloudflare.Worker(
       main: "src/mcp-worker.ts",
       domain: hostname,
       workersDev: false,
+      // Retries webhook deliveries that failed or were never sent after a write.
+      crons: ["* * * * *"],
       compatibility: {
         date: workerRuntime.compatibilityDate,
         flags: ["nodejs_compat", "global_fetch_strictly_public"],
@@ -176,6 +202,7 @@ export const Mcp = Cloudflare.Worker(
         OAUTH_KV: McpOAuth,
         MCP_ORIGIN: `https://${hostname}`,
         ACCESS_AUD: access.aud,
+        ...hooksToken(),
       },
     } as const;
   }),

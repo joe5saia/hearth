@@ -58,12 +58,19 @@ export function consentPage(details: ConsentDescription, handle: string) {
       <fieldset><legend>Choose what this app can do</legend>
         ${details.scope
           .map((scope) => {
-            const title = scope === "recipes" ? "Manage your household" : scope;
+            const title =
+              scope === "recipes"
+                ? "Manage your household"
+                : scope === "support"
+                  ? "Answer household messages"
+                  : scope;
 
             const description =
               scope === "recipes"
                 ? "View, create, edit and delete recipes, collections, planned meals, groceries and shopping items. Import recipes and add sample content."
-                : "Allow this requested permission.";
+                : scope === "support"
+                  ? "Receive messages household members send to Marcus, reply to them, and change household data when a message asks for it."
+                  : "Allow this requested permission.";
 
             return `<label class="permission"><input type="checkbox" name="scope" value="${escape(scope)}" checked><span><strong>${escape(title)}</strong><small>${description}</small></span></label>`;
           })

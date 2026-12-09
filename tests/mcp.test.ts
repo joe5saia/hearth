@@ -594,7 +594,7 @@ it("advertises CIMD and resource discovery; denies anonymous and forged tokens",
   expect(await discovery.json()).toMatchObject({
     client_id_metadata_document_supported: true,
     code_challenge_methods_supported: ["S256"],
-    scopes_supported: ["recipes"],
+    scopes_supported: ["recipes", "support"],
   });
   const resource = await request("/.well-known/oauth-protected-resource/mcp");
   expect(await resource.json()).toMatchObject({

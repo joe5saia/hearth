@@ -1181,7 +1181,10 @@ export function useHearth() {
     if (link?.target === "_blank") return;
     const href = link?.getAttribute("href");
 
-    if (href && ["#plan", "#recipes", "#shopping", "#groceries", "#recipe-checklist"].includes(href)) {
+    if (
+      href &&
+      ["#plan", "#recipes", "#shopping", "#groceries", "#recipe-checklist", "#messages"].includes(href)
+    ) {
       event.preventDefault();
       navigate(readRoute(href).page);
     }
@@ -1204,7 +1207,9 @@ export function useHearth() {
               ? `Recipes${selectedCollection ? ` · ${selectedCollection.name}` : ""}`
               : page === "shopping"
                 ? `Shopping list${currentList ? ` ${currentList.date}` : ""} · ${listBuilder ? "Build list" : shoppingMode ? "Shopping mode" : "My list"}`
-                : "Groceries"
+                : page === "messages"
+                  ? "Marcus"
+                  : "Groceries"
           ).slice(0, 300),
           view: {
             week: capturedRoute.week,

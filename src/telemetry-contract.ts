@@ -18,6 +18,7 @@ const operations = [
   "checks",
   "demo",
   "feedback",
+  "marcus",
   "unknown",
 ] as const;
 

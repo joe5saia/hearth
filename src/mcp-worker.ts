@@ -7,6 +7,8 @@ import OAuthProvider, {
 } from "@cloudflare/workers-oauth-provider";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { recipeMcp } from "./mcp";
+import { deliverEvents } from "./events";
+import { actOnce, ticketMessage } from "./marcus-actions";
 import { consentPage } from "./mcp-consent";
 import { observedFetch, type TelemetryEnv } from "./observability";
 
@@ -20,6 +22,24 @@ export interface McpEnv extends TelemetryEnv {
   PREVIEW_CLIENT_ID?: string;
   FEEDBACK_WEBHOOK_URL?: string;
   FEEDBACK_SIGNING_KEY?: string;
+  /** The only OAuth client ID (Marcus's client metadata URL) that may hold the `support` scope. */
+  SUPPORT_CLIENT_ID?: string;
+  /** Comma-separated webhook URLs `events/subscribe` accepts; no other URL can receive deliveries. */
+  EVENTS_WEBHOOK_URLS?: string;
+  MARCUS_HOOKS_ACCESS_CLIENT_ID?: SecretsStoreSecret;
+  MARCUS_HOOKS_ACCESS_CLIENT_SECRET?: SecretsStoreSecret;
+}
+
+/** Refuses a grant that mixes `support` with other scopes or gives `support` to any client but Marcus's. */
+function supportGrantProblem(env: McpEnv, clientId: string, scope: readonly string[]) {
+  if (!scope.includes("support")) return undefined;
+
+  if (!env.SUPPORT_CLIENT_ID || clientId !== env.SUPPORT_CLIENT_ID)
+    return "Only Marcus can be granted household support access.";
+
+  if (scope.length > 1) return "Household support access must be granted on its own.";
+
+  return undefined;
 }
 
 const issuer = "https://saiaai.cloudflareaccess.com";
@@ -58,6 +78,9 @@ async function authorize(request: Request, env: McpEnv & { OAUTH_PROVIDER: OAuth
   try {
     if (request.method === "GET") {
       const auth = await oauth.parseAuthRequest(request);
+      const problem = supportGrantProblem(env, auth.clientId, auth.scope);
+
+      if (problem) return new Response(problem, { status: 403, headers: { "Cache-Control": "no-store" } });
       const details = await oauth.describeConsent(auth);
       const consent = await oauth.beginConsent(auth);
       consent.headers.set("Content-Type", "text/html; charset=utf-8");
@@ -78,6 +101,10 @@ async function authorize(request: Request, env: McpEnv & { OAUTH_PROVIDER: OAuth
       const approved = await oauth.approveConsent(request, handle, {
         scope: form.getAll("scope").map(String),
       });
+
+      const problem = supportGrantProblem(env, approved.request.clientId, approved.request.scope);
+
+      if (problem) return new Response(problem, { status: 403, headers: { "Cache-Control": "no-store" } });
 
       const { redirectTo } = await oauth.completeAuthorization({
         request: approved.request,
@@ -133,17 +160,40 @@ export default {
             // context as ExecutionContext. tests/mcp.test.ts checks forged tokens and missing scopes.
             const auth = (context as OAuthResourceContext<unknown>).auth;
 
-            if (!auth.scope.includes("recipes")) return insufficientScope(auth, ["recipes"]);
+            const support =
+              auth.scope.includes("support") &&
+              supportGrantProblem(env, auth.clientId ?? "", auth.scope) === undefined;
 
-            return recipeMcp(env.DB, env.AI, observation, tracer, ctx, env).fetch(request, {
-              authInfo: {
-                token: auth.token,
-                clientId: auth.clientId ?? "",
-                scopes: auth.scope,
-                expiresAt: auth.expiresAt,
-                resource: new URL(auth.audience),
-              },
-            });
+            if (!auth.scope.includes("recipes") && !support) return insufficientScope(auth, ["recipes"]);
+
+            const principal = `${auth.clientId ?? ""} ${auth.userId ?? ""}`;
+            const header = request.headers.get("Hearth-Ticket-Message");
+            // A support grant reaches household tools only through a household member's recent message.
+            const message = support && header !== null ? await ticketMessage(env.DB, header) : undefined;
+
+            if (support && header !== null && !message)
+              return Response.json(
+                { error: "Hearth-Ticket-Message must name a household message from the last 24 hours." },
+                { status: 403, headers: { "Cache-Control": "no-store" } },
+              );
+
+            const serve = (request: Request) =>
+              recipeMcp(env.DB, env.AI, observation, tracer, ctx, env, {
+                household: auth.scope.includes("recipes") || message !== undefined,
+                ...(support && {
+                  support: { principal, env, delivered: () => ctx.waitUntil(deliverEvents(env)) },
+                }),
+              }).fetch(request, {
+                authInfo: {
+                  token: auth.token,
+                  clientId: auth.clientId ?? "",
+                  scopes: auth.scope,
+                  expiresAt: auth.expiresAt,
+                  resource: new URL(auth.audience),
+                },
+              });
+
+            return message ? actOnce(request, env.DB, principal, message, serve) : serve(request);
           },
         },
         defaultHandler: {
@@ -160,7 +210,7 @@ export default {
         authorizeEndpoint: "/authorize",
         tokenEndpoint: "/oauth/token",
         clientRegistrationEndpoint: "/oauth/register",
-        scopesSupported: ["recipes"],
+        scopesSupported: ["recipes", "support"],
         requiredScopes: ["recipes"],
         resourceMetadata: {
           resource: `${env.MCP_ORIGIN}/mcp`,
@@ -184,5 +234,10 @@ export default {
 
       return response;
     });
+  },
+
+  /** Retries due webhook deliveries; never contacts a subscriber except to deliver. */
+  async scheduled(_controller: ScheduledController, env: McpEnv, ctx: ExecutionContext) {
+    ctx.waitUntil(deliverEvents(env));
   },
 };

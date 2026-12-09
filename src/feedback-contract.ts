@@ -63,7 +63,7 @@ const fields = {
       build: Schema.String.check(Schema.isBetweenLength(1, 100)),
     }),
     page: Schema.Struct({
-      name: Schema.Literals(["plan", "recipes", "shopping", "groceries", "recipe-checklist"]),
+      name: Schema.Literals(["plan", "recipes", "shopping", "groceries", "recipe-checklist", "messages"]),
       url: Schema.String.check(Schema.isBetweenLength(1, 4096), Schema.isPattern(/^https?:\/\//)),
       detail: contextText(300),
       view: Schema.Struct({

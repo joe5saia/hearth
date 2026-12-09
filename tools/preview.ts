@@ -123,6 +123,15 @@ export class Cloudflare {
   }
 }
 
+/** Secrets Store holding the Access service token for Marcus's hooks endpoint. */
+export const hooksSecretsStore = "a15bf441bafa4232b22a677786fa710e";
+
+/** Access service token bindings Hearth presents when it delivers events to Marcus's hooks. */
+export const hooksTokenBindings = () => ({
+  MARCUS_HOOKS_ACCESS_CLIENT_ID: bindings.secretsStoreSecret({ storeId: hooksSecretsStore, secretName: "MARCUS_HOOKS_ACCESS_CLIENT_ID" }),
+  MARCUS_HOOKS_ACCESS_CLIENT_SECRET: bindings.secretsStoreSecret({ storeId: hooksSecretsStore, secretName: "MARCUS_HOOKS_ACCESS_CLIENT_SECRET" }),
+});
+
 /** Builds an isolated D1 configuration and refuses non-Preview database names. */
 export function previewConfig(worker: string, db: Database, audience: string, clientId: string): WorkerConfig {
   if (!db.name.startsWith(prefix)) throw new Error("Refusing a non-preview database.");
@@ -143,6 +152,7 @@ export function previewConfig(worker: string, db: Database, audience: string, cl
       AI: bindings.ai(),
       DB: bindings.d1({ name: db.name, id: db.uuid }),
       ASSETS: bindings.assets(),
+      ...hooksTokenBindings(),
     },
     observability: { enabled: true, logs: { enabled: true, invocationLogs: true } },
   };

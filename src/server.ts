@@ -40,6 +40,56 @@ import { matchGroceries, matchNewRecipes } from "./matching-run";
 import { submitFeedback, type FeedbackEnv } from "./feedback";
 import { FeedbackIdentitySchema, type Feedback } from "./feedback-contract";
 import { photoResponse } from "./photos";
+import { addTicketMessage, getTicket, listTickets, openTicket, type TicketAuthor } from "./tickets";
+import { NewTicketMessageSchema, NewTicketSchema } from "./tickets-contract";
+import { deliverEvents, type EventsEnv } from "./events";
+
+/**
+ * Household conversations with Marcus. The author is always the Access-verified caller; a new human
+ * message is announced to subscribers after its batch commits.
+ */
+function ticketsApi(
+  request: Request,
+  env: Omit<EventsEnv, "DB"> & { DB: D1Database },
+  author: TicketAuthor | null,
+  ctx?: ExecutionContext,
+) {
+  return Effect.gen(function* () {
+    const path = new URL(request.url).pathname;
+    const method = request.method;
+    const announce = () => ctx?.waitUntil(deliverEvents(env));
+
+    if (method === "GET" && path === "/api/marcus/tickets") return Response.json(yield* listTickets(env.DB));
+
+    const ticketPath = path.match(/^\/api\/marcus\/tickets\/([0-9a-f-]{36})(\/messages)?$/);
+
+    if (method === "GET" && ticketPath && !ticketPath[2])
+      return Response.json(yield* getTicket(env.DB, ticketPath[1]));
+
+    if (method !== "POST" || (!ticketPath?.[2] && path !== "/api/marcus/tickets"))
+      return yield* new NotFound({ message: "That page couldn’t be found." });
+
+    if (!author)
+      return Response.json({ error: "Sign in as a household member to message Marcus." }, { status: 403 });
+
+    const ticket = ticketPath?.[2]
+      ? yield* addTicketMessage(
+          env.DB,
+          author,
+          ticketPath[1],
+          yield* readJson(request, NewTicketMessageSchema, "Write a message of up to 4,000 characters."),
+        )
+      : yield* openTicket(
+          env.DB,
+          author,
+          yield* readJson(request, NewTicketSchema, "Write a message of up to 4,000 characters."),
+        );
+
+    announce();
+
+    return Response.json(ticket);
+  });
+}
 
 const invalid = (message: string) => new ValidationError({ message });
 
@@ -91,11 +141,20 @@ const keepSections = (
     });
   });
 
-function api(request: Request, db: D1Database, ai?: Ai, ctx?: ExecutionContext) {
+function api(
+  request: Request,
+  db: D1Database,
+  ai?: Ai,
+  ctx?: ExecutionContext,
+  marcus?: { env: Omit<EventsEnv, "DB">; author: TicketAuthor | null },
+) {
   return Effect.gen(function* () {
     const url = new URL(request.url);
     const path = url.pathname;
     const method = request.method;
+
+    if (path.startsWith("/api/marcus/"))
+      return yield* ticketsApi(request, { ...marcus?.env, DB: db }, marcus?.author ?? null, ctx);
 
     if (path.startsWith("/photos/upload-")) return yield* photoResponse(db, request);
 
@@ -294,11 +353,12 @@ export function householdApi(
   observation?: Observation,
   tracer = Tracer.nativeTracer,
   ctx?: ExecutionContext,
+  marcus?: { env: Omit<EventsEnv, "DB">; author: TicketAuthor | null },
 ): Promise<Response> {
   const failure = (message: string, status: number) =>
     Effect.succeed(Response.json({ error: message }, { status }));
 
-  const program = api(request, db, ai, ctx).pipe(
+  const program = api(request, db, ai, ctx, marcus).pipe(
     Effect.tapError((error) => record("api_failure", { reason: error._tag, outcome: "error" })),
     Effect.withSpan("api.operation", {}, { captureStackTrace: false }),
     Effect.catchTags({
@@ -415,7 +475,7 @@ export default {
   /** Allow only exact public install reads without Access; protect API writes against cross-site requests. */
   async fetch(
     request: Request,
-    env: WebsiteEnv & TelemetryEnv & FeedbackEnv & { PREVIEW_CLIENT_ID?: string },
+    env: WebsiteEnv & TelemetryEnv & FeedbackEnv & Omit<EventsEnv, "DB"> & { PREVIEW_CLIENT_ID?: string },
     ctx?: ExecutionContext,
   ): Promise<Response> {
     const receivedAt = new Date().toISOString();
@@ -558,7 +618,15 @@ export default {
             },
           });
 
-        return householdApi(request, env.DB, env.AI, observation, tracer, ctx);
+        // Local development has no Access identity; its single local person stands in for the household.
+        const author =
+          identity !== null
+            ? { id: identity.subject, name: identity.name ?? identity.email ?? "Household member" }
+            : env.LOCAL_DEV === "true"
+              ? { id: "local", name: "You" }
+              : null;
+
+        return householdApi(request, env.DB, env.AI, observation, tracer, ctx, { env, author });
       },
     );
   },
