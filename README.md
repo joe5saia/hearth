@@ -28,13 +28,15 @@ Package scripts are implementation primitives, not the documented workflow. Pass
 `--`, for example `npx task test -- tests/api.test.ts`.
 
 `dev:web` enables Vite's experimental bundled dev mode to avoid module-request waterfalls. Its single
-script is still over 10 MB unminified, so the orb portal serves `dev:built` instead (see below).
+script is still over 10 MB unminified, so the orb portals serve `dev:built` instead (see below).
 Vite serves the bundled-dev HMR runtime from the installed Rolldown, so development and production
 share one Vite and Rolldown version.
 
 Alchemy resolves cloud credential configuration even for local resources. `dev:worker` supplies deliberately invalid local-only credential placeholders to satisfy that configuration check. Both resources run in **local** mode; these placeholders cannot access a Cloudflare account and are not used by the deployment task. Development uses Vite's standard HTTP proxy. Production uses one Worker serving both assets and API, with D1 provisioned and bound by Alchemy.
 
-In an Amp orb, `.agents/setup` installs the pinned Node version and dependencies, without exporting data or authenticating. `.agents/resume` prepares this thread's private seed on initial activation (including exact snapshot reuse) and on wake. Use `amp orb services ensure` to start the services in `.amp/services.yaml`: the Worker on 8787 (`hearth`), Vite with HMR on 5173 (`hearth-web`) for local checks such as `ui:smoke`, and `dev:built` on 4173 (`hearth-built`), which serves the Hearth portal. `dev:built` serves a minified, compressed build that rebuilds on every save (reload to see changes) and proxies `/api` to the Worker, so the portal opens quickly on a phone. It builds into `.amp/portal-dist/`, leaving `dist/` to the Workers, which read their asset list at startup. Worker startup repeats the ownership gate under a lock, so a slow resume export cannot race service startup. Neither lifecycle script deploys or applies remote migrations. Do not expose any unauthenticated development port directly to the public internet.
+In an Amp orb, `.agents/setup` installs the pinned Node version and dependencies, without exporting data or authenticating. `.agents/resume` prepares this thread's private seed on initial activation (including exact snapshot reuse) and on wake. Use `amp orb services ensure` to start the services in `.amp/services.yaml`: the Worker on 8787 (`hearth`), Vite with HMR on 5173 (`hearth-web`) for local checks such as `ui:smoke`, and two portals. **Hearth (desktop)** (`hearth-desktop`, `dev:built` on 4173) always shows the desktop layout; **Hearth (iPhone and iPad)** (`hearth-touch`, `dev:built:touch` on 4174) always shows the touch layout, choosing iPhone or iPad by width, so a desktop browser or a portal's iPhone preview shows what a phone shows. Both serve one minified, compressed build that `hearth-desktop` rebuilds on every save (reload to see changes), and both proxy `/api` to the Worker, so they open quickly on a phone. The build goes into `.amp/portal-dist/`, leaving `dist/` to the Workers, which read their asset list at startup. The portal builds and servers pass `--bypass-lock`, since Vite otherwise allows only one build and one preview per project. Worker startup repeats the ownership gate under a lock, so a slow resume export cannot race service startup. Neither lifecycle script deploys or applies remote migrations. Do not expose any unauthenticated development port directly to the public internet.
+
+**Choosing the layout.** Hearth renders the desktop layout for a hover-capable fine pointer (mouse or trackpad) and the iPhone and iPad layout for touch devices, including an iPad with a trackpad; window width never switches between them. Add `?device=touch` or `?device=desktop` before the `#` to force one for that page, as in `/?device=touch#plan`. In-app navigation keeps the override until the page is opened without it, and Share links leave it out. The two portals add it to every page load automatically.
 
 Setup reuses snapshot dependencies when the setup script, manifests, lockfiles, Node/npm versions,
 and effective npm configuration are unchanged and `npm ls --all --offline` validates the installed tree.
@@ -106,7 +108,7 @@ For browser smokes that require emptiness, run `npx task dev:empty`: it builds t
 a new local-only Worker on port 8788, in a unique fixture stage, without any Cloudflare access.
 Pass `http://localhost:8788` to the relevant smoke task on your own machine/in the orb; do not
 share a loopback URL with another person. The ordinary seeded services can keep running on
-8787/5173/4173. Empty means no household fixtures; migration-provided collections remain.
+8787/5173/4173/4174. Empty means no household fixtures; migration-provided collections remain.
 Use `npx task preview -- up --empty` or `npx task mcp:preview -- up --empty` for fixture-only remote
 checks. `--empty` skips seeding **only for a new D1**, never clears existing data; tear down an
 existing Preview first if the test requires emptiness. Run fixture/demo tools against those

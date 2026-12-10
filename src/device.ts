@@ -7,10 +7,18 @@ export type Device = "desktop" | "touch";
 // iPadOS Safari reports a Mac user agent; a trackpad must not move an iPad to desktop UI.
 const iPad = /Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1;
 
+// `?device=touch` or `?device=desktop` before the `#` forces a family, for example in a desktop
+// browser's iPhone preview, which narrows the window but keeps a hover-capable fine pointer.
+const forced = new URLSearchParams(location.search).get("device");
+
 /**
  * UI family for this page load. It is decided once: switching families would remount the
  * app and discard drafts held in component state, so an input change applies on reload.
  * `main.tsx` mirrors it to `data-device` on `<html>` for `src/desktop/desktop.css`.
  */
 export const device: Device =
-  matchMedia("(hover: hover) and (pointer: fine)").matches && !iPad ? "desktop" : "touch";
+  forced === "desktop" || forced === "touch"
+    ? forced
+    : matchMedia("(hover: hover) and (pointer: fine)").matches && !iPad
+      ? "desktop"
+      : "touch";

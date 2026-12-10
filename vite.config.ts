@@ -1,7 +1,35 @@
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import { cloudflare } from "@cloudflare/vite-plugin";
 import { execFileSync } from "node:child_process";
+
+/**
+ * `dev:built` portals: when HEARTH_PORTAL_DEVICE is set, page loads without `?device=` redirect to
+ * add it, so each portal shows one UI family in any browser. API requests and assets pass through.
+ */
+function portalDevice(): Plugin {
+  return {
+    name: "hearth-portal-device",
+    configurePreviewServer(server) {
+      const device = process.env.HEARTH_PORTAL_DEVICE;
+
+      if (!device) return;
+      server.middlewares.use((request, response, next) => {
+        const url = new URL(request.url ?? "/", "http://portal");
+
+        if (
+          request.method !== "GET" ||
+          url.searchParams.has("device") ||
+          !request.headers.accept?.includes("text/html")
+        )
+          return next();
+        url.searchParams.set("device", device);
+        // Browsers keep the `#` route across a redirect whose location has none.
+        response.writeHead(302, { location: `${url.pathname}${url.search}` }).end();
+      });
+    },
+  };
+}
 
 /** Uses Cloudflare only for isolated Preview builds; MCP builds exclude website assets. */
 export default defineConfig(({ mode }) => ({
@@ -14,6 +42,7 @@ export default defineConfig(({ mode }) => ({
   },
   plugins: [
     react(),
+    portalDevice(),
     ...(["cf-preview", "cf-mcp-preview"].includes(mode) ? [cloudflare({ types: { generate: false } })] : []),
   ],
   publicDir: mode === "cf-mcp-preview" ? false : "public",

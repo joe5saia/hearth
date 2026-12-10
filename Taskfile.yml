@@ -60,7 +60,7 @@ tasks:
     desc: Build production assets
     cmds: [npm run build]
   dev:built:
-    desc: Serve a minified build on 4173, rebuilt on every save, with /api proxied to the local Worker (no HMR)
+    desc: Serve a minified build as the desktop UI on 4173, rebuilt on every save, with /api proxied to the local Worker (no HMR)
     cmds:
       # Own output directory and no build lock: Workers serving dist/ fix their asset list at startup,
       # and a held lock would block every other `task build` (Worker startup, tests, deploys).
@@ -70,8 +70,20 @@ tasks:
     desc: Rebuild the dev:built assets on every source change
     cmds: [npm run build -- --outDir .amp/portal-dist --emptyOutDir --bypass-lock --watch]
   dev:built:serve:
-    desc: Serve the dev:built assets on 4173 with Vite's /api proxy; it picks up each rebuild
-    cmds: [node node_modules/vite/bin/vite.js preview --outDir .amp/portal-dist --port 4173 --strictPort]
+    desc: Serve the dev:built assets on 4173 as the desktop UI (?device=desktop) with Vite's /api proxy
+    env:
+      HEARTH_PORTAL_DEVICE: desktop
+    cmds:
+      - node node_modules/vite/bin/vite.js preview --outDir .amp/portal-dist --port 4173 --strictPort --bypass-lock
+  dev:built:touch:
+    desc: Serve the dev:built assets on 4174 as the iPhone and iPad UI (?device=touch); run alongside dev:built
+    env:
+      HEARTH_PORTAL_DEVICE: touch
+    cmds:
+      # dev:built owns the build; wait for its first one on a fresh start. Both portal servers skip
+      # the build lock, which also allows only one Vite preview per project.
+      - until [ -f .amp/portal-dist/index.html ]; do sleep 1; done
+      - node node_modules/vite/bin/vite.js preview --outDir .amp/portal-dist --port 4174 --strictPort --bypass-lock
   branding:generate:
     desc: Regenerate production logo and device assets from the vector masters
     cmds: [node tools/branding.ts]
