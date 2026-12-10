@@ -31,6 +31,7 @@ export function ShoppingRecipeForm({
   error,
   cancel,
   save,
+  compact = false,
 }: Pick<Household, "recipes" | "meals" | "groceries"> & {
   list: ShoppingList;
   items: Household["shoppingItems"];
@@ -38,6 +39,8 @@ export function ShoppingRecipeForm({
   error: string;
   cancel: () => void;
   save: (additions: ShoppingAddition[]) => Promise<void>;
+  /** iPhone and iPad: no recipe search, no Select all, and no unit-conversion hint. */
+  compact?: boolean;
 }) {
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
@@ -225,20 +228,24 @@ export function ShoppingRecipeForm({
           {reviewing ? "Review items" : "Choose recipes"}
         </h3>
         <div className="shopping-recipe-selection">
-          <button
-            type="button"
-            className="secondary"
-            disabled={busy}
-            onClick={() => {
-              if (reviewing) {
-                setExcluded((current) => current.filter((id) => !missing.some((row) => row.item.id === id)));
-              } else {
-                setSelected(options.map((option) => option.key));
-              }
-            }}
-          >
-            Select all
-          </button>
+          {!compact && (
+            <button
+              type="button"
+              className="secondary"
+              disabled={busy}
+              onClick={() => {
+                if (reviewing) {
+                  setExcluded((current) =>
+                    current.filter((id) => !missing.some((row) => row.item.id === id)),
+                  );
+                } else {
+                  setSelected(options.map((option) => option.key));
+                }
+              }}
+            >
+              Select all
+            </button>
+          )}
           <button
             type="button"
             className="secondary"
@@ -308,7 +315,7 @@ export function ShoppingRecipeForm({
                         }
                       />
                     </label>
-                    {row.packages === null && (
+                    {row.packages === null && !compact && (
                       <p className="muted small">
                         These units can’t be converted to this package. Choose how many to buy.
                       </p>
@@ -363,7 +370,7 @@ export function ShoppingRecipeForm({
                       }
                     />
                   </label>
-                  {row.packages === null && (
+                  {row.packages === null && !compact && (
                     <p className="muted small">
                       These units can’t be converted to this package. Choose how many to buy.
                     </p>
@@ -377,15 +384,17 @@ export function ShoppingRecipeForm({
           </>
         ) : (
           <>
-            <label>
-              Search recipes
-              <input
-                type="search"
-                value={search}
-                onChange={(event) => setSearch(event.target.value)}
-                disabled={busy}
-              />
-            </label>
+            {!compact && (
+              <label>
+                Search recipes
+                <input
+                  type="search"
+                  value={search}
+                  onChange={(event) => setSearch(event.target.value)}
+                  disabled={busy}
+                />
+              </label>
+            )}
             <div className="shopping-recipe-options" role="group" aria-label="Recipes to shop for">
               {[...weeks].map(([start, weekRecipes]) => (
                 <section

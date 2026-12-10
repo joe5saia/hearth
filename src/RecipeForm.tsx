@@ -20,6 +20,7 @@ import {
 import { Check, Clock3, Plus, Search, Trash2, Users, X, Pencil } from "lucide-react";
 import { ApiError, api } from "./api";
 import { Dialog } from "./Dialog";
+import { fetchImportedRecipe } from "./RecipeImport";
 
 function IngredientMatch({
   item,
@@ -173,6 +174,7 @@ export function RecipeForm({
   error,
   save,
   remove,
+  imported,
 }: {
   fullScreen: boolean;
   recipe: RecipeDraft;
@@ -187,6 +189,11 @@ export function RecipeForm({
   error: string;
   save: (recipe: RecipeDraft, meal?: MealDraft) => Promise<boolean>;
   remove?: () => Promise<boolean>;
+  /**
+   * Shows the source link first and imports from it on Enter. Receives the imported draft, which
+   * keeps this draft's collection when the page names none; the caller replaces this form with it.
+   */
+  imported?: (recipe: RecipeDraft, warnings: readonly string[]) => void;
 }) {
   const [draft, setDraft] = useState<RecipeDraft>({
     ...recipe,
@@ -202,6 +209,8 @@ export function RecipeForm({
   const [syncing, setSyncing] = useState(false);
   const [syncMessage, setSyncMessage] = useState("");
   const [syncFailed, setSyncFailed] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [importError, setImportError] = useState("");
   const focusSection = useRef<number | null>(null);
 
   // Each ingredient's section id. Ids are independent of section names, so typing a name that
@@ -245,6 +254,22 @@ export function RecipeForm({
       );
     } finally {
       setSyncing(false);
+    }
+  };
+
+  const importLink = async () => {
+    if (importing || !imported || !draft.source.trim()) return;
+    setImporting(true);
+    setImportError("");
+
+    try {
+      const result = await fetchImportedRecipe(draft.source.trim());
+
+      imported({ ...result.recipe, category: result.recipe.category || draft.category }, result.warnings);
+    } catch (failure) {
+      setImportError(failure instanceof Error ? failure.message : String(failure));
+    } finally {
+      setImporting(false);
     }
   };
 
@@ -381,7 +406,33 @@ export function RecipeForm({
         }}
       >
         <div className="recipe-fields">
-          <fieldset className="recipe-fields-content" disabled={busy || syncing}>
+          <fieldset className="recipe-fields-content" disabled={busy || syncing || importing}>
+            {imported && (
+              <label className="recipe-link-field">
+                Paste a recipe link and press Enter to import it
+                <input
+                  type="url"
+                  inputMode="url"
+                  enterKeyHint="go"
+                  maxLength={4000}
+                  placeholder="https://"
+                  value={draft.source}
+                  onChange={(event) => setDraft({ ...draft, source: event.target.value })}
+                  onKeyDown={(event) => {
+                    // Enter imports here; it must not submit the recipe form below.
+                    if (event.key !== "Enter") return;
+                    event.preventDefault();
+                    importLink();
+                  }}
+                />
+              </label>
+            )}
+            {importing && <p role="status">Importing the recipe. This can take up to 20 seconds.</p>}
+            {importError && (
+              <p className="error" role="alert">
+                {importError}
+              </p>
+            )}
             {warnings && (
               <div className="field-hint" role="status">
                 Review the imported recipe, quantities, and collection before saving. Timing follows the
@@ -768,16 +819,18 @@ export function RecipeForm({
                 />
               </label>
               <details className="form-details">
-                <summary>Source & photo (optional)</summary>
-                <label>
-                  Source URL <span className="muted">(optional)</span>
-                  <input
-                    type="url"
-                    placeholder="https://…"
-                    value={draft.source}
-                    onChange={(event) => setDraft({ ...draft, source: event.target.value })}
-                  />
-                </label>
+                <summary>{imported ? "Photo (optional)" : "Source & photo (optional)"}</summary>
+                {!imported && (
+                  <label>
+                    Source URL <span className="muted">(optional)</span>
+                    <input
+                      type="url"
+                      placeholder="https://…"
+                      value={draft.source}
+                      onChange={(event) => setDraft({ ...draft, source: event.target.value })}
+                    />
+                  </label>
+                )}
                 <div className="photo-fields">
                   <label>
                     Photo URL <span className="muted">(or upload below)</span>

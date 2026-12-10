@@ -4,6 +4,23 @@ import { ArrowRight } from "lucide-react";
 import { RecipeSchema, type Recipe } from "./domain";
 import { ApiError, api } from "./api";
 
+/** Reads a recipe from a public URL into an unsaved draft; nothing is saved. Rejects with a message to show. */
+export async function fetchImportedRecipe(url: string) {
+  try {
+    const response = await api("recipes/import", "POST", { url });
+
+    return Schema.decodeUnknownSync(
+      Schema.Struct({ recipe: RecipeSchema, warnings: Schema.Array(Schema.String) }),
+    )(await response.json());
+  } catch (failure) {
+    throw new Error(
+      failure instanceof ApiError
+        ? failure.message
+        : "The recipe couldn’t be imported. Check the link or add the recipe manually.",
+    );
+  }
+}
+
 /** Imports a recipe from a public URL into an unsaved draft for review; nothing is saved here. */
 export function RecipeImport({
   imported,
@@ -28,20 +45,11 @@ export function RecipeImport({
     setError("");
 
     try {
-      const response = await api("recipes/import", "POST", { url });
-
-      const result = Schema.decodeUnknownSync(
-        Schema.Struct({ recipe: RecipeSchema, warnings: Schema.Array(Schema.String) }),
-      )(await response.json());
+      const result = await fetchImportedRecipe(url);
 
       if (active.current) imported(result.recipe, result.warnings);
     } catch (failure) {
-      if (active.current)
-        setError(
-          failure instanceof ApiError
-            ? failure.message
-            : "The recipe couldn’t be imported. Check the link or add the recipe manually.",
-        );
+      if (active.current && failure instanceof Error) setError(failure.message);
     } finally {
       if (active.current) setLoading(false);
     }

@@ -1,7 +1,7 @@
 import { validDate, weekStart } from "./domain";
 
 /** Top-level destinations accepted by the hash router. */
-export type Page = "plan" | "recipes" | "shopping" | "groceries" | "recipe-checklist" | "messages";
+export type Page = "plan" | "recipes" | "shopping" | "groceries" | "messages";
 
 /** Dialog destinations layered over a top-level page. */
 export type View =
@@ -26,13 +26,10 @@ export type RecipeSort = (typeof recipeSorts)[number];
 export type Route = {
   page: Page;
   week: string;
-  mode: "list" | "focus" | "builder" | "arrange";
+  mode: "list" | "focus" | "arrange";
   collection: string;
   sort: RecipeSort;
   search: string;
-  selected: string[];
-  selectedMeals: string[];
-  checklist: boolean;
   /** Selected shopping list ID; omitted means the default list for today. */
   list?: string;
   scale?: number;
@@ -43,7 +40,7 @@ export type Route = {
   date?: string;
 };
 
-const pages: readonly Page[] = ["plan", "recipes", "shopping", "groceries", "recipe-checklist", "messages"];
+const pages: readonly Page[] = ["plan", "recipes", "shopping", "groceries", "messages"];
 
 const views: readonly View[] = [
   "recipe",
@@ -72,13 +69,10 @@ export function readRoute(hash = location.hash): Route {
   return {
     page: pages.find((candidate) => candidate === page) ?? "plan",
     week: week && validDate(week) ? weekStart(week) : weekStart(),
-    mode: mode === "focus" || mode === "builder" || mode === "arrange" ? mode : "list",
+    mode: mode === "focus" || mode === "arrange" ? mode : "list",
     collection: params.get("collection") || "all",
     sort: recipeSorts.find((candidate) => candidate === sort) ?? "az",
     search: params.get("search") || "",
-    selected: params.getAll("selected"),
-    selectedMeals: params.getAll("selectedMeal"),
-    checklist: params.get("checklist") === "1",
     list: params.get("list") || undefined,
     scale: Number.isFinite(scale) && scale > 0 && scale <= 100 ? scale : undefined,
     view: views.find((candidate) => candidate === view),
@@ -101,24 +95,13 @@ export function routeHash(route: Route): string {
     if (route.mode !== "list") params.set("mode", route.mode);
   }
 
-  if (route.page === "recipes" || route.page === "groceries" || route.page === "recipe-checklist") {
+  if (route.page === "recipes" || route.page === "groceries") {
     if (route.collection !== "all") params.set("collection", route.collection);
 
     if (route.search) params.set("search", route.search);
   }
 
   if (route.page === "recipes" && route.sort !== "az") params.set("sort", route.sort);
-
-  if (route.page === "shopping" && route.mode === "builder" && route.search)
-    params.set("search", route.search);
-
-  if (route.page === "recipe-checklist") {
-    for (const id of route.selected) params.append("selected", id);
-
-    for (const id of route.selectedMeals) params.append("selectedMeal", id);
-
-    if (route.checklist) params.set("checklist", "1");
-  }
 
   if (route.view) {
     params.set("view", route.view);

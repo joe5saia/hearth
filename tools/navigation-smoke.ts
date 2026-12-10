@@ -35,7 +35,7 @@ const original = Schema.decodeUnknownSync(HouseholdSchema)(await (await fetch(`$
 const id = () => crypto.randomUUID();
 const collection = { id: id(), name: "Navigation smoke collection" };
 const grocery = { id: id(), name: "Navigation smoke lentils", unit: "g", quantity: 500, url: "", aisle: "Pantry", aliases: ["Navigation lentils", "Brown lentils"] };
-const recipe = { id: RecipeId.make(id()), title: "Navigation smoke lentil soup", description: "Disposable browser fixture", servings: 3, minutes: 20, category: collection.name, photo: "", source: "", rating: "neutral", ingredients: [{ name: grocery.name, quantity: 250, unit: "g", groceryItemId: grocery.id }], instructions: ["Simmer until tender."] };
+const recipe = { id: RecipeId.make(id()), title: "Navigation smoke lentil soup", description: "Disposable browser fixture", servings: 3, minutes: 20, category: collection.name, photo: "", source: "", ingredients: [{ name: grocery.name, quantity: 250, unit: "g", groceryItemId: grocery.id }], instructions: ["Simmer until tender."] };
 const meal = { id: id(), recipeId: recipe.id, date: "2026-11-02", slot: "Dinner", scale: 1.5, note: "Soak the lentils before cooking and keep a portion mild for the kids.\nPack the leftovers for tomorrow's lunch. This final sentence must remain visible, not truncated." };
 // Shopping scenarios add to their own list so the household's real lists are never written.
 const list = { id: id(), date: "2026-11-01", label: "Navigation smoke" };
@@ -98,7 +98,7 @@ try {
         await page.goto(`${root}/${hash}`, { waitUntil: "networkidle" });
         // Hash-only navigation does not reread fixtures restored through the API between scenarios.
         await page.reload({ waitUntil: "networkidle" });
-        await expect(page.locator(".calendar,.recipe-list,.shopping-layout,.grocery-catalog,.recipe-checklist").first()).toBeVisible();
+        await expect(page.locator(".calendar,.recipe-list,.shopping-layout,.grocery-catalog").first()).toBeVisible();
       };
       const shot = async (name: string) => {
         await page.evaluate(() => document.fonts.ready);
@@ -521,28 +521,25 @@ try {
         await expect(page.locator("#plan-2026-12-19")).toHaveCount(1);
         assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       });
-      await check("shopping focus, builder, arrange and navigation history", async () => {
+      await check("shopping focus, arrange and navigation history", async () => {
         await open("#shopping?mode=focus");
         await expect(page.getByRole("button", { name: "Exit shopping mode", exact: true })).toHaveAttribute("aria-pressed", "true");
         await expect(page.locator(".shopping-summary button, .shopping-summary a")).toHaveCount(1);
         await shot("shopping");
         await page.getByRole("button", { name: "Exit shopping mode", exact: true }).click();
         await expect(page.getByRole("button", { name: /(Hide|Show) checked/ })).toHaveCount(0);
-        await page.getByRole("button", { name: "List Builder", exact: true }).click();
-        await expect(page).toHaveURL(/mode=builder/);
+        await expect(page.locator(".page-options summary")).toBeVisible();
+        await page.locator(".page-options summary").click();
+        await page.getByRole("button", { name: "Arrange route", exact: true }).click();
+        await expect(page).toHaveURL(/mode=arrange/);
         await page.goBack();
         await expect(page.getByRole("button", { name: "Shopping mode", exact: true })).toBeVisible();
         await page.goBack();
         await expect(page.getByRole("button", { name: "Exit shopping mode", exact: true })).toBeVisible();
         await page.goForward();
         await page.goForward();
+        await expect(page).toHaveURL(/mode=arrange/);
         await page.reload();
-        await expect(page.getByRole("button", { name: "Exit List Builder", exact: true })).toBeVisible();
-        await page.getByLabel("Search grocery items", { exact: true }).fill(grocery.name);
-        await expect(page).toHaveURL(/search=Navigation/);
-        await page.reload();
-        await expect(page.getByLabel("Search grocery items", { exact: true })).toHaveValue(grocery.name);
-        await open("#shopping?mode=arrange");
         await expect(page.locator(".page-options summary")).toBeVisible();
         await page.locator(".page-options summary").click();
         await expect(page.getByRole("button", { name: "Done arranging", exact: true })).toHaveAttribute("aria-pressed", "true");
@@ -834,17 +831,6 @@ try {
           assert.equal(listItems(shopped).find(entry => entry.groceryId === grocery.id)?.packages, 1);
           assert.deepEqual(shopped.recipes, bothNoted.recipes);
           assert.deepEqual(shopped.meals, bothNoted.meals);
-
-          const checklist = `#recipe-checklist?selectedMeal=${first.id}&selectedMeal=${second.id}&checklist=1`;
-          await open(checklist);
-          const ingredientsNeeded = page.getByLabel("Ingredients needed", { exact: true });
-          await expect(ingredientsNeeded.locator("label")).toHaveCount(2);
-          await expect(ingredientsNeeded.locator("label").filter({ hasText: substitute.name })).toContainText("562.5 g");
-          await expect(ingredientsNeeded.locator("label").filter({ hasText: grocery.name })).toContainText("375 g");
-          await page.reload();
-          await expect(ingredientsNeeded.locator("label").filter({ hasText: substitute.name })).toContainText("562.5 g");
-          await ingredientsNeeded.scrollIntoViewIfNeeded();
-          await shot("substituted-meal-checklist");
         } finally {
           // Omission preserves a snapshot, so restoration must send the captured content explicitly.
           try { await api("meals", "PUT", first); }
@@ -995,15 +981,6 @@ try {
         await api("meals", "PUT", meal);
         await page.reload();
         await expect(dialog()).toHaveAttribute("aria-label", "Edit recipe");
-      });
-      await check("recipe checklist selection and generated list are shareable; Back changes view", async () => {
-        await open(`#recipe-checklist?selected=${recipe.id}&checklist=1`);
-        await expect(page.getByRole("button", { name: "Change recipes" })).toBeVisible();
-        await expect(page.getByLabel("Ingredients needed")).toContainText(grocery.name);
-        await page.getByRole("button", { name: "Change recipes" }).click();
-        await expect(page.getByRole("checkbox", { name: new RegExp(recipe.title) })).toBeChecked();
-        await page.goBack();
-        await expect(page.getByRole("button", { name: "Change recipes" })).toBeVisible();
       });
       await check("share affordance delivers exact recipe, plan and shopping links without credentials", async () => {
         // Exercise the UI-to-platform boundary on both engines; real native sheet needs an Apple device.

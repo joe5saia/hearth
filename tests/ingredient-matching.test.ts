@@ -125,7 +125,7 @@ const recipe = Schema.decodeSync(RecipeSchema)({
   category: "",
   photo: "",
   source: "",
-  rating: "neutral",
+
   ingredients: [
     {
       name: "Chopped white oninos",

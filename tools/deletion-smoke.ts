@@ -35,7 +35,7 @@ const household = async () => {
 const original = await household();
 assert(!original.recipes.length && !original.meals.length, "Use an empty disposable local household.");
 const results: { resource: string; id: string; requested: string[]; remaining: string[]; passed: boolean }[] = [];
-const recipe = (id: string, title: string): RecipeDraft => ({ id, title, ingredients: [{ name: "Water", quantity: 1, unit: "cup", groceryItemId: null }], description: "Disposable deletion regression", servings: 2, minutes: 20, category: "", photo: "", source: "", rating: "neutral", instructions: ["Serve."] });
+const recipe = (id: string, title: string): RecipeDraft => ({ id, title, ingredients: [{ name: "Water", quantity: 1, unit: "cup", groceryItemId: null }], description: "Disposable deletion regression", servings: 2, minutes: 20, category: "", photo: "", source: "", instructions: ["Serve."] });
 const deleteRecipe = () => {
   browser("find", "role", "button", "click", "--name", "Edit recipe", "--exact");
   browser("find", "role", "button", "click", "--name", "Delete recipe", "--exact");
@@ -132,12 +132,7 @@ try {
   assert.match(browser("get", "text", "dialog"), /Roast cauliflower/);
   const edited = (await household()).meals.find(item => item.id === id);
   assert.deepEqual(edited, { ...detached, revision: edited?.revision, note: "Roast cauliflower", recipe: { ...planned.recipe, title: "Dinner after source deletion" } });
-  browser("open", `${url}/#recipe-checklist?selectedMeal=${encodeURIComponent(id)}&checklist=1`);
-  browser("reload");
-  browser("wait", "--text", "1 of 1 items left");
-  assert.match(browser("get", "text", '[aria-label="Ingredients needed"]'), /1\.5 cup/);
-  assert.match(browser("get", "text", '[aria-label="Ingredients needed"]'), /Dinner after source deletion/);
-  console.log("PASS detached meal deep link, editing, reload and scaled ingredient checklist");
+  console.log("PASS detached meal deep link, editing and reload");
   browser("open", `${url}/#plan?view=meal&id=${encodeURIComponent(id)}`);
   browser("reload");
   browser("wait", ".meal-form");

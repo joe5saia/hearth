@@ -224,6 +224,13 @@ main {
 .topbar h1.sr-only + .timer-slot {
   margin-left: auto;
 }
+/* Unlike the add buttons, which drop their text on the narrowest phones, Done always says Done. */
+.topbar .page-done {
+  min-height: 44px;
+  padding: 8px 12px;
+  font-size: 0.875rem;
+  flex-shrink: 0;
+}
 .topbar .page-today {
   width: 44px;
   height: 44px;
@@ -876,8 +883,7 @@ main {
   text-align: left;
   flex: 1;
   min-width: 0;
-  /* Skip layout and paint of offscreen rows in long lists. Not on .recipe-row: this paint
-     containment would clip the rating menu, which overflows the row. */
+  /* Skip layout and paint of offscreen rows in long lists. */
   content-visibility: auto;
   contain-intrinsic-size: auto 200px;
 }
@@ -919,41 +925,6 @@ main {
   flex-wrap: wrap;
   gap: 14px;
   flex-shrink: 0;
-}
-.recipe-rating {
-  display: flex;
-  gap: 4px;
-}
-.recipe-rating button {
-  display: grid;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  border: 1px solid transparent;
-  border-radius: 6px;
-}
-.rating-up {
-  color: #2e633b;
-}
-.rating-neutral {
-  color: #73570c;
-}
-.rating-down {
-  color: #873b35;
-}
-.recipe-rating button:hover,
-.recipe-rating button[aria-pressed="true"] {
-  background: #f2f1e9;
-  border-color: currentColor;
-}
-.recipe-rating .rating-up[aria-pressed="true"] {
-  background: #e5f1e5;
-}
-.recipe-rating .rating-neutral[aria-pressed="true"] {
-  background: #fbf0c9;
-}
-.recipe-rating .rating-down[aria-pressed="true"] {
-  background: #fae8e4;
 }
 .small-button {
   font-size: 10px;
@@ -1172,6 +1143,7 @@ main {
   color: var(--muted);
 }
 .extra-match-use {
+  flex-shrink: 0;
   font-size: 12px;
   font-weight: 600;
   color: var(--olive);
@@ -2040,33 +2012,6 @@ main {
   font-size: 1rem;
   line-height: 1.6;
   padding-block: 12px;
-}
-.recipe-rating-picker {
-  position: relative;
-}
-.recipe-rating-picker > summary {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  cursor: pointer;
-  min-height: 44px;
-  padding: 8px;
-  font-size: 0.875rem;
-  list-style: none;
-}
-.recipe-rating-picker > summary::-webkit-details-marker {
-  display: none;
-}
-.recipe-rating-picker .recipe-rating {
-  position: absolute;
-  bottom: 100%;
-  left: 0;
-  z-index: 2;
-  padding: 6px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: #fffefa;
-  box-shadow: 0 4px 12px #252e231a;
 }
 .detail-columns {
   display: grid;

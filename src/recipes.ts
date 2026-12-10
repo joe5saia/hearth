@@ -5,7 +5,6 @@ import {
   RecipeId,
   type Recipe,
   type RecipeDraft,
-  type Rating,
   type GroceryItem,
 } from "./domain";
 import { getGroceries, linkIngredients } from "./groceries";
@@ -170,7 +169,6 @@ export function createRecipes(db: D1Database, inputs: readonly Omit<Recipe, "id"
       db.batch(
         recipes.flatMap((recipe, index) => [
           recipeStatement(db, { ...recipe, photo: photos[index].photo }),
-          db.prepare("UPDATE recipes SET rating=? WHERE id=?").bind(recipe.rating, recipe.id),
           ...photos[index].statements,
         ]),
       ),
@@ -259,7 +257,6 @@ export function updateRecipes(
       "category",
       "photo",
       "source",
-      "rating",
       "ingredients",
       "instructions",
     ];
@@ -309,7 +306,6 @@ export function updateRecipes(
   });
 }
 
-/** Saves exactly the observed recipe version; ratings stay unchanged. */
 /**
  * Whether a saved recipe, or a meal's recipe snapshot, has ingredient sections. Reads only; callers
  * still rely on the revision guard, which fails if sections were added after this read.
@@ -358,23 +354,6 @@ export function saveRecipe(db: D1Database, recipe: Recipe, expectedRevision?: st
     if (!saved.meta.changes) return yield* staleWrite();
 
     return { ok: true as const, created: !existing.results.length };
-  });
-}
-
-/** Changes only the rating, rejecting missing recipes. */
-export function rateRecipe(db: D1Database, id: RecipeId, rating: Rating) {
-  return Effect.gen(function* () {
-    const decoded = yield* Schema.decodeEffect(RecipeSchema.fields.rating)(rating).pipe(
-      Effect.mapError(() => new ValidationError({ message: "Choose a valid recipe rating." })),
-    );
-
-    const result = yield* database(() =>
-      db.prepare("UPDATE recipes SET rating=? WHERE id=?").bind(decoded, id).run(),
-    );
-
-    if (!result.meta.changes) return yield* new NotFound({ message: "That recipe no longer exists." });
-
-    return { ok: true as const };
   });
 }
 

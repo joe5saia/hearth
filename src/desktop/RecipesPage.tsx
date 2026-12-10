@@ -1,15 +1,4 @@
-import {
-  ArrowUpDown,
-  BookOpen,
-  ChevronDown,
-  Clock3,
-  Minus,
-  Plus,
-  Search,
-  ThumbsDown,
-  ThumbsUp,
-  Users,
-} from "lucide-react";
+import { ArrowUpDown, BookOpen, ChevronDown, Clock3, Plus, Search, Users } from "lucide-react";
 import { Photo } from "../Photo";
 import type { Hearth } from "../App";
 
@@ -17,11 +6,9 @@ import type { Hearth } from "../App";
 export function RecipesPage({ hearth }: { hearth: Hearth }) {
   const {
     addMeal,
-    busy,
     collectionFilter,
     data,
     matchingRecipes,
-    rateRecipe,
     recipeSort,
     search,
     selectedCollection,
@@ -111,42 +98,6 @@ export function RecipesPage({ hearth }: { hearth: Hearth }) {
               </div>
             </button>
             <div className="recipe-row-actions">
-              <details className="recipe-rating-picker" data-dismiss>
-                <summary aria-label={`Rate ${recipe.title}`}>
-                  {recipe.rating === "up" ? (
-                    <ThumbsUp size={16} />
-                  ) : recipe.rating === "down" ? (
-                    <ThumbsDown size={16} />
-                  ) : (
-                    <Minus size={16} />
-                  )}
-                  {recipe.rating === "up" ? "Liked" : recipe.rating === "down" ? "Disliked" : "Neutral"}
-                </summary>
-                <div className="recipe-rating" role="group" aria-label={`Rating choices for ${recipe.title}`}>
-                  {(["up", "neutral", "down"] as const).map((rating) => (
-                    <button
-                      key={rating}
-                      type="button"
-                      className={`rating-${rating}`}
-                      aria-label={`${rating === "up" ? "Thumbs up" : rating === "down" ? "Thumbs down" : "Neutral"} for ${recipe.title}`}
-                      aria-pressed={recipe.rating === rating}
-                      disabled={busy}
-                      onClick={(event) => {
-                        event.currentTarget.closest("details")?.removeAttribute("open");
-                        rateRecipe(recipe, rating);
-                      }}
-                    >
-                      {rating === "up" ? (
-                        <ThumbsUp size={16} />
-                      ) : rating === "down" ? (
-                        <ThumbsDown size={16} />
-                      ) : (
-                        <Minus size={16} />
-                      )}
-                    </button>
-                  ))}
-                </div>
-              </details>
               <button className="secondary small-button" onClick={() => addMeal(undefined, recipe.id)}>
                 <Plus size={15} /> Add to plan
               </button>

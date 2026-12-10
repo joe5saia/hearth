@@ -541,7 +541,6 @@ async function recipeDraft(
       category: "",
       source,
       photo,
-      rating: "neutral" as const,
       ingredients: ingredients.map((item, index) => ({
         ...item.ingredient,
         originalText: plainText(lines[index]),

@@ -48,6 +48,16 @@
   right: 52px;
   z-index: 1;
 }
+/* Without the details toggle, the drag handle and text take its place at the right edge. */
+.purchase-row.no-details .shopping-item {
+  padding-right: 16px;
+}
+.purchase-row.no-details.has-drag .shopping-item {
+  padding-right: 60px;
+}
+.purchase-row.no-details > .route-drag {
+  right: 8px;
+}
 .purchase-row .custom-check {
   margin-top: 0;
 }
@@ -205,12 +215,48 @@
   flex-shrink: 0;
   gap: 4px;
 }
-.route-move .icon-button {
+.route-move .icon-button,
+.aisle-tools > .icon-button {
   width: 44px;
   height: 44px;
   border: 1px solid #bac3ad;
   border-radius: 5px;
   background: #fffefa;
+}
+/* iPhone and iPad arrange whole aisles: the name, then a line of controls. */
+.aisles-only .route-aisle {
+  margin-top: 8px;
+}
+.aisles-only .aisle-heading {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+}
+.aisles-only .aisle-title {
+  font-size: 1rem;
+}
+.shopping-layout.is-arranging,
+.shopping-layout.add-first {
+  grid-template-columns: minmax(0, 1fr);
+}
+.shopping-layout.add-first {
+  gap: 12px;
+}
+.shopping-layout.add-first .extras-panel {
+  margin-top: 0;
+  padding: 12px;
+}
+.add-first .extras-panel h2 {
+  margin-bottom: 8px;
+  font-size: 1.125rem;
+}
+.add-first .extra-matches {
+  margin-top: 8px;
+}
+.aisle-tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
 }
 .route-product {
   display: flex;
@@ -414,16 +460,6 @@
   display: grid;
   grid-template-columns: 1fr;
   gap: 20px;
-}
-.builder-toolbar {
-  max-width: 850px;
-  margin: 8px auto 16px;
-}
-.builder-hint {
-  margin: 0 0 12px;
-}
-.builder-toolbar .search-box {
-  width: 100%;
 }
 .shopping-mode .shopping-summary {
   position: sticky;
@@ -760,7 +796,7 @@
 .list-switcher-manage {
   color: var(--olive);
 }
-/* Plan and List Builder rows use an explicit add/remove control instead of a checkbox. */
+/* Plan rows use an explicit remove control instead of a checkbox. */
 .purchase-row .shopping-item:has(> .membership-button) {
   grid-template-columns: auto minmax(0, 1fr);
   padding-left: 8px;
@@ -776,27 +812,9 @@
   color: #8b9483;
   padding: 0;
 }
-.purchase-row.off-list .membership-button {
-  border-color: var(--line);
-  color: var(--olive);
-}
 .membership-button:hover:not(:disabled) {
   border-color: #b75c35;
   color: #b75c35;
-}
-.membership-button.on-list {
-  background: var(--olive);
-  border-color: var(--olive);
-  color: #fff;
-}
-.membership-button.on-list:hover:not(:disabled) {
-  background: #b75c35;
-  border-color: #b75c35;
-  color: #fff;
-}
-.purchase-row.off-list .item-info strong {
-  color: var(--muted);
-  font-weight: 500;
 }
 .purchase-row.checked:not(:has(.custom-check)) .item-info strong {
   text-decoration: line-through;
@@ -807,7 +825,18 @@
   font-size: 12px;
   overflow-wrap: anywhere;
 }
+.toast:has(.toast-undo) {
+  white-space: nowrap;
+}
+/* A long grocery name shortens with an ellipsis so the toast and its Undo stay on one line. */
+.toast-message {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .toast-undo {
+  flex-shrink: 0;
+  white-space: nowrap;
   border: 0;
   background: transparent;
   color: #cfe0b8;
@@ -931,4 +960,31 @@
   .shopping-list-form {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+.book-to-list {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.add-first .extra-form {
+  flex-wrap: nowrap;
+}
+.add-first .extra-form input:first-child {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.shopping-summary.summary-row {
+  flex-wrap: nowrap;
+  justify-content: flex-start;
+}
+.summary-row .shopping-controls {
+  display: contents;
+}
+.summary-row .shopping-controls > :last-child,
+.summary-row > [role="status"]:first-child {
+  margin-left: auto;
+}
+/* The count sizes to its text so the Shop Mode basket sits right beside it. */
+.summary-row strong {
+  min-width: 0;
 }

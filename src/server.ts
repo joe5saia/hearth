@@ -19,7 +19,7 @@ import {
   GroceryId,
 } from "./domain";
 import { ValidationError, NotFound, Conflict, ExpectedRevisionSchema, requireRevision } from "./storage";
-import { saveRecipe, deleteRecipe, rateRecipe, importRecipeDraft, hasStoredSections } from "./recipes";
+import { saveRecipe, deleteRecipe, importRecipeDraft, hasStoredSections } from "./recipes";
 import { saveGrocery, saveGroceryToList, deleteGrocery, renameAisle } from "./groceries";
 import {
   getHousehold,
@@ -253,16 +253,6 @@ function api(
       const saved = yield* saveRecipe(db, recipe, expectedRevision);
 
       if (saved.created) matchNewRecipes(db, ai, ctx, [recipe.id]);
-    } else if (method === "PUT" && path.startsWith("/api/recipes/rating/")) {
-      const id = yield* brandedId(path, "/api/recipes/rating/", RecipeId);
-
-      const { rating } = yield* readJson(
-        request,
-        Schema.Struct({ rating: RecipeSchema.fields.rating }),
-        "Choose a valid recipe rating.",
-      );
-
-      yield* rateRecipe(db, id, rating);
     } else if (method === "DELETE" && path.startsWith("/api/recipes/")) {
       yield* deleteRecipe(db, yield* brandedId(path, "/api/recipes/", RecipeId), expectedRevision);
     } else if (method === "PUT" && path === "/api/meals") {

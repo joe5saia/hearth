@@ -144,7 +144,6 @@ it("exports correlated request, D1 and decode spans without household content", 
       photo: "",
       ingredients: [{ name: secret, quantity: 1, unit: "each" }],
       instructions: [secret],
-      rating: "neutral",
     }),
   });
 

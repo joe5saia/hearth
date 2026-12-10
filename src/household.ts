@@ -78,7 +78,7 @@ function mealStatement(db: D1Database, meal: Meal, expectedRevision: string | nu
         THEN (SELECT recipe FROM meals WHERE id=?1)
       ELSE (
       SELECT json_object('id',id,'title',title,'description',description,'servings',servings,
-        'minutes',minutes,'category',category,'photo',photo,'source',source,'rating',rating,
+        'minutes',minutes,'category',category,'photo',photo,'source',source,
         'ingredients',json(ingredients),'instructions',json(instructions)) FROM recipes WHERE id=?2
     ) END WHERE (?2 IS NULL OR EXISTS (SELECT 1 FROM recipes WHERE id=?2))
       AND (?8 IS NULL OR EXISTS (SELECT 1 FROM meals WHERE id=?1 AND revision=?8))

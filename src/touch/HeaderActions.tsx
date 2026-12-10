@@ -1,9 +1,8 @@
 import {
-  ArrowDownToLine,
   CalendarCheck,
+  Check,
   MessageCircle,
   MoreHorizontal,
-  Package,
   Pencil,
   Plus,
   SlidersHorizontal,
@@ -18,7 +17,6 @@ export function HeaderActions({ hearth }: { hearth: Hearth }) {
     busy,
     fileTicket,
     jumpToDate,
-    navigate,
     newRecipe,
     page,
     pageOptions,
@@ -52,6 +50,11 @@ export function HeaderActions({ hearth }: { hearth: Hearth }) {
         >
           <Plus size={17} /> <span>Add item</span>
         </button>
+      ) : page === "shopping" && arranging ? (
+        // Stays in the sticky header while a long route scrolls.
+        <button className="primary page-done" onClick={() => updateRoute({ mode: "list" })}>
+          <Check size={17} /> Done
+        </button>
       ) : null}
       <details className="page-options" data-dismiss>
         <summary ref={pageOptions} aria-label="Page options">
@@ -67,47 +70,26 @@ export function HeaderActions({ hearth }: { hearth: Hearth }) {
             <Pencil size={16} /> File a ticket
           </button>
           {page === "shopping" && (
-            <>
-              <button
-                aria-pressed={arranging}
-                onClick={(event) => {
-                  event.currentTarget.closest("details")?.removeAttribute("open");
-                  updateRoute({ mode: arranging ? "list" : "arrange" });
-                }}
-              >
-                <SlidersHorizontal size={16} /> {arranging ? "Done arranging" : "Arrange route"}
-              </button>
-              <button
-                onClick={(event) => {
-                  event.currentTarget.closest("details")?.removeAttribute("open");
-                  navigate("groceries");
-                }}
-              >
-                <Package size={16} /> Manage grocery items
-              </button>
-            </>
+            <button
+              aria-pressed={arranging}
+              onClick={(event) => {
+                event.currentTarget.closest("details")?.removeAttribute("open");
+                updateRoute({ mode: arranging ? "list" : "arrange" });
+              }}
+            >
+              <SlidersHorizontal size={16} /> {arranging ? "Done arranging" : "Arrange route"}
+            </button>
           )}
           {page === "recipes" && (
-            <>
-              <button
-                onClick={(event) => {
-                  event.currentTarget.closest("details")?.removeAttribute("open");
-                  setError("");
-                  setModal({ kind: "import" });
-                }}
-              >
-                <ArrowDownToLine size={16} /> Import recipe
-              </button>
-              <button
-                onClick={(event) => {
-                  event.currentTarget.closest("details")?.removeAttribute("open");
-                  setError("");
-                  setModal({ kind: "collections" });
-                }}
-              >
-                <SlidersHorizontal size={16} /> Manage collections
-              </button>
-            </>
+            <button
+              onClick={(event) => {
+                event.currentTarget.closest("details")?.removeAttribute("open");
+                setError("");
+                setModal({ kind: "collections" });
+              }}
+            >
+              <SlidersHorizontal size={16} /> Manage collections
+            </button>
           )}
           <button
             aria-label="Use Hearth in ChatGPT"

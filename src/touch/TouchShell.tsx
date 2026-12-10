@@ -5,8 +5,8 @@ import { ShareLink } from "../ShareLink";
 
 /** What `TouchApp` places in the iPad and iPhone frame. */
 type ShellProps = {
-  /** Top-level page being shown; the recipe checklist renders without a shell. */
-  page: Exclude<Page, "recipe-checklist">;
+  /** Top-level page being shown. */
+  page: Page;
   /** Shopping mode or list building, which hide the navigation and header. */
   focused: boolean;
   /** Saved recipe count, or undefined until the household has loaded. */
@@ -89,8 +89,8 @@ export function TouchShell({
           <a className="mobile-brand" href="#plan" aria-label="Hearth meal plan">
             <img src="/brand/icon-small.svg" alt="Hearth" width="28" height="28" />
           </a>
-          {/* The plan's title repeats the active tab, so it stays only for assistive technology. */}
-          <h1 className={page === "plan" ? "sr-only" : undefined}>
+          {/* The title repeats the active tab, so it stays only for assistive technology. */}
+          <h1 className="sr-only">
             {page === "plan"
               ? "Meal plan"
               : page === "recipes"
@@ -102,7 +102,7 @@ export function TouchShell({
                     : "Shopping list"}
           </h1>
           <div className="timer-slot" ref={timerHost} />
-          {page !== "plan" && <ShareLink compact />}
+          {page !== "plan" && page !== "recipes" && <ShareLink compact />}
           {actions}
         </header>
         {children}

@@ -242,11 +242,8 @@ try {
     await dialog().getByLabel("Servings", { exact: true }).fill("2");
     await dialog().getByLabel("Time (minutes)").fill("20");
     await dialog().getByLabel("Collection").selectOption(collectionName);
-    await click(dialog().getByText("Source & photo (optional)", { exact: true }));
-    await dialog()
-      .getByLabel(/Source URL/)
-      .fill("https://example.com/lemon-rice");
-    await click(dialog().getByText("Source & photo (optional)", { exact: true }));
+    // Touch shows the source as the link field at the top of Add recipe; typing without Enter keeps it as the source.
+    await dialog().getByLabel(/^Paste a recipe link/).fill("https://example.com/lemon-rice");
     await dialog().getByLabel("Ingredient 1 name", { exact: true }).fill("brown rice");
     await dialog().getByLabel("Ingredient 1 quantity").fill("150");
     await dialog().getByLabel("Ingredient 1 unit").selectOption("g");
@@ -275,17 +272,14 @@ try {
     assert.equal(recipe.ingredients[0].groceryItemId, product.id);
 
     await chapter(
-      "04 · Browse, rate and cook",
-      "Search by ingredient, filter by collection, choose a rating, preview doubled quantities, and jump straight to the steps. Preview scale does not change the saved recipe.",
+      "04 · Browse and cook",
+      "Search by ingredient, filter by collection, preview doubled quantities, and jump straight to the steps. Preview scale does not change the saved recipe.",
     );
     await page.getByLabel("Search recipes").fill("wholegrain rice");
     await pause();
     await page.getByLabel("Search recipes").fill("brown rice");
     await page.getByLabel("Filter by collection").selectOption(collection.id);
     await page.locator(".recipe-row").filter({ hasText: recipeName }).waitFor();
-    await click(page.getByLabel(`Rate ${recipeName}`, { exact: true }));
-    await click(page.getByRole("button", { name: `Thumbs up for ${recipeName}`, exact: true }));
-    await persisted((h) => h.recipes.find((r) => r.id === recipe.id)?.rating === "up");
     await click(page.locator(".recipe-row-main").filter({ hasText: recipeName }));
     await capture("mobile-detail");
     await page.getByLabel("Preview recipe scale").selectOption("2");
@@ -352,7 +346,7 @@ try {
 
     await chapter(
       "06 · Build a shopping list",
-      "Start a dated list, then use List Builder to add from the full grocery catalog. In Shop Mode, picked-up items stay checked in their aisle, with a short Undo. Arrange the store route with keyboard-accessible arrows. Recipes do not automatically populate a list.",
+      "Start a dated list, then type in Add an item to find a saved grocery and add it in one tap. In Shop Mode, picked-up items stay checked in their aisle, with a short Undo. Arrange the store route with keyboard-accessible arrows. Recipes do not automatically populate a list.",
     );
     await click(page.getByRole("button", { name: "Shopping list", exact: true }));
     const switcher = page.locator(".list-switcher > summary");
@@ -368,15 +362,13 @@ try {
     assert(list, "Saved demo list must exist");
     assert.equal(new URLSearchParams(new URL(page.url()).hash.split("?")[1]).get("list"), list.id, "A new list opens");
     const row = (h: Household, groceryId: string) => h.shoppingItems.find((item) => item.listId === list.id && item.groceryId === groceryId);
-    await click(page.getByRole("button", { name: "List Builder", exact: true }));
+    assert.equal(row(data, product.id), undefined, "New product must start off the list");
+    // Typing in Add an item searches saved groceries; a match goes on the list in one tap.
+    await page.getByLabel("New household item", { exact: true }).fill(productName);
+    await click(page.getByRole("button", { name: `Use existing ${productName}`, exact: true }));
+    await persisted((h) => row(h, product.id)?.checked === 0);
     const purchase = page.locator(".purchase-row").filter({ hasText: productName });
     await purchase.waitFor();
-    const membership = purchase.getByRole("button", { name: `Add ${productName} to this list`, exact: true });
-    assert.equal(await membership.getAttribute("aria-pressed"), "false", "New product must start off the list");
-    await click(membership);
-    await persisted((h) => row(h, product.id)?.checked === 0);
-    await capture("mobile-list-builder");
-    await click(page.getByRole("button", { name: "Exit List Builder", exact: true }));
     await click(page.getByRole("button", { name: "Shopping mode", exact: true }));
     await click(page.getByRole("checkbox", { name: `Picked up ${productName}`, exact: true }));
     await persisted((h) => row(h, product.id)?.checked === 1);
@@ -434,22 +426,24 @@ try {
     await nav("recipes");
     await chapter(
       "08 · Import and integrations",
-      "Import lives in Page options, with source validation and review before saving. ChatGPT setup retains installation steps and the household-access warning; no external account is connected in this demo.",
+      "Add recipe starts with a link field: paste a link and press Enter to fill the form for review before saving. ChatGPT setup retains installation steps and the household-access warning; no external account is connected in this demo.",
     );
-    await menu("Import recipe");
-    await dialog().getByLabel("Recipe URL").fill("https://example.com/recipe");
-    await click(dialog().getByRole("button", { name: "Import and review" }));
+    await click(page.getByRole("button", { name: "Add a recipe", exact: true }));
+    const link = () => dialog().getByLabel(/^Paste a recipe link/);
+    await link().fill("https://example.com/recipe");
+    await link().press("Enter");
     await dialog().getByRole("alert").waitFor();
     await pause();
-    await dialog().getByLabel("Recipe URL").fill("https://cooking.nytimes.com/recipes/1018529-coq-au-vin");
-    await click(dialog().getByRole("button", { name: "Import and review" }));
+    await link().fill("https://cooking.nytimes.com/recipes/1018529-coq-au-vin");
+    await link().press("Enter");
     await page.waitForFunction(
       () =>
-        !!document.querySelector(".recipe-form") || !!document.querySelector('dialog[open] [role="alert"]'),
+        !!(document.querySelector('textarea[aria-label="Recipe name"]') as HTMLTextAreaElement | null)?.value ||
+        !!document.querySelector('dialog[open] [role="alert"]'),
       null,
       { timeout: 25_000 },
     );
-    if (await page.locator(".recipe-form").count()) {
+    if (await dialog().getByLabel("Recipe name", { exact: true }).inputValue()) {
       await pause();
       await capture("mobile-import-review");
       // Review an actual upstream recipe, but cancel rather than add irrelevant demo data.

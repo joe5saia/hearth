@@ -40,7 +40,7 @@ const withoutRevision = <T extends { readonly revision?: string }>({ revision: _
 const original = await household();
 const prefix = `delete-smoke-${crypto.randomUUID()}`;
 const products = ["rice", "oats", "oil"].map((name): GroceryDraft => ({ id: `${prefix}-${name}`, name: `Deletion ${name}`, aliases: [], quantity: 500, unit: "g", aisle: "Deletion smoke", url: "" }));
-const recipe: RecipeDraft = { id: `${prefix}-recipe`, title: "Deletion rice bowl", description: "Keep this description", servings: 2, minutes: 20, category: "", photo: "", source: "", rating: "neutral", instructions: ["Cook rice; keep these instructions."], ingredients: [
+const recipe: RecipeDraft = { id: `${prefix}-recipe`, title: "Deletion rice bowl", description: "Keep this description", servings: 2, minutes: 20, category: "", photo: "", source: "", instructions: ["Cook rice; keep these instructions."], ingredients: [
   { name: "Rice", originalText: "1½ cups rice, rinsed", quantity: 1.5, unit: "cup", groceryItemId: products[0].id },
   { name: "Oil", quantity: 2, unit: "tbsp", groceryItemId: products[2].id },
 ] };

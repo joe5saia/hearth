@@ -187,9 +187,9 @@ export async function checkHousehold(rpc: (method: string, params?: { name: stri
   const fetched = await call("get_recipes", { ids: [a.recipes[1].id, "does-not-exist", a.recipes[0].id] });
   assert.deepEqual(fetched.missingIds, ["does-not-exist"]);
   assert.equal(fetched.recipes[0].id, a.recipes[1].id);
-  const updated = await call("update_recipes", { updates: [{ id: a.recipes[0].id, expectedRevision: a.recipes[0].revision, changes: { minutes: 73 } }, { id: a.recipes[1].id, expectedRevision: a.recipes[1].revision, changes: { rating: "up" } }] });
+  const updated = await call("update_recipes", { updates: [{ id: a.recipes[0].id, expectedRevision: a.recipes[0].revision, changes: { minutes: 73 } }, { id: a.recipes[1].id, expectedRevision: a.recipes[1].revision, changes: { title: "Preview renamed" } }] });
   assert.deepEqual(withoutRevision(updated.recipes[0]), { ...withoutRevision(a.recipes[0]), minutes: 73 });
-  assert.deepEqual(withoutRevision(updated.recipes[1]), { ...withoutRevision(a.recipes[1]), rating: "up" });
+  assert.deepEqual(withoutRevision(updated.recipes[1]), { ...withoutRevision(a.recipes[1]), title: "Preview renamed" });
   const categorized = await call("update_recipes", { updates: [{ id: a.recipes[2].id, expectedRevision: a.recipes[2].revision, changes: { category: "Comfort food" } }] });
   assert.deepEqual(withoutRevision(categorized.recipes[0]), { ...withoutRevision(a.recipes[2]), category: "Comfort food" });
   const uncategorized = await call("update_recipes", { updates: [{ id: a.recipes[2].id, expectedRevision: categorized.recipes[0].revision, changes: { category: "" } }] });

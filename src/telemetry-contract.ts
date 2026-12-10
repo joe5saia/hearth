@@ -10,10 +10,10 @@ const operations = [
   "collections",
   "recipes",
   "recipes.import",
-  "recipes.rating",
   "meals",
   "shopping-lists",
   // Retained so telemetry from browsers still running the previous release stays valid.
+  "recipes.rating",
   "extras",
   "checks",
   "demo",

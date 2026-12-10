@@ -44,11 +44,17 @@ assert(["localhost", "127.0.0.1"].includes(new URL(url).hostname), "Use local de
 const session = `shopping-${process.pid}`;
 const browser = (...args: string[]) => execFileSync("agent-browser", ["--session", session, ...args], { encoding: "utf8", timeout: 90_000 }).trim();
 const toggleRoute = () => {
-  if (browser("eval", "!!document.querySelector('[aria-label=\"Exit List Builder\"]')") === "true") browser("click", '[aria-label="Exit List Builder"]');
   browser("click", '[aria-label="Page options"]');
   browser("click", '.page-options-menu button[aria-pressed]');
-  if (browser("eval", "!document.querySelector('.route-editor')") === "true") browser("click", '[aria-label="List Builder"]');
 };
+// Desktop Add an item: typing a saved grocery's name and adding it offers "Use existing <name>".
+const offerExisting = (name: string) => {
+  browser("fill", '[aria-label="New household item"]', name);
+  browser("click", '[aria-label="Add household item"]');
+  browser("wait", `[aria-label=${JSON.stringify(`Use existing ${name}`)}]`);
+};
+const useExisting = (name: string) => browser("click", `[aria-label=${JSON.stringify(`Use existing ${name}`)}]`);
+const removeButton = (name: string) => `[aria-label=${JSON.stringify(`Remove ${name} from this list`)}]`;
 const household = async () => {
   const response = await fetch(`${url}/api/household`);
   assert(response.ok);
@@ -71,7 +77,11 @@ let recording = false;
 // A disposable list keeps membership writes off every real list; cleanup deletes it with its rows.
 const listId = `smoke-reorder-${process.pid}`;
 const listPath = `shopping-lists/${encodeURIComponent(listId)}/items`;
-const listRows = async () => (await household()).shoppingItems.filter((item) => item.listId === listId);
+// Rows re-added by the membership checks get new timestamps, so compare content in grocery order.
+const listRows = async () => (await household()).shoppingItems
+  .filter((item) => item.listId === listId)
+  .map(({ addedAt: _addedAt, checkedAt: _checkedAt, ...item }) => item)
+  .sort((a, b) => a.groceryId.localeCompare(b.groceryId));
 let baselineRows: Awaited<ReturnType<typeof listRows>> = [];
 
 try {
@@ -80,8 +90,8 @@ try {
   assert.equal(fixtures.length, 2, "Load sample groceries with three products in an aisle.");
   const created = await fetch(`${url}/api/shopping-lists`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: listId, date: new Date().toISOString().slice(0, 10), label: "Reorder smoke", expectedRevision: null }) });
   assert(created.ok, "Create the disposable smoke list.");
-  // The rest of the aisle is on the list; the two fixtures stay off it for the membership checks.
-  const listed = original.groceries.filter((item) => item.aisle === aisle && !fixtures.includes(item));
+  // The whole aisle is on the list so its rows can be dragged; the membership checks remove and re-add the two fixtures.
+  const listed = original.groceries.filter((item) => item.aisle === aisle);
   const added = await fetch(`${url}/api/${listPath}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ items: listed.map((item) => ({ groceryId: item.id })) }) });
   assert(added.ok, "Prepare on-list smoke products.");
   baselineRows = await listRows();
@@ -89,7 +99,6 @@ try {
   browser("open", `${url}/#shopping?list=${encodeURIComponent(listId)}`);
   browser("set", "viewport", "393", "844", "2");
   browser("wait", ".shopping-summary");
-  browser("click", '[aria-label="List Builder"]');
   browser("wait", ".purchase-row");
   browser("eval", "document.fonts.ready.then(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))");
   const connection = new WebSocket(browser("get", "cdp-url"));
@@ -379,7 +388,6 @@ try {
 
   const groupLabel = Schema.decodeUnknownSync(Schema.String)(await evaluate((w) => w.smokeGroup.getAttribute("aria-label")));
   await cdp("Emulation.setEmulatedMedia", { features: [] });
-  browser("click", '[aria-label="Exit List Builder"]');
   toggleRoute();
   browser("set", "viewport", "1280", "900", "2");
   await evaluate((w) => {
@@ -470,19 +478,17 @@ try {
   await evaluate((w) => { w.saveDelay = 900; });
   toggleRoute();
   await selectGroup(`[aria-label="${groupLabel}"]`);
-  const offList = Schema.decodeUnknownSync(Schema.Array(Schema.String))(await evaluate((w) => [...w.smokeGroup.querySelectorAll('.membership-button[aria-pressed="false"]')].slice(0, 2).map((button) => button.closest(".purchase-row")?.querySelector(".item-info strong")?.childNodes[0]?.textContent)));
-  assert.equal(offList.length, 2, "Use two off-list sample products.");
-  const membership = (name: string, on: boolean) => `[aria-label=${JSON.stringify(on ? `Remove ${name} from this list` : `Add ${name} to this list`)}]`;
-  browser("click", membership(offList[0], false));
-  browser("click", membership(offList[0], true));
-  browser("click", membership(offList[1], false));
-  assert.equal(await evaluateExpression(`!!document.querySelector(${JSON.stringify(membership(offList[1], true))})`), true, "Membership must update before the queued write is sent.");
+  const members = fixtures.map((item) => item.name);
+  // Add an item is locked while list writes are pending, so offer the re-add before the first removal.
+  offerExisting(members[0]);
+  browser("click", removeButton(members[0]));
+  useExisting(members[0]);
+  browser("click", removeButton(members[1]));
+  assert.equal(await evaluateExpression(`!document.querySelector(${JSON.stringify(removeButton(members[1]))})`), true, "Membership must update before the queued write is sent.");
   await evaluateExpression(`(() => {
-    const button = document.querySelector(${JSON.stringify(membership(offList[1], true))});
-    if (!(button instanceof HTMLButtonElement)) throw new Error('Expected pending membership button');
     window.checkFrames = [];
     const sample = () => {
-      window.checkFrames.push(button.isConnected && button.getAttribute('aria-pressed') === 'true');
+      window.checkFrames.push(!document.querySelector(${JSON.stringify(removeButton(members[1]))}));
       if (document.querySelector('.shopping-save-status')) requestAnimationFrame(sample);
     };
     sample();
@@ -492,17 +498,19 @@ try {
   browser("screenshot", resolve(".amp/in/artifacts/shopping-saving-desktop.png"));
   browser("wait", "--fn", "!document.querySelector('.shopping-save-status')");
   const history = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ method: Schema.String, path: Schema.String, body: Schema.Union([Schema.Struct({ ...ShoppingOrderSchema.fields, expectedRevision: Schema.String }), Schema.Struct({ items: ShoppingAdditionsSchema }), Schema.Struct({ groceryIds: Schema.Array(Schema.String) })]) })), { onExcessProperty: "error" })(await evaluate((w) => w.writeHistory));
-  assert.deepEqual(history.map((write) => `${write.method} ${write.path.split("/").at(-1)}`), ["PUT shopping-order", "PUT shopping-order", "POST items", "DELETE items", "POST items"]);
+  assert.deepEqual(history.map((write) => `${write.method} ${write.path.split("/").at(-1)}`), ["PUT shopping-order", "PUT shopping-order", "DELETE items", "POST items", "DELETE items"]);
   assert.equal(await evaluate((w) => w.checkFrames.every(Boolean)), true, "Older saves/refreshes must not flicker newer optimistic membership.");
   const orderWrite = history[1].body;
   assert("expectedRevision" in orderWrite, "Expected guarded order write");
   const { expectedRevision: _expectedRevision, ...writtenOrder } = orderWrite;
   assert.deepEqual(withoutRevision((await household()).shoppingOrder), withoutRevision(writtenOrder));
   const pendingWrite = history.at(-1)?.body;
-  assert(pendingWrite && "items" in pendingWrite && !("aisles" in pendingWrite), "Expected final membership write body");
-  const pendingId = pendingWrite.items[0]?.groceryId;
-  assert((await listRows()).some((row) => row.groceryId === pendingId && row.checked === 0));
-  browser("click", membership(offList[1], true));
+  assert(pendingWrite && "groceryIds" in pendingWrite, "Expected final membership write body");
+  const pendingId = pendingWrite.groceryIds[0];
+  assert.equal(pendingId, fixtures[1].id);
+  assert(!(await listRows()).some((row) => row.groceryId === pendingId));
+  offerExisting(members[1]);
+  useExisting(members[1]);
   browser("wait", "--fn", "!document.querySelector('.shopping-save-status')");
   assert.deepEqual(await listRows(), baselineRows);
   console.log("PASS delayed membership saves support rapid add/remove across products without flicker");
@@ -536,22 +544,21 @@ try {
   toggleRoute();
   await selectGroup(`[aria-label="${groupLabel}"]`);
   await evaluate((w) => { w.rejectNextSave = true; w.saveDelay = 500; });
-  for (const name of offList) browser("click", membership(name, false));
+  for (const name of members) browser("click", removeButton(name));
   browser("wait", "--fn", "!document.querySelector('.shopping-save-status')");
-  assert.equal(await evaluateExpression(`!!document.querySelector(${JSON.stringify(membership(offList[0], false))})`), true, "Only the failed membership change should roll back.");
-  assert.equal(await evaluateExpression(`!!document.querySelector(${JSON.stringify(membership(offList[1], true))})`), true, "An independent later membership change must remain saved.");
+  assert.equal(await evaluateExpression(`!!document.querySelector(${JSON.stringify(removeButton(members[0]))})`), true, "Only the failed membership change should roll back.");
+  assert.equal(await evaluateExpression(`!document.querySelector(${JSON.stringify(removeButton(members[1]))})`), true, "An independent later membership change must remain saved.");
   assert.equal(await evaluate(() => document.querySelector('.error')?.textContent?.includes("Your shopping change couldn’t be confirmed.")), true, "Independent failures must not be hidden by a later success.");
   assert.equal(await evaluate(() => document.body.textContent?.includes("simulated offline save")), false, "Private dependency failures must not be rendered.");
-  browser("click", membership(offList[1], true));
+  offerExisting(members[1]);
+  useExisting(members[1]);
   browser("wait", "--fn", "!document.querySelector('.shopping-save-status')");
   assert.deepEqual(await listRows(), baselineRows);
   assert.equal(await evaluate(() => { const event = new Event("beforeunload", { cancelable: true }); window.dispatchEvent(event); return event.defaultPrevented; }), false, "Exit warning must clear once the queue drains.");
-  console.log("PASS an offline list add rolls back only that item, independent later adds persist, and pending-exit protection clears");
+  console.log("PASS an offline list removal rolls back only that item, independent later removals persist, re-adding restores the list, and pending-exit protection clears");
   const afterRoute = (await household()).shoppingOrder;
   browser("reload");
   browser("wait", ".shopping-summary");
-  // The route keeps mode=builder, so the reloaded page may already be in List Builder.
-  if (browser("eval", "!document.querySelector('[aria-label=\"Exit List Builder\"]')") === "true") browser("click", '[aria-label="List Builder"]');
   browser("wait", ".purchase-row");
   await selectGroup(`[aria-label="${groupLabel}"]`);
   assert.deepEqual(await names(), afterKeyboard.filter(name => before.includes(name)));

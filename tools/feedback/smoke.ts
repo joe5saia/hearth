@@ -45,7 +45,7 @@ try {
     await page.locator(".shopping-layout").waitFor();
     await page.evaluate(() => history.replaceState(history.state, "", `${location.href}&api_key=disposable-fragment-credential`));
     const open = async () => {
-      await page.locator(".calendar,.recipe-list,.shopping-layout,.grocery-catalog,.recipe-checklist").first().waitFor();
+      await page.locator(".calendar,.recipe-list,.shopping-layout,.grocery-catalog").first().waitFor();
       const before = page.url();
       await page.getByLabel("Page options", { exact: true }).click();
       await page.getByRole("button", { name: "File a ticket", exact: true }).click();
@@ -96,7 +96,7 @@ try {
     await open();
     if (!savedTicket) {
       assert(await page.getByRole("button", { name: "Send ticket", exact: true }).isDisabled());
-      await field.fill("Isolated intake validation: improve the empty shopping-list explanation to say how to add groceries using List Builder. Build a local review demo only, with disposable sample data.");
+      await field.fill("Isolated intake validation: improve the empty shopping-list explanation to say how to add groceries using Add an item. Build a local review demo only, with disposable sample data.");
       await field.press("Shift+Enter");
       await field.press("End");
       await field.type("Keep the existing Hearth design.");

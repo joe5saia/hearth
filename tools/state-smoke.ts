@@ -40,7 +40,7 @@ async function clean() {
 async function seed() {
   await write("collections", "PUT", { id: ids.collection, name: "State smoke collection", expectedRevision: null });
   await write("groceries", "PUT", { id: ids.grocery, name: "State smoke lentils", quantity: 500, unit: "g", aisle: "State smoke", url: "", aliases: [], expectedRevision: null });
-  await write("recipes", "PUT", { id: ids.recipe, title: "State smoke soup", description: "Disposable two-device fixture", servings: 3, minutes: 20, category: "State smoke collection", photo: "", source: "", rating: "neutral", ingredients: [{ name: "Lentils", quantity: 100, unit: "g", groceryItemId: ids.grocery }], instructions: ["Simmer for twenty minutes."], expectedRevision: null });
+  await write("recipes", "PUT", { id: ids.recipe, title: "State smoke soup", description: "Disposable two-device fixture", servings: 3, minutes: 20, category: "State smoke collection", photo: "", source: "", ingredients: [{ name: "Lentils", quantity: 100, unit: "g", groceryItemId: ids.grocery }], instructions: ["Simmer for twenty minutes."], expectedRevision: null });
   await write("meals", "PUT", { id: ids.meal, recipeId: ids.recipe, date: "2026-11-02", slot: "Dinner", scale: 1.5, note: "Add cauliflower", expectedRevision: null });
   await write("shopping-lists", "PUT", { id: ids.list, date: "2026-11-01", label: "State smoke", expectedRevision: null });
   await write(`shopping-lists/${ids.list}/items`, "POST", { items: [{ groceryId: ids.grocery }] });

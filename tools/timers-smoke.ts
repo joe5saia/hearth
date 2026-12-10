@@ -18,7 +18,7 @@ const recipe = {
   category: "",
   photo: "",
   source: "",
-  rating: "neutral",
+ 
   ingredients: [{ name: "Water", quantity: 1, unit: "cup" }],
   instructions: ["Wait for the timer."],
 };

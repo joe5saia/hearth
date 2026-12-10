@@ -42,7 +42,7 @@ const products = Schema.decodeSync(Schema.Array(GroceryItemSchema))([
 ]);
 const recipe = Schema.decodeSync(RecipeSchema)({
   id: prefix, title: "Broccoli cheese bites", description: "A simple lunch with a choice of Parmesan.",
-  category: "", servings: 2, minutes: 20, photo: "", source: "", rating: "neutral",
+  category: "", servings: 2, minutes: 20, photo: "", source: "",
   instructions: ["Mix the ingredients, shape into small bites and bake until golden."],
   ingredients: [
     { name: "Grated Parmesan", quantity: 0.25, unit: "cup", grocerySuggestions: [products[1].id, products[0].id] },

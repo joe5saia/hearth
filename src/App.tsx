@@ -26,7 +26,6 @@ import {
   type GroceryDraft,
   type GroceryId,
   type Recipe,
-  type Rating,
   type GroceryItem,
   type ShoppingAddition,
   type ShoppingItem,
@@ -126,7 +125,8 @@ type Modal =
   | { kind: "shopping-lists" }
   | { kind: "chatgpt" }
   | { kind: "feedback"; context: FeedbackInput["context"] }
-  | { kind: "grocery"; item: GroceryDraft }
+  /** `addToList` puts a new grocery on the open shopping list when it is saved. */
+  | { kind: "grocery"; item: GroceryDraft; addToList?: boolean }
   | { kind: "collection"; collection: Collection }
   | { kind: "meal"; meal: MealDraft }
   | { kind: "recipe"; recipe: Recipe; meal?: MealDraft; returnToMeal?: boolean }
@@ -171,7 +171,6 @@ export function useHearth() {
   }, [week]);
 
   const shoppingMode = route.mode === "focus";
-  const listBuilder = route.mode === "builder";
   const arranging = route.mode === "arrange";
   const [mobileLayout, setMobileLayout] = useState(() => window.matchMedia(mobileViewport).matches);
   const [data, setData] = useState<Household>(emptyHousehold);
@@ -201,8 +200,6 @@ export function useHearth() {
   // Possible existing catalog items for the typed name; null until the add form is submitted.
   const [extraMatches, setExtraMatches] = useState<readonly GroceryItem[] | null>(null);
   const extraInput = useRef<HTMLInputElement>(null);
-  const builderSearch = search;
-  const [debouncedBuilderSearch, setDebouncedBuilderSearch] = useState("");
   const [shoppingPending, setShoppingPending] = useState(0);
   const shoppingEdits = useRef<ShoppingEdit[]>([]);
   const shoppingWrites = useRef<Promise<boolean | void>>(Promise.resolve());
@@ -374,7 +371,6 @@ export function useHearth() {
                 household.collections.find((collection) => collection.id === next.collection)?.name ?? "",
               photo: "",
               source: "",
-              rating: "neutral",
               ingredients: [{ name: "", quantity: 1, unit: "each" }],
               instructions: [""],
             },
@@ -809,20 +805,6 @@ export function useHearth() {
 
     return () => clearTimeout(timer);
   }, [undo]);
-  useEffect(() => {
-    if (!listBuilder || page !== "shopping") {
-      setDebouncedBuilderSearch("");
-
-      return;
-    }
-
-    const timeout = window.setTimeout(
-      () => setDebouncedBuilderSearch(builderSearch.trim().toLowerCase()),
-      300,
-    );
-
-    return () => window.clearTimeout(timeout);
-  }, [builderSearch, listBuilder, page]);
 
   const navigate = (next: Page) => {
     const patch: Partial<Route> = { ...baseView, page: next };
@@ -1032,9 +1014,7 @@ export function useHearth() {
   const listed = catalog.filter((item) => item.entry);
   const isChecked = (item: ShoppingItem) => item.entry?.checked === 1;
 
-  const visibleItems = listBuilder
-    ? catalog.filter((item) => item.name.toLowerCase().includes(debouncedBuilderSearch))
-    : listed;
+  const visibleItems = listed;
 
   const totalItems = listed.length;
   const totalCompleted = listed.filter(isChecked).length;
@@ -1117,23 +1097,26 @@ export function useHearth() {
     closeExtraMatches();
   };
 
-  // Quick add saves a minimal catalog item (name and aisle) and puts it on this list in one write.
-  const createExtraGrocery = async () => {
-    const name = extra.trim();
+  // Quick add saves a catalog item and puts it on this list in one write. Without `item` it saves the
+  // typed name and aisle; with one, from the grocery editor, it also closes that editor.
+  const createExtraGrocery = async (item?: GroceryDraft) => {
+    const grocery = item ?? { ...newGrocery(extra.trim()), aisle: extraAisle.trim() };
 
-    if (!currentList) return;
+    if (!currentList) return false;
     setBusy(true);
     await shoppingWrites.current;
 
-    if (
-      await mutate(
-        "shopping-items",
-        "PUT",
-        { ...newGrocery(name), aisle: extraAisle.trim(), listId: currentList.id },
-        `Added ${name}`,
-      )
-    )
-      resetExtra();
+    const saved = await mutate(
+      "shopping-items",
+      "PUT",
+      { ...grocery, listId: currentList.id },
+      `Added ${grocery.name}`,
+      !!item,
+    );
+
+    if (saved) resetExtra();
+
+    return saved;
   };
 
   const addExistingGrocery = (item: GroceryItem) => {
@@ -1185,10 +1168,7 @@ export function useHearth() {
     if (link?.target === "_blank") return;
     const href = link?.getAttribute("href");
 
-    if (
-      href &&
-      ["#plan", "#recipes", "#shopping", "#groceries", "#recipe-checklist", "#messages"].includes(href)
-    ) {
+    if (href && ["#plan", "#recipes", "#shopping", "#groceries", "#messages"].includes(href)) {
       event.preventDefault();
       navigate(readRoute(href).page);
     }
@@ -1210,7 +1190,7 @@ export function useHearth() {
             : page === "recipes"
               ? `Recipes${selectedCollection ? ` · ${selectedCollection.name}` : ""}`
               : page === "shopping"
-                ? `Shopping list${currentList ? ` ${currentList.date}` : ""} · ${listBuilder ? "Build list" : shoppingMode ? "Shopping mode" : "My list"}`
+                ? `Shopping list${currentList ? ` ${currentList.date}` : ""} · ${shoppingMode ? "Shopping mode" : "My list"}`
                 : page === "messages"
                   ? "Marcus"
                   : "Groceries"
@@ -1218,12 +1198,12 @@ export function useHearth() {
           view: {
             week: capturedRoute.week,
             mode: capturedRoute.mode,
-            // Feedback schema v2 still carries the retired Hide checked toggle.
+            // Feedback schema v2 still carries the retired Hide checked toggle and recipe checklist.
             hideChecked: false,
             collection: capturedRoute.collection.slice(0, 200),
             search: capturedRoute.search.slice(0, 300),
-            selected: capturedRoute.selected.slice(0, 100).map((id) => id.slice(0, 200)),
-            checklist: capturedRoute.checklist,
+            selected: [],
+            checklist: false,
           },
         },
         browser: {
@@ -1431,9 +1411,6 @@ export function useHearth() {
       true,
     );
 
-  const rateRecipe = (recipe: Recipe, rating: Rating) =>
-    mutate(`recipes/rating/${encodeURIComponent(recipe.id)}`, "PUT", { rating });
-
   const retryLoad = () => {
     setError("");
     refresh().catch((failure) =>
@@ -1487,13 +1464,11 @@ export function useHearth() {
     return mutate("shopping-aisles", "PUT", { from, to }, "Aisle renamed");
   };
 
-  /** Adds the typed household item, first offering close existing groceries so duplicates are not created. */
-  const submitExtra = async () => {
-    // Saving clears the error banner, which would hide a failed queued list change.
-    if (shoppingPending > 0) return;
-    const name = extra.trim();
+  /** Existing groceries close to a typed household item; `exact` matches its name or an alias. */
+  const findExtraMatches = (text: string) => {
+    const name = text.trim();
 
-    const normalize = (text: string) => text.trim().replace(/\s+/g, " ").toLowerCase();
+    const normalize = (value: string) => value.trim().replace(/\s+/g, " ").toLowerCase();
 
     const key = normalize(name);
 
@@ -1506,6 +1481,15 @@ export function useHearth() {
       ...new Set([...exact, ...new GrocerySearch(data.groceries).candidates(name, name)]),
     ].slice(0, 4);
 
+    return { exact: exact[0], matches };
+  };
+
+  /** Adds the typed household item, first offering close existing groceries so duplicates are not created. */
+  const submitExtra = async () => {
+    // Saving clears the error banner, which would hide a failed queued list change.
+    if (shoppingPending > 0) return;
+    const { matches } = findExtraMatches(extra);
+
     if (matches.length) setExtraMatches(matches);
     else await createExtraGrocery();
   };
@@ -1517,7 +1501,6 @@ export function useHearth() {
     addToList,
     aisles,
     arranging,
-    builderSearch,
     busy,
     carryOver,
     catalog,
@@ -1541,12 +1524,12 @@ export function useHearth() {
     extraAisle,
     extraInput,
     extraMatches,
+    findExtraMatches,
     fileTicket,
     followAppLink,
     isChecked,
     jumpToDate,
     linkGrocery,
-    listBuilder,
     listEntries,
     loadEarlierPlanWeek,
     loadLaterPlanWeek,
@@ -1566,7 +1549,6 @@ export function useHearth() {
     planStart,
     planToolbar,
     planWindow,
-    rateRecipe,
     recipeSort,
     recoverDraft,
     recoverGrocery,

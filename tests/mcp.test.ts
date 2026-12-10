@@ -802,7 +802,6 @@ it("decodes shared Effect defaults and trimming while rejecting nested excess fi
     description: "",
     photo: "",
     source: "",
-    rating: "neutral",
   });
   const page = await success("search_recipes", {});
   expect(page.pagination).toMatchObject({ limit: 25, offset: 0 });
@@ -978,7 +977,7 @@ it("creates batches, searches like the app, paginates empty/end pages, and gets 
   expect(full.missingIds).toEqual(["missing"]);
   expect(full.recipes[0]).toMatchObject({
     description: "",
-    rating: "neutral",
+
     instructions: ["Cook and serve."],
   });
 });
@@ -1124,13 +1123,13 @@ it("patches only requested fields and rejects invalid batches without partial wr
   const updated = (
     await call("update_recipes", {
       updates: [
-        { id: a.id, changes: { title: "Renamed", rating: "up" } },
+        { id: a.id, changes: { title: "Renamed" } },
         { id: b.id, changes: { minutes: 37 } },
       ],
     })
   ).structuredContent.recipes;
 
-  expect(updated[0]).toEqual({ ...a, title: "Renamed", rating: "up", revision: expect.any(String) });
+  expect(updated[0]).toEqual({ ...a, title: "Renamed", revision: expect.any(String) });
   expect(updated[1]).toEqual({ ...b, minutes: 37, revision: expect.any(String) });
   expect(updated[0].revision).not.toBe(a.revision);
   expect(updated[1].revision).not.toBe(b.revision);
@@ -2034,7 +2033,6 @@ it("returns and edits independent meal recipes through MCP while preserving omit
     category: "Independent label",
     photo: "https://example.com/meal.jpg",
     source: "https://example.com/meal",
-    rating: "down",
     ingredients: [
       {
         name: "Rice",

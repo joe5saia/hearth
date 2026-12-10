@@ -31,7 +31,7 @@ const cases = [
 ];
 const recipes = [...Schema.decodeSync(Schema.Array(RecipeSchema))(cases.map((item, i): typeof RecipeSchema.Encoded => ({
   id: `matching-eval-recipe-${i}`, title: `Matching evaluation ${i + 1}`, description: "Disposable evaluation recipe.",
-  servings: 2, minutes: 20, category: "", photo: "", source: "", rating: "neutral",
+  servings: 2, minutes: 20, category: "", photo: "", source: "",
   ingredients: [{ name: item.name, originalText: item.originalText ?? item.name, quantity: 2, unit: "each" }],
   instructions: [i === 6 ? "Use raw fresh tomatoes in this uncooked salad. Do not use canned tomatoes." : i === 7 ? "Finish with toasted sesame oil for its sesame aroma; olive oil is not a substitute." : `Prepare ${item.name} as described and cook the recipe.`],
 })))];

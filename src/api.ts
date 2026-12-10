@@ -6,7 +6,6 @@ import {
   type RecipeDraft,
   type GroceryDraft,
   type GroceryId,
-  type Rating,
   type ShoppingAddition,
   type ShoppingListSchema,
   type ShoppingOrder,
@@ -36,7 +35,6 @@ export async function api(
     | { expectedRevision: string | null }
     | { note: string; expectedNote: string }
     | { checked: 0 | 1 }
-    | { rating: Rating }
     | typeof NewTicketSchema.Encoded
     | typeof NewTicketMessageSchema.Encoded,
   operationId = crypto.randomUUID(),

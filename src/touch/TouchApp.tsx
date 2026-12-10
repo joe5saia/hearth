@@ -1,7 +1,6 @@
 import { KitchenTimers } from "../KitchenTimers";
 import { ArrowRight, Check, CookingPot, Sprout } from "lucide-react";
 import type { Hearth } from "../App";
-import { ChecklistPage } from "./ChecklistPage";
 import { Dialogs } from "./Dialogs";
 import { GroceriesPage } from "./GroceriesPage";
 import { HeaderActions } from "./HeaderActions";
@@ -18,7 +17,6 @@ export function TouchApp({ hearth }: { hearth: Hearth }) {
     data,
     error,
     followAppLink,
-    listBuilder,
     loadSampleWeek,
     loaded,
     modal,
@@ -33,12 +31,10 @@ export function TouchApp({ hearth }: { hearth: Hearth }) {
     undo,
   } = hearth;
 
-  if (page === "recipe-checklist") return <ChecklistPage hearth={hearth} />;
-
   return (
     <TouchShell
       page={page}
-      focused={page === "shopping" && (shoppingMode || listBuilder)}
+      focused={page === "shopping" && shoppingMode}
       recipeCount={loaded ? data.recipes.length : undefined}
       onClick={followAppLink}
       timerHost={setTimerHeaderHost}
@@ -59,7 +55,7 @@ export function TouchApp({ hearth }: { hearth: Hearth }) {
           {undo && !toast && (
             <div className="toast" role="status">
               <Check size={17} />
-              {undo.message}
+              <span className="toast-message">{undo.message}</span>
               <button className="toast-undo" onClick={runUndo}>
                 Undo
               </button>

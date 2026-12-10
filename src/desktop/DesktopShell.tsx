@@ -5,8 +5,8 @@ import { ShareLink } from "../ShareLink";
 
 /** What `DesktopApp` places in the desktop frame. */
 type ShellProps = {
-  /** Top-level page being shown; the recipe checklist renders without a shell. */
-  page: Exclude<Page, "recipe-checklist">;
+  /** Top-level page being shown. */
+  page: Page;
   /** Shopping mode or list building, which hide the navigation and header. */
   focused: boolean;
   /** Saved recipe count, or undefined until the household has loaded. */

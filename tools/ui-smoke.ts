@@ -67,6 +67,17 @@ const originalText = JSON.stringify(householdContent(original));
 const listId = `ui-smoke-${process.pid}`;
 const shoppingHash = `#shopping?list=${listId}`;
 const listEntries = async () => (await household()).shoppingItems.filter((entry) => entry.listId === listId);
+// Puts every grocery on the disposable list so catalog-wide row checks see the whole store; returns the undo.
+async function listEveryGrocery() {
+  const onList = new Set((await listEntries()).map((entry) => entry.groceryId));
+  const added = (await household()).groceries.map((item) => item.id).filter((id) => !onList.has(id));
+  for (let index = 0; index < added.length; index += 500)
+    await api(`shopping-lists/${listId}/items`, "POST", { items: added.slice(index, index + 500).map((groceryId) => ({ groceryId })) });
+  return async () => {
+    for (let index = 0; index < added.length; index += 500)
+      await api(`shopping-lists/${listId}/items`, "DELETE", { groceryIds: added.slice(index, index + 500) });
+  };
+}
 
 async function api(path: string, method: string, body?: unknown) {
   // Intentional fixture writes only; never replace guards on intercepted browser requests.
@@ -144,7 +155,8 @@ async function auditLayout(page: Page, touch: boolean) {
       phoneChat: (innerWidth <= 600 || expectTouch && innerHeight <= 500) && [...document.querySelectorAll('[aria-label="Use Hearth in ChatGPT"]')].some(element => visible(element) && !element.closest(".page-options")),
       phoneHeadingMisaligned: innerWidth <= 600 && [...document.querySelectorAll(".topbar")].some((heading) => {
         if (!visible(heading)) return false;
-        const title = heading.querySelector("h1")?.getBoundingClientRect();
+        // A title kept only for assistive technology has no visible position to align.
+        const title = heading.querySelector("h1:not(.sr-only)")?.getBoundingClientRect();
         const action = heading.querySelector(".page-add")?.getBoundingClientRect();
         return !!title && !!action && Math.abs(title.top - action.top) > 16;
       }),
@@ -380,7 +392,8 @@ async function commonNavigation(page: Page, touch: boolean, label: string, captu
       await editor.getByRole("button", { name: "Close" }).last().click();
     });
     await cancelDialog(page);
-    for (const name of ["Import recipe", "Manage collections"]) {
+    // iPhone and iPad import from the link at the top of Add recipe, not from Page options.
+    for (const name of touch ? ["Manage collections"] : ["Import recipe", "Manage collections"]) {
       for (const escape of [true, false]) {
         const options = page.getByLabel("Page options", { exact: true });
         await options.focus(); await page.keyboard.press("Enter");
@@ -446,34 +459,46 @@ async function shoppingAndTimers(page: Page, touch: boolean, label: string, capt
     await activate(options, touch);
     await activate(page.getByRole("button", { name: "Done arranging", exact: true }), touch);
     await activate(options, touch);
-    await activate(page.getByRole("heading", { name: "Shopping list", exact: true }), touch);
+    // Tap outside the open menu; on touch it covers the count at the right, so use the heading's left edge.
+    const outside = page.locator(".extras-panel h2");
+    touch ? await outside.tap({ position: { x: 4, y: 4 } }) : await outside.click({ position: { x: 4, y: 4 } });
     assert.equal(await page.locator(".page-options").getAttribute("open"), null, "outside pointer input must still dismiss the menu");
     await options.focus(); await page.keyboard.press("Enter");
     await page.getByRole("button", { name: "Arrange route", exact: true }).focus();
     await page.getByLabel("New household item").focus();
     assert.equal(await page.locator(".page-options").getAttribute("open"), null, "moving keyboard focus outside must dismiss the menu");
   });
-  await check(label, page.context().browser()?.browserType().name() ?? "webkit", `${viewport.width}×${viewport.height}`, "List Builder, details/grips, membership persistence and route recovery", async () => {
+  await check(label, page.context().browser()?.browserType().name() ?? "webkit", `${viewport.width}×${viewport.height}`, "Add an item, details/grips, membership persistence and route recovery", async () => {
     await page.goto(`${root}/${shoppingHash}`); await settle(page);
     assert.equal(await page.locator(".shopping-range").count(), 0);
-    await activate(page.getByRole("button", { name: "List Builder", exact: true }), touch);
-    assert.equal(await page.locator(".purchase-row").count(), original.groceries.length);
+    assert.equal(await page.getByRole("button", { name: /List Builder/ }).count(), 0, "List Builder is retired");
+    // Touch searches saved groceries as you type; desktop offers them after Add.
+    const suggest = async () => { if (!touch) await activate(page.getByRole("button", { name: "Add household item" }), touch); };
     const existing = original.groceries[0];
     if (existing) {
       await page.getByLabel("New household item").fill(existing.name.toUpperCase());
-      await activate(page.getByRole("button", { name: "Add household item" }), touch);
+      await suggest();
       await page.getByRole("button", { name: `Use existing ${existing.name}` }).waitFor();
-      await activate(page.getByRole("button", { name: "Cancel", exact: true }), touch);
+      if (touch) await page.getByLabel("New household item").fill("");
+      else await activate(page.getByRole("button", { name: "Cancel", exact: true }), touch);
       await page.locator(".extra-matches").waitFor({ state: "detached" });
       assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "New household item", "Cancel returns focus to the name field");
     }
     const extraName = `Quick add smoke ${Date.now()}`;
     tempExtraNames.add(extraName);
     await page.getByLabel("New household item").fill(extraName);
-    await page.getByLabel("Aisle for this item (optional)").fill("Smoke aisle");
-    await activate(page.getByRole("button", { name: "Add household item" }), touch);
-    const create = page.getByRole("button", { name: `Create “${extraName}”` });
-    if (await create.isVisible()) await activate(create, touch);
+    if (touch) {
+      // Touch creates through the grocery editor, which holds the aisle, and saves straight onto the list.
+      await activate(page.getByRole("button", { name: "Add household item" }), touch);
+      assert.equal(await page.getByLabel("Store product name", { exact: true }).inputValue(), extraName, "editor starts with the typed name");
+      await page.getByLabel("Aisle (optional)").fill("Smoke aisle");
+      await activate(page.getByRole("button", { name: "Save grocery item" }), touch);
+    } else {
+      await page.getByLabel("Aisle for this item (optional)").fill("Smoke aisle");
+      await activate(page.getByRole("button", { name: "Add household item" }), touch);
+      const create = page.getByRole("button", { name: `Create “${extraName}”` });
+      if (await create.isVisible()) await activate(create, touch);
+    }
     await page.getByRole("button", { name: `Remove ${extraName} from this list`, exact: true }).waitFor();
     const added = (await household()).groceries.find((entry) => entry.name === extraName);
     assert(added, "quick-added grocery was not persisted");
@@ -494,7 +519,7 @@ async function shoppingAndTimers(page: Page, touch: boolean, label: string, capt
     const before = (await household()).groceries.length;
     const useExact = page.getByRole("button", { name: `Use existing ${exact.name}` });
     await page.getByLabel("New household item").fill(digits);
-    await activate(page.getByRole("button", { name: "Add household item" }), touch);
+    await suggest();
     await useExact.waitFor();
     assert.equal(await useExact.getAttribute("aria-describedby").then((id) => page.locator(`[id="${id}"]`).textContent()), "No aisle", "suggestion describes its aisle and list status");
     // Hold the membership write open: quick-add must wait so its save cannot hide this write's outcome.
@@ -511,18 +536,20 @@ async function shoppingAndTimers(page: Page, touch: boolean, label: string, capt
     assert(await page.getByRole("button", { name: "Add household item" }).isEnabled(), "quick-add resumes after list writes settle");
     assert((await listEntries()).some((entry) => entry.groceryId === exact.id && entry.checked === 0), "Use existing puts the grocery on the selected list");
     await page.getByLabel("New household item").fill(digits);
-    await activate(page.getByRole("button", { name: "Add household item" }), touch);
+    await suggest();
     await useExact.waitFor();
     assert.equal(await useExact.getAttribute("aria-describedby").then((id) => page.locator(`[id="${id}"]`).textContent()), "No aisle · On this list");
     await activate(useExact, touch);
     await page.locator(".toast", { hasText: `${exact.name} is already on this list` }).waitFor();
     assert.equal((await household()).groceries.length, before, "Use existing never creates a grocery");
+    await activate(page.getByRole("button", { name: `Remove ${exact.name} from this list`, exact: true }), touch);
+    await page.locator(".shopping-save-status").waitFor({ state: "detached" });
+    assert.equal((await listEntries()).some((entry) => entry.groceryId === exact.id), false, "Removal persists on the selected list");
     await api(`groceries/${encodeURIComponent(exact.id)}`, "DELETE");
     tempExtraIds.delete(exact.id);
-    // Reload keeps the current history entry's view mode; continue in List Builder either way.
+    const unlist = await listEveryGrocery();
     await page.reload(); await settle(page);
-    if (!(await page.getByRole("button", { name: "Exit List Builder", exact: true }).count()))
-      await activate(page.getByRole("button", { name: "List Builder", exact: true }), touch);
+    await page.locator(".purchase-row").first().waitFor();
     const grips = page.locator('[aria-label^="Drag "]');
     const details = page.locator('[aria-label^="Details for "]');
     if (await grips.count() && await details.count()) {
@@ -532,35 +559,30 @@ async function shoppingAndTimers(page: Page, touch: boolean, label: string, capt
       const edit = page.getByRole("button", { name: "Edit product" }).first();
       if (await edit.count()) { await activate(edit, touch); await page.getByRole("dialog", { name: "Grocery item" }).waitFor(); await auditLayout(page, touch); await cancelDialog(page); }
     }
-    const membership = page.locator(".purchase-row .membership-button").first();
-    if (await membership.count()) {
-      const was = await membership.getAttribute("aria-pressed");
-      const name = await page.locator(".purchase-row .item-info strong").first().textContent();
-      await activate(membership, touch);
-      await page.locator(".shopping-save-status").waitFor({ state: "detached" });
-      assert.equal(await page.locator(".purchase-row").count(), original.groceries.length, "Builder must always show every grocery");
-      assert.equal(await membership.getAttribute("aria-pressed"), was === "true" ? "false" : "true", "Membership toggles in place");
-      assert.equal((await listEntries()).some((entry) => original.groceries.find((grocery) => grocery.id === entry.groceryId)?.name === name), was !== "true", "Membership change persists on the selected list");
-      await activate(membership, touch);
-      await page.locator(".shopping-save-status").waitFor({ state: "detached" });
-      assert.equal(await membership.getAttribute("aria-pressed"), was);
-    }
-    await activate(page.getByRole("button", { name: "Exit List Builder" }), touch);
+    await unlist();
+    await page.reload(); await settle(page);
     await activate(page.getByLabel("Page options", { exact: true }), touch);
     await activate(page.getByRole("button", { name: "Arrange route" }), touch);
     assert(await page.locator(".route-editor").isVisible());
-    await activate(page.getByRole("button", { name: "List Builder", exact: true }), touch);
+    if (touch) {
+      // iPhone and iPad arrange only aisles; the list actions hide and Done in the sticky header returns.
+      assert.equal(await page.locator(".shopping-controls, .route-product, .shopping-side").count(), 0, "touch route editor shows only aisles");
+      await activate(page.getByRole("button", { name: "Done", exact: true }), touch);
+      assert.equal(await page.locator(".route-editor").count(), 0, "Done must leave the route editor");
+    }
+    await activate(page.getByRole("button", { name: "Shopping mode", exact: true }), touch);
     assert(await page.locator(".app-shell.shopping-mode").isVisible());
     assert.equal(await page.locator(".route-editor").count(), 0, "shopping mode must replace the editor with a checklist");
-    assert(await page.locator(".purchase-row .membership-button").first().isVisible());
     if (capture) await screenshot(page, `${label}-shopping-mode`);
-    await activate(page.getByRole("button", { name: "Exit List Builder" }), touch);
+    await activate(page.getByRole("button", { name: "Exit shopping mode" }), touch);
     assert.equal(await page.locator(".route-editor").count(), 0, "exit must retain the usable checklist");
     await auditLayout(page, touch);
   });
 
   await check(label, page.context().browser()?.browserType().name() ?? "webkit", `${viewport.width}×${viewport.height}`, "catalog package size, product disclosure, and no single-item grips", async () => {
-    await activate(page.getByRole("button", { name: "List Builder", exact: true }), touch);
+    const unlist = await listEveryGrocery();
+    await page.reload(); await settle(page);
+    await page.locator(".purchase-row").first().waitFor();
     const counts = await page.locator(".purchase-group").evaluateAll((groups: Element[]) => groups.map(group => ({
       linked: group.getAttribute("aria-label") !== "Needs linking",
       rows: group.querySelectorAll(".purchase-row").length,
@@ -580,7 +602,8 @@ async function shoppingAndTimers(page: Page, touch: boolean, label: string, capt
     if (capture) await screenshot(page, `${label}-product-expanded`);
     await activate(product.locator("summary"), touch);
     assert.equal((await product.boundingBox())?.height, compactHeight);
-    if (capture) await screenshot(page, `${label}-builder-compact`);
+    if (capture) await screenshot(page, `${label}-list-compact`);
+    await unlist();
   });
 
   await check(label, page.context().browser()?.browserType().name() ?? "webkit", `${viewport.width}×${viewport.height}`, "timer create, select-on-focus name replacement, persistence, edit draft cancellation, focus, and cleanup", async () => {
@@ -616,8 +639,9 @@ async function shoppingAndTimers(page: Page, touch: boolean, label: string, capt
     await auditLayout(page, touch);
   });
   await check(label, page.context().browser()?.browserType().name() ?? "webkit", `${viewport.width}×${viewport.height}`, `pointer drag, persisted insertion, ${touch ? "rotation cancellation, " : ""}keyboard arrows, quantities and checks preserved`, async () => {
+    const unlist = await listEveryGrocery();
     await page.goto(`${root}/${shoppingHash}`); await settle(page);
-    await activate(page.getByRole("button", { name: "List Builder", exact: true }), touch);
+    await page.reload(); await settle(page);
     const before = await household();
     const groupIndex = await page.locator(".purchase-group").evaluateAll((groups: Element[]) => groups.findIndex(group => group.querySelectorAll(".route-drag:not(:disabled)").length >= 3));
     assert(groupIndex >= 0, "sample meals must contain three linked products in one aisle");
@@ -666,7 +690,6 @@ async function shoppingAndTimers(page: Page, touch: boolean, label: string, capt
     });
     assert.deepEqual(persistedNames, [...originalNames.slice(1), originalNames[0]], "Worker must persist insertion, not a swap");
     await page.reload(); await settle(page);
-    assert(await page.getByRole("button", { name: "Exit List Builder", exact: true }).isVisible(), "reload preserves List Builder mode");
     await group.locator(".purchase-row").first().waitFor();
     assert.deepEqual(await names(), persistedNames, "reload must retain the route");
     if (touch) {
@@ -687,23 +710,29 @@ async function shoppingAndTimers(page: Page, touch: boolean, label: string, capt
       await auditLayout(page, touch);
       await page.setViewportSize(viewport);
     }
-    await activate(page.getByRole("button", { name: "Exit List Builder" }), touch);
-    await activate(page.getByLabel("Page options", { exact: true }), touch);
-    await activate(page.getByRole("button", { name: "Arrange route" }), touch);
-    const route = page.getByRole("region", { name: `Arrange ${groupLabel}`, exact: true });
-    const routeNames = await route.locator(".route-product > span").evaluateAll((nodes: Element[]) => nodes.map(node => node.childNodes[0].textContent));
-    const down = route.locator('.route-product button[aria-label$="down"]').first();
-    await down.scrollIntoViewIfNeeded(); await down.focus(); await page.keyboard.press("Enter");
-    await page.locator(".shopping-save-status").waitFor({ state: "detached" });
-    const afterKeyboard = await route.locator(".route-product > span").evaluateAll((nodes: Element[]) => nodes.map(node => node.childNodes[0].textContent));
-    assert.deepEqual(afterKeyboard, [routeNames[1], routeNames[0], ...routeNames.slice(2)]);
+    // Only desktop's route editor lists products; iPhone and iPad arrange whole aisles.
+    if (!touch) {
+      await activate(page.getByLabel("Page options", { exact: true }), touch);
+      await activate(page.getByRole("button", { name: "Arrange route" }), touch);
+      const route = page.getByRole("region", { name: `Arrange ${groupLabel}`, exact: true });
+      const routeNames = await route.locator(".route-product > span").evaluateAll((nodes: Element[]) => nodes.map(node => node.childNodes[0].textContent));
+      const down = route.locator('.route-product button[aria-label$="down"]').first();
+      await down.scrollIntoViewIfNeeded(); await down.focus(); await page.keyboard.press("Enter");
+      await page.locator(".shopping-save-status").waitFor({ state: "detached" });
+      const afterKeyboard = await route.locator(".route-product > span").evaluateAll((nodes: Element[]) => nodes.map(node => node.childNodes[0].textContent));
+      assert.deepEqual(afterKeyboard, [routeNames[1], routeNames[0], ...routeNames.slice(2)]);
+    }
     await api("shopping-order", "PUT", before.shoppingOrder);
     await page.reload(); await settle(page);
-    await activate(page.getByRole("button", { name: "List Builder", exact: true }), touch);
+    // Desktop's keyboard leg above leaves the page in Arrange route; return to the list.
+    if (!touch) {
+      await activate(page.getByLabel("Page options", { exact: true }), touch);
+      await activate(page.getByRole("button", { name: "Done arranging" }), touch);
+    }
     await group.locator(".purchase-row").first().waitFor();
     assert.deepEqual(await names(), originalNames);
     assert.deepEqual((await household()).shoppingItems, before.shoppingItems);
-    await activate(page.getByRole("button", { name: "Exit List Builder" }), touch);
+    await unlist();
   });
   await check(label, page.context().browser()?.browserType().name() ?? "webkit", `${viewport.width}×${viewport.height}`, "whole-aisle dragging, rename, cancellation and reload persistence", async () => {
     await page.reload(); await settle(page);
@@ -715,7 +744,7 @@ async function shoppingAndTimers(page: Page, touch: boolean, label: string, capt
     const initial = await names();
     assert(initial.length >= 3, "aisle smoke needs three aisles");
     const startAisleDrag = async (index: number) => {
-      const grip = sections.nth(index).locator(".aisle-heading > .route-drag");
+      const grip = sections.nth(index).locator(".aisle-heading .route-drag");
       // A fully intersecting grip can still be covered by the phone's fixed navigation.
       await grip.evaluate((element: HTMLElement) => element.scrollIntoView({ block: "center", behavior: "instant" }));
       await grip.hover(); // Playwright verifies the grip receives pointer events at the action point.
@@ -763,15 +792,16 @@ async function shoppingAndTimers(page: Page, touch: boolean, label: string, capt
         const aisle = document.querySelector(".route-aisle");
         if (!aisle) throw new Error("Route aisle is missing");
         const heading = aisle.querySelector(".aisle-heading");
+        // iPhone and iPad list no products under aisles, so only desktop measures the pair.
         const product = aisle.querySelector(".route-product");
-        if (!heading || !product) throw new Error("Expected an aisle heading followed by its first product");
+        if (!heading) throw new Error("Expected an aisle heading");
         const start = performance.now();
         const w = window;
         w.aisleFrameErrors = [];
         w.aisleFramesDone = false;
         const sample = () => {
           // Their adjoining edges must stay together, including when a narrow heading wraps.
-          w.aisleFrameErrors.push(Math.abs(product.getBoundingClientRect().top - heading.getBoundingClientRect().bottom));
+          w.aisleFrameErrors.push(product ? Math.abs(product.getBoundingClientRect().top - heading.getBoundingClientRect().bottom) : 0);
           if (performance.now() - start < 700) requestAnimationFrame(sample);
           else w.aisleFramesDone = true;
         };
@@ -793,7 +823,7 @@ async function shoppingAndTimers(page: Page, touch: boolean, label: string, capt
       const cdp = await page.context().newCDPSession(page);
       try {
         await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
-        const touchGrip = sections.nth(1).locator(".aisle-heading > .route-drag");
+        const touchGrip = sections.nth(1).locator(".aisle-heading .route-drag");
         await touchGrip.scrollIntoViewIfNeeded();
         const touchBox = await touchGrip.boundingBox();
         const touchTarget = await sections.nth(2).boundingBox();
@@ -833,14 +863,22 @@ async function shoppingAndTimers(page: Page, touch: boolean, label: string, capt
     assert.deepEqual(renamed.groceries.map(withoutRevision), before.groceries.map(withoutRevision).map((item) => item.aisle === oldName ? { ...item, aisle: newName } : item));
     assert.deepEqual(withoutRevision(renamed.shoppingOrder), { ...withoutRevision(moved.shoppingOrder), aisles: [newName, ...moved.shoppingOrder.aisles.slice(1)] });
     assert.deepEqual(renamed.shoppingItems, before.shoppingItems);
+    const unlist = await listEveryGrocery();
     await page.reload(); await settle(page);
-    await activate(page.getByRole("button", { name: "List Builder", exact: true }), touch);
+    // Chromium's touch emulation above leaves this context reporting a touch pointer, so the reload can
+    // load the touch layout, whose aisle-only route editor shows no list until Done.
+    if (await page.evaluate(() => document.documentElement.dataset.device === "touch"))
+      await activate(page.getByRole("button", { name: "Done", exact: true }), touch);
+    else if (await page.locator(".route-editor").count()) {
+      await activate(page.getByLabel("Page options", { exact: true }), touch);
+      await activate(page.getByRole("button", { name: "Done arranging" }), touch);
+    }
     assert.equal(await page.locator(".purchase-group h3").first().textContent(), `Aisle ${newName}`);
+    await unlist();
     await api("shopping-aisles", "PUT", { from: newName, to: oldName });
     renamedAisles.delete(newName);
     await api("shopping-order", "PUT", before.shoppingOrder);
     await page.reload(); await settle(page);
-    await activate(page.getByRole("button", { name: "Exit List Builder", exact: true }), touch);
     await activate(page.getByLabel("Page options", { exact: true }), touch);
     await activate(page.getByRole("button", { name: "Arrange route" }), touch);
     await auditLayout(page, touch);

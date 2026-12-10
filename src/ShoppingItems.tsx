@@ -1,16 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Schema } from "effect";
-import {
-  ArrowDown,
-  ArrowUp,
-  Check,
-  ChevronDown,
-  ExternalLink,
-  GripVertical,
-  Pencil,
-  Plus,
-  X,
-} from "lucide-react";
+import { ArrowDown, ArrowUp, Check, ChevronDown, ExternalLink, GripVertical, Pencil, X } from "lucide-react";
 import {
   compareAisles,
   displayAmount,
@@ -59,7 +49,7 @@ function MoveButtons({
   );
 }
 
-/** Renders one list as plan (remove, amounts), shop (check off in place) or catalog (add/remove) rows; callers own writes. */
+/** Renders one list as plan (remove, amounts) or shop (check off in place) rows; callers own writes. */
 export function ShoppingItems({
   items,
   groceries,
@@ -69,31 +59,33 @@ export function ShoppingItems({
   variant,
   arranging,
   checked,
-  onList,
   toggle,
-  add,
   remove,
   saveAmount,
   saveOrder,
   renameAisle,
   edit,
+  aislesOnly = false,
+  details = true,
 }: {
   items: readonly ShoppingItem[];
   groceries: readonly GroceryItem[];
   order: ShoppingOrder;
   busy: boolean;
   shoppingMode: boolean;
-  variant: "plan" | "shop" | "catalog";
+  variant: "plan" | "shop";
   arranging: boolean;
   checked: (item: ShoppingItem) => boolean;
-  onList: (item: ShoppingItem) => boolean;
   toggle: (item: ShoppingItem) => void;
-  add: (item: ShoppingItem) => void;
   remove: (item: ShoppingItem) => void;
   saveAmount: (item: ShoppingItem, packages: number) => Promise<boolean>;
   saveOrder: (order: ShoppingOrder) => Promise<boolean>;
   renameAisle: (from: string, to: string) => Promise<boolean>;
   edit: (item: GroceryItem) => void;
+  /** Arranges whole aisles only, each name above its controls, without help text, reset, or products. */
+  aislesOnly?: boolean;
+  /** Shows each row's disclosure of product links, Edit product, and (in Shop Mode) Remove. */
+  details?: boolean;
 }) {
   const [editingAisle, setEditingAisle] = useState<{ aisle: string; name: string } | null>(null);
   const [editingAmount, setEditingAmount] = useState<{ key: string; value: string } | null>(null);
@@ -446,7 +438,6 @@ export function ShoppingItems({
     const packages = item.entry?.packages ?? 1;
     // Picked-up state belongs to Shop Mode; the plan view treats every listed row alike.
     const isChecked = variant === "shop" && checked(item);
-    const included = onList(item);
 
     const isTarget =
       dragging !== null &&
@@ -458,7 +449,7 @@ export function ShoppingItems({
 
     return (
       <div
-        className={`purchase-row ${variant === "catalog" ? (included ? "" : "off-list") : isChecked ? "checked" : ""}${reorderable ? " has-drag" : ""}${isDragging ? " is-dragging" : ""}${isTarget ? " drop-target" : ""}`}
+        className={`purchase-row ${isChecked ? "checked" : ""}${details ? "" : " no-details"}${reorderable ? " has-drag" : ""}${isDragging ? " is-dragging" : ""}${isTarget ? " drop-target" : ""}`}
         data-reorder-row={aisle === null ? undefined : true}
         key={item.key}
         style={aisle === null ? undefined : rowStyle(item.grocery.id, aisle, position)}
@@ -485,17 +476,6 @@ export function ShoppingItems({
                 <Check size={15} />
               </label>
             </>
-          ) : variant === "catalog" ? (
-            <button
-              type="button"
-              className={`membership-button${included ? " on-list" : ""}`}
-              aria-label={included ? `Remove ${item.name} from this list` : `Add ${item.name} to this list`}
-              aria-pressed={included}
-              disabled={busy}
-              onClick={() => (included ? remove(item) : add(item))}
-            >
-              {included ? <Check size={16} /> : <Plus size={16} />}
-            </button>
           ) : (
             <button
               type="button"
@@ -516,26 +496,22 @@ export function ShoppingItems({
               ) : (
                 <strong>{item.name}</strong>
               )}
-              {variant === "catalog" && !included ? (
-                <span className="purchase-amount">{displayAmount(item.grocery)}</span>
-              ) : (
-                <button
-                  className="purchase-amount"
-                  aria-label={`Edit amount for ${item.name}`}
-                  aria-expanded={editingAmount?.key === item.key}
-                  disabled={busy || isChecked || editingAmount !== null}
-                  onClick={(event) => {
-                    amountTrigger.current = event.currentTarget;
-                    setEditingAmount({ key: item.key, value: String(packages) });
-                  }}
-                >
-                  {packages > 1 ? `${packages} × ` : ""}
-                  {displayAmount(item.grocery)}
-                  {!isChecked && <Pencil size={13} />}
-                </button>
-              )}
+              <button
+                className="purchase-amount"
+                aria-label={`Edit amount for ${item.name}`}
+                aria-expanded={editingAmount?.key === item.key}
+                disabled={busy || isChecked || editingAmount !== null}
+                onClick={(event) => {
+                  amountTrigger.current = event.currentTarget;
+                  setEditingAmount({ key: item.key, value: String(packages) });
+                }}
+              >
+                {packages > 1 ? `${packages} × ` : ""}
+                {displayAmount(item.grocery)}
+                {!isChecked && <Pencil size={13} />}
+              </button>
             </span>
-            {variant !== "catalog" && item.entry?.sources.length ? (
+            {item.entry?.sources.length ? (
               <small className="purchase-sources">
                 {item.entry.sources.map((source) => source.title).join(" · ")}
               </small>
@@ -599,30 +575,32 @@ export function ShoppingItems({
             </div>
           </form>
         )}
-        <details className="purchase-details">
-          <summary aria-label={`Details for ${item.name}`}>
-            <ChevronDown size={18} />
-          </summary>
-          <div className="purchase-links">
-            {item.grocery.url && (
-              <a href={item.grocery.url} target="_blank" rel="noreferrer">
-                Store product <ExternalLink size={13} />
-              </a>
-            )}
-            <button
-              className="text-button"
-              disabled={editingAmount !== null}
-              onClick={() => edit(item.grocery)}
-            >
-              <Pencil size={13} /> Edit product
-            </button>
-            {variant === "shop" && (
-              <button className="text-button" disabled={busy} onClick={() => remove(item)}>
-                <X size={13} /> Remove from list
+        {details && (
+          <details className="purchase-details">
+            <summary aria-label={`Details for ${item.name}`}>
+              <ChevronDown size={18} />
+            </summary>
+            <div className="purchase-links">
+              {item.grocery.url && (
+                <a href={item.grocery.url} target="_blank" rel="noreferrer">
+                  Store product <ExternalLink size={13} />
+                </a>
+              )}
+              <button
+                className="text-button"
+                disabled={editingAmount !== null}
+                onClick={() => edit(item.grocery)}
+              >
+                <Pencil size={13} /> Edit product
               </button>
-            )}
-          </div>
-        </details>
+              {variant === "shop" && (
+                <button className="text-button" disabled={busy} onClick={() => remove(item)}>
+                  <X size={13} /> Remove from list
+                </button>
+              )}
+            </div>
+          </details>
+        )}
       </div>
     );
   };
@@ -630,21 +608,26 @@ export function ShoppingItems({
   return (
     <div ref={rootRef} className={dragging?.moved ? "is-reordering" : undefined}>
       {arranging && !shoppingMode ? (
-        <div className="route-editor">
-          <p className="field-hint">
-            Drag the handles to reorder aisles or products, or use the arrow buttons. Click an aisle name to
-            rename it. Your whole store is shown, including items off your list. Changes save automatically.
-          </p>
-          <button
-            className="text-button"
-            disabled={busy || editingAisle !== null || (!order.aisles.length && !order.items.length)}
-            onClick={() => {
-              capturePositions();
-              void saveOrder({ ...order, aisles: [], items: [] });
-            }}
-          >
-            Reset to numeric / alphabetical order
-          </button>
+        <div className={`route-editor${aislesOnly ? " aisles-only" : ""}`}>
+          {!aislesOnly && (
+            <>
+              <p className="field-hint">
+                Drag the handles to reorder aisles or products, or use the arrow buttons. Click an aisle name
+                to rename it. Your whole store is shown, including items off your list. Changes save
+                automatically.
+              </p>
+              <button
+                className="text-button"
+                disabled={busy || editingAisle !== null || (!order.aisles.length && !order.items.length)}
+                onClick={() => {
+                  capturePositions();
+                  void saveOrder({ ...order, aisles: [], items: [] });
+                }}
+              >
+                Reset to numeric / alphabetical order
+              </button>
+            </>
+          )}
           {!catalog.length && <p>Add grocery items to arrange your store route.</p>}
           {aisles.map((aisle, index) => {
             const aisleItems = catalog.filter((item) => item.aisle === aisle);
@@ -659,7 +642,7 @@ export function ShoppingItems({
                 aria-label={`Arrange ${aisleName(aisle)}`}
               >
                 <div className="aisle-heading">
-                  {dragHandle(aisle, null, aisles, index)}
+                  {!aislesOnly && dragHandle(aisle, null, aisles, index)}
                   {editingAisle?.aisle === aisle ? (
                     <form
                       className="aisle-rename"
@@ -696,6 +679,8 @@ export function ShoppingItems({
                         Cancel
                       </button>
                     </form>
+                  ) : aislesOnly ? (
+                    <h3 className="aisle-title">{aisleName(aisle)}</h3>
                   ) : (
                     <h3 className="aisle-title">
                       <button
@@ -708,40 +693,65 @@ export function ShoppingItems({
                       </button>
                     </h3>
                   )}
-                  <MoveButtons
-                    name={aisleName(aisle)}
-                    index={index}
-                    length={aisles.length}
-                    busy={busy || editingAisle !== null}
-                    move={(direction) => moveAisle(index, index + direction)}
-                  />
-                </div>
-                {aisleItems.map((item, position) => (
-                  <div
-                    className={`route-product${dragging?.aisle === aisle && dragging.id === item.id ? " is-dragging" : ""}${dragging?.aisle === aisle && dragging.id !== item.id && aisleItems[dragging.target]?.id === item.id ? " drop-target" : ""}`}
-                    data-reorder-row
-                    key={item.id}
-                    style={rowStyle(item.id, aisle, position)}
-                  >
-                    {dragHandle(
-                      item.id,
-                      aisle,
-                      aisleItems.map((entry) => entry.id),
-                      position,
-                    )}
-                    <span>
-                      {item.name}
-                      <small>{displayAmount(item)} per package</small>
-                    </span>
+                  {aislesOnly ? (
+                    // The second line holds the controls: drag, rename, then up and down.
+                    <div className="aisle-tools">
+                      {dragHandle(aisle, null, aisles, index)}
+                      {editingAisle?.aisle !== aisle && (
+                        <button
+                          className="icon-button"
+                          aria-label={`Rename ${aisleName(aisle)}`}
+                          disabled={busy || editingAisle !== null || isReordering}
+                          onClick={() => setEditingAisle({ aisle, name: aisle })}
+                        >
+                          <Pencil size={17} />
+                        </button>
+                      )}
+                      <MoveButtons
+                        name={aisleName(aisle)}
+                        index={index}
+                        length={aisles.length}
+                        busy={busy || editingAisle !== null}
+                        move={(direction) => moveAisle(index, index + direction)}
+                      />
+                    </div>
+                  ) : (
                     <MoveButtons
-                      name={item.name}
-                      index={position}
-                      length={aisleItems.length}
+                      name={aisleName(aisle)}
+                      index={index}
+                      length={aisles.length}
                       busy={busy || editingAisle !== null}
-                      move={(direction) => moveItem(item, aisleItems[position + direction])}
+                      move={(direction) => moveAisle(index, index + direction)}
                     />
-                  </div>
-                ))}
+                  )}
+                </div>
+                {!aislesOnly &&
+                  aisleItems.map((item, position) => (
+                    <div
+                      className={`route-product${dragging?.aisle === aisle && dragging.id === item.id ? " is-dragging" : ""}${dragging?.aisle === aisle && dragging.id !== item.id && aisleItems[dragging.target]?.id === item.id ? " drop-target" : ""}`}
+                      data-reorder-row
+                      key={item.id}
+                      style={rowStyle(item.id, aisle, position)}
+                    >
+                      {dragHandle(
+                        item.id,
+                        aisle,
+                        aisleItems.map((entry) => entry.id),
+                        position,
+                      )}
+                      <span>
+                        {item.name}
+                        <small>{displayAmount(item)} per package</small>
+                      </span>
+                      <MoveButtons
+                        name={item.name}
+                        index={position}
+                        length={aisleItems.length}
+                        busy={busy || editingAisle !== null}
+                        move={(direction) => moveItem(item, aisleItems[position + direction])}
+                      />
+                    </div>
+                  ))}
               </section>
             );
           })}
@@ -764,11 +774,7 @@ export function ShoppingItems({
                 <div className="aisle-heading">
                   <h3>{aisleName(aisle)}</h3>
                   <span>
-                    {variant === "plan"
-                      ? all.length
-                      : variant === "catalog"
-                        ? `${all.filter(onList).length} on list`
-                        : `${all.filter((item) => !checked(item)).length} left`}
+                    {variant === "plan" ? all.length : `${all.filter((item) => !checked(item)).length} left`}
                   </span>
                 </div>
                 {all.map((item, position) => row(item, aisle, position, aisleItems))}

@@ -1,7 +1,6 @@
 import { KitchenTimers } from "../KitchenTimers";
 import { ArrowRight, Check, CookingPot, Sprout } from "lucide-react";
 import type { Hearth } from "../App";
-import { ChecklistPage } from "./ChecklistPage";
 import { Dialogs } from "./Dialogs";
 import { GroceriesPage } from "./GroceriesPage";
 import { MessagesPage } from "./MessagesPage";
@@ -18,7 +17,6 @@ export function DesktopApp({ hearth }: { hearth: Hearth }) {
     data,
     error,
     followAppLink,
-    listBuilder,
     loadSampleWeek,
     loaded,
     modal,
@@ -33,12 +31,10 @@ export function DesktopApp({ hearth }: { hearth: Hearth }) {
     undo,
   } = hearth;
 
-  if (page === "recipe-checklist") return <ChecklistPage hearth={hearth} />;
-
   return (
     <DesktopShell
       page={page}
-      focused={page === "shopping" && (shoppingMode || listBuilder)}
+      focused={page === "shopping" && shoppingMode}
       recipeCount={loaded ? data.recipes.length : undefined}
       onClick={followAppLink}
       timerHost={setTimerHeaderHost}

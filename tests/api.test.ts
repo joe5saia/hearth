@@ -420,7 +420,6 @@ beforeAll(async () => {
   const historicalRecipe = Schema.decodeUnknownSync(RecipeSchema)({
     ...sampleRecipes[0],
     description: 'Historical description with Unicode: café and "quotes".',
-    rating: "down",
     servings: 2.5,
     minutes: 137,
     ingredients: [
@@ -438,10 +437,8 @@ beforeAll(async () => {
     )
     .run();
   await legacyRecipeStatement(db, historicalRecipe).run();
-  await db
-    .prepare("UPDATE recipes SET rating=? WHERE id=?")
-    .bind(historicalRecipe.rating, historicalRecipe.id)
-    .run();
+  // Ratings were retired; stored values stay in the column and never reach the household.
+  await db.prepare("UPDATE recipes SET rating='down' WHERE id=?").bind(historicalRecipe.id).run();
 
   const historicalMeals = [
     meal,
@@ -1454,7 +1451,6 @@ describe("real Worker with disposable SQLite D1", () => {
       ["collections", "PUT", "Add a collection name."],
       ["recipes/import", "POST", "Paste a NYT Cooking recipe URL."],
       ["recipes", "PUT", "The recipe is missing required fields."],
-      ["recipes/rating/missing", "PUT", "Choose a valid recipe rating."],
       ["meals", "PUT", "The meal is missing required fields."],
       ["shopping-lists", "PUT", "Choose a list date and a label of 100 characters or less."],
       [
@@ -2885,10 +2881,7 @@ describe("real Worker with disposable SQLite D1", () => {
 
     for (const recipe of [source, otherSource])
       expect((await send("recipes", "PUT", JSON.stringify(recipe))).status).toBe(200);
-    expect((await send(`recipes/rating/${source.id}`, "PUT", JSON.stringify({ rating: "up" }))).status).toBe(
-      200,
-    );
-    const original = { ...source, rating: "up" as const };
+    const original = source;
     const secondMeal = { ...meal, id: "second-meal" };
 
     for (const entry of [meal, secondMeal]) expect((await put(entry)).status).toBe(200);
@@ -2906,7 +2899,6 @@ describe("real Worker with disposable SQLite D1", () => {
       category: "A meal-only collection label",
       photo: "https://example.com/meal.png",
       source: "https://example.com/meal",
-      rating: "down" as const,
       ingredients: [
         {
           name: "Salt",
@@ -2936,9 +2928,6 @@ describe("real Worker with disposable SQLite D1", () => {
     };
 
     expect((await send("recipes", "PUT", JSON.stringify(changedSource))).status).toBe(200);
-    expect(
-      (await send(`recipes/rating/${source.id}`, "PUT", JSON.stringify({ rating: "neutral" }))).status,
-    ).toBe(200);
 
     const rescheduled = {
       ...meal,
@@ -3109,7 +3098,7 @@ describe("real Worker with disposable SQLite D1", () => {
     expect(await response.text()).not.toContain("incomplete");
   });
 
-  it("reports recipe addition order independently of titles, edits, ratings and deletions", async () => {
+  it("reports recipe addition order independently of titles, edits and deletions", async () => {
     const [lemon, pasta, bowl, salmon] = sampleRecipes;
 
     const snapshot = async () =>
@@ -3124,9 +3113,6 @@ describe("real Worker with disposable SQLite D1", () => {
     expect(household.recipesAdded).toEqual([pasta.id, lemon.id, bowl.id]);
 
     expect((await send("recipes", "PUT", JSON.stringify({ ...pasta, title: "Aardvark pasta" }))).status).toBe(
-      200,
-    );
-    expect((await send(`recipes/rating/${lemon.id}`, "PUT", JSON.stringify({ rating: "up" }))).status).toBe(
       200,
     );
     expect((await send(`recipes/${bowl.id}`, "DELETE", "{}")).status).toBe(200);
@@ -3188,39 +3174,6 @@ describe("real Worker with disposable SQLite D1", () => {
     expect((await household()).meals).toEqual([
       { ...meal, recipe: sampleRecipes[0], revision: expect.any(String) },
     ]);
-  });
-  it("defaults recipes to neutral and persists each rating without rewriting recipe fields", async () => {
-    const recipe = sampleRecipes[0];
-    expect((await send("recipes", "PUT", JSON.stringify(recipe))).status).toBe(200);
-    const db = await worker.getD1Database("DB");
-    expect(await db.prepare("SELECT rating FROM recipes WHERE id=?").bind(recipe.id).first()).toEqual({
-      rating: "neutral",
-    });
-
-    for (const rating of ["up", "down", "neutral"] as const) {
-      expect((await send(`recipes/rating/${recipe.id}`, "PUT", JSON.stringify({ rating }))).status).toBe(200);
-      const response = await worker.dispatchFetch("http://localhost/api/household");
-      const household = Schema.decodeUnknownSync(HouseholdSchema)(await response.json());
-      expect(household.recipes[0]).toMatchObject({ id: recipe.id, title: recipe.title, rating });
-    }
-
-    expect((await send(`recipes/rating/${recipe.id}`, "PUT", '{"rating":"up"}')).status).toBe(200);
-    expect((await send("recipes", "PUT", JSON.stringify({ ...recipe, title: "New title" }))).status).toBe(
-      200,
-    );
-    expect(await db.prepare("SELECT title,rating FROM recipes WHERE id=?").bind(recipe.id).first()).toEqual({
-      title: "New title",
-      rating: "up",
-    });
-
-    for (const rating of ["liked", 1, null]) {
-      expect((await send(`recipes/rating/${recipe.id}`, "PUT", JSON.stringify({ rating }))).status).toBe(400);
-    }
-
-    expect((await send("recipes/rating/missing", "PUT", '{"rating":"down"}')).status).toBe(404);
-    expect(await db.prepare("SELECT rating FROM recipes WHERE id=?").bind(recipe.id).first()).toEqual({
-      rating: "up",
-    });
   });
   it("quick-adds a minimal grocery to one list atomically and keeps saved package counts on retry", async () => {
     const coffee = {

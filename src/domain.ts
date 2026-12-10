@@ -127,7 +127,6 @@ export const RecipeFields = Schema.Struct({
   }),
   photo: PhotoSchema,
   source: SourceSchema,
-  rating: Schema.Literals(["up", "down", "neutral"]),
   ingredients: Schema.Array(IngredientSchema).check(
     Schema.isBetweenLength(1, 100),
     Schema.makeFilter(
@@ -206,9 +205,6 @@ export type IngredientDraft = typeof IngredientSchema.Encoded;
 
 /** Unvalidated meal input; decode before persistence. */
 export type MealDraft = typeof MealSchema.Encoded;
-
-/** Household rating choices, including the unrated neutral state. */
-export type Rating = Recipe["rating"];
 
 /** Validated scheduled meal or note. */
 export type Meal = typeof MealSchema.Type;

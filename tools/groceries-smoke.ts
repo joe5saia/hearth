@@ -59,12 +59,12 @@ const products: GroceryDraft[] = [
   { id: `${prefix}-oats`, name: "Rolled oats", aliases: [], quantity: 500, unit: "g", aisle: "10", url: "" },
 ];
 const recipes: RecipeDraft[] = [
-  { id: `${prefix}-dinner`, title: "Lime rice bowls", description: "A simple weeknight dinner.", servings: 2, minutes: 30, category: "", photo: "", source: "", rating: "neutral", instructions: ["Cook the rice and serve with lime."], ingredients: [
+  { id: `${prefix}-dinner`, title: "Lime rice bowls", description: "A simple weeknight dinner.", servings: 2, minutes: 30, category: "", photo: "", source: "", instructions: ["Cook the rice and serve with lime."], ingredients: [
     { name: "rice", quantity: 200, unit: "g" }, { name: "lime", quantity: 2, unit: "each" },
     { name: "oil", quantity: 1, unit: "tbsp" }, { name: "bread", quantity: 2, unit: "slice" },
     { name: "parsley", quantity: 1, unit: "bunch" },
   ] },
-  { id: `${prefix}-lunch`, title: "Rice for lunch", description: "Use the rest of the rice.", servings: 1, minutes: 20, category: "", photo: "", source: "", rating: "neutral", instructions: ["Cook and serve."], ingredients: [{ name: "white rice", quantity: 200, unit: "g" }] },
+  { id: `${prefix}-lunch`, title: "Rice for lunch", description: "Use the rest of the rice.", servings: 1, minutes: 20, category: "", photo: "", source: "", instructions: ["Cook and serve."], ingredients: [{ name: "white rice", quantity: 200, unit: "g" }] },
 ];
 const start = "2099-01-05";
 const shopping = () => {
@@ -72,6 +72,13 @@ const shopping = () => {
   browser("reload");
   browser("wait", ".shopping-summary");
 };
+// Desktop Add an item: a saved grocery's name offers "Use existing <name>", which puts it on the open list.
+const offerExisting = (name: string) => {
+  browser("fill", '[aria-label="New household item"]', name);
+  browser("click", '[aria-label="Add household item"]');
+  browser("wait", `[aria-label=${JSON.stringify(`Use existing ${name}`)}]`);
+};
+const useExisting = (name: string) => browser("click", `[aria-label=${JSON.stringify(`Use existing ${name}`)}]`);
 const screenshot = (name: string) => {
   browser("wait", "--fn", "!document.querySelector('.toast')");
   browser("eval", "new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))");
@@ -328,12 +335,11 @@ try {
   for (const item of aisleFixtures) await request("groceries", "PUT", item);
   shopping();
   browser("set", "viewport", "1280", "900", "2");
-  browser("click", '[aria-label="List Builder"]');
+  offerExisting("Rolled oats");
   // Hold a real shopping write so its eventual household refresh arrives with the editor open.
   browser("eval", "window.aisleOriginalFetch = window.fetch; window.fetch = (input, init) => String(input).endsWith('/items') ? new Promise(resolve => { window.releaseAisleRefresh = () => resolve(window.aisleOriginalFetch(input, init)); }) : window.aisleOriginalFetch(input, init)");
-  browser("click", '[aria-label="Add Rolled oats to this list"]');
+  useExisting("Rolled oats");
   browser("wait", "--fn", "typeof window.releaseAisleRefresh === 'function'");
-  browser("click", '[aria-label="Exit List Builder"]');
   browser("click", 'nav a[href="#groceries"]');
   browser("wait", ".grocery-manager");
   browser("find", "role", "button", "click", "--name", "Add grocery item", "--exact");
@@ -501,11 +507,14 @@ try {
   check("!document.querySelector('.grocery-item') && document.querySelector('.grocery-empty').textContent.includes('No grocery items match')", "catalog empty search state remains available");
   await request(`groceries/${longProduct.id}`, "DELETE");
   browser("set", "viewport", "1280", "1050", "2");
+  // List the whole catalog so every aisle has a row, then empty the list again for the manual-list checks below.
+  const catalog = (await household()).groceries;
+  await addToList(...catalog.map(item => ({ groceryId: item.id })));
   shopping();
-  browser("click", '[aria-label="List Builder"]');
   check("[...document.querySelectorAll('.purchase-group h3')].map(el => el.textContent).join('|') === 'Aisle 2|Aisle 10|Aisle Bakery|Aisle Produce'", "numeric then alphabetical aisle order");
   check("[...document.querySelectorAll('.purchase-row')].find(el => el.textContent.includes('Long-grain rice')).textContent.includes('500 g') && !document.querySelector('.purchase-need')", "catalog package sizes replace recipe-derived quantities");
-  browser("click", '[aria-label="Exit List Builder"]');
+  await removeFromList(...catalog);
+  shopping();
   browser("click", '[aria-label="Page options"]');
   browser("find", "role", "button", "click", "--name", "Arrange route", "--exact");
   submit('[aria-label="Move Aisle Bakery up"]');
@@ -600,104 +609,31 @@ try {
   browser("reload");
   shopping();
   check("!document.querySelector('.purchase-row') && !document.querySelector('.shopping-range')", "planned recipes do not dynamically populate the manual list");
-  browser("click", '[aria-label="List Builder"]');
-  check("document.querySelectorAll('.purchase-row').length === 6 && [...document.querySelectorAll('.purchase-row .membership-button')].every(button => button.getAttribute('aria-pressed') === 'false' && button.getAttribute('aria-label').startsWith('Add '))", "List Builder includes all groceries, including unused oats, each offered for adding");
+  await addToList(...catalog.map(item => ({ groceryId: item.id })));
+  shopping();
   check("document.querySelector('.purchase-group h3').textContent === 'Aisle Bakery' && document.querySelector('[aria-label=\"Aisle 10\"] .item-info strong').textContent === 'Olive oil'", "aisle and within-aisle ordering survive reload");
-  // Check both debounce boundaries in one browser call, without CLI latency masking an immediate filter.
-  browser("eval", `(async () => {
-    const input = document.querySelector('[aria-label="Search grocery items"]');
-    const fill = value => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value);
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-    };
-    fill('rolled');
-    await new Promise(resolve => setTimeout(resolve, 100));
-    if (document.querySelectorAll('.purchase-row').length !== 6) throw new Error('Search filtered before debounce');
-    fill('  RAIN  ');
-    await new Promise(resolve => setTimeout(resolve, 220));
-    if (document.querySelectorAll('.purchase-row').length !== 6) throw new Error('Superseded search was not canceled');
-  })()`);
-  browser("wait", "--fn", "document.querySelectorAll('.purchase-row').length === 1 && document.querySelector('.item-info strong').textContent === 'Long-grain rice'");
-  console.log("PASS builder search debounces rapid edits and matches mixed-case substrings inside product names");
-  screenshot("list-builder-search-desktop");
+  await removeFromList(...catalog);
+  shopping();
   browser("set", "viewport", "390", "844", "2");
-  check("document.documentElement.scrollWidth <= innerWidth && document.querySelector('[aria-label=\"Search grocery items\"]').getBoundingClientRect().width > 250", "narrow builder search fits with a usable input width");
-  screenshot("list-builder-search-narrow");
-  browser("click", '[aria-label="Add Long-grain rice to this list"]');
-  browser("wait", "--fn", "!document.querySelector('.shopping-save-status')");
-  browser("fill", '[aria-label="Search grocery items"]', "no such item");
-  browser("wait", "--fn", "!document.querySelector('.purchase-row') && document.querySelector('.shopping-panel').textContent.includes('No grocery items found')");
-  check("document.querySelector('.shopping-summary').textContent.includes('1 item') && !document.querySelector('.shopping-panel').textContent.includes('Nothing on this list')", "no-match search keeps list totals and has a dedicated empty state");
-  screenshot("list-builder-search-empty");
-  browser("click", '[aria-label="Search grocery items"]');
-  browser("press", "Control+a");
-  browser("press", "Backspace");
-  browser("wait", "--fn", "document.querySelectorAll('.purchase-row').length === 6");
-  check("document.querySelector('[aria-label=\"Remove Long-grain rice from this list\"]').getAttribute('aria-pressed') === 'true' && document.querySelector('[aria-label=\"Aisle 10\"] .item-info strong').textContent === 'Olive oil'", "clearing search restores catalog route order and preserves filtered selection");
-  const beforeSearch = await household();
-  for (const query of ["white rice", "Bakery", "[", ".", "Long  grain"]) {
-    browser("fill", '[aria-label="Search grocery items"]', query);
-    browser("eval", "new Promise(resolve => setTimeout(resolve, 400)).then(() => { if (document.querySelector('.purchase-row')) throw new Error('Search matched outside literal product name'); })");
+  for (const name of ["Long-grain rice", "Rolled oats"]) {
+    offerExisting(name);
+    useExisting(name);
+    browser("wait", "--fn", "!document.querySelector('.shopping-save-status')");
   }
-  browser("fill", '[aria-label="Search grocery items"]', "i");
-  browser("wait", "--fn", "document.querySelectorAll('.purchase-row').length === 3");
-  check("[...document.querySelectorAll('.item-info strong')].map(el => el.textContent).join('|') === 'Olive oil|Long-grain rice|Fresh limes · 2 lb bag'", "multiple name matches preserve saved order across aisles without matching aliases, aisles or regex punctuation");
-  browser("fill", '[aria-label="Search grocery items"]', "   ");
-  browser("wait", "--fn", "document.querySelectorAll('.purchase-row').length === 6");
-  const afterSearch = await household();
-  assert.deepEqual(afterSearch.shoppingItems, beforeSearch.shoppingItems, "Searching must not change hidden or visible shopping membership.");
-  assert.deepEqual(afterSearch.shoppingOrder, beforeSearch.shoppingOrder, "Searching must not change route order.");
-  // Change mode/page in the same turn as input so a still-pending timer is definitely exercised.
-  browser("eval", `(async () => {
-    const fill = () => {
-      const input = document.querySelector('[aria-label="Search grocery items"]');
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'rice');
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-    };
-    const settle = () => new Promise(resolve => setTimeout(resolve, 400));
-    for (const shop of [false, true]) {
-      fill();
-      document.querySelector('[aria-label="Exit List Builder"]').click();
-      await settle();
-      if (shop) {
-        document.querySelector('[aria-label="Shopping mode"]').click();
-        await settle();
-        document.querySelector('[aria-label="Exit shopping mode"]').click();
-        await settle();
-      }
-      document.querySelector('[aria-label="List Builder"]').click();
-      await settle();
-      if (document.querySelector('[aria-label="Search grocery items"]').value || document.querySelectorAll('.purchase-row').length !== 6) throw new Error('Pending search survived mode change');
-    }
-    fill();
-    location.hash = '#recipes';
-    await settle();
-    location.hash = '#shopping';
-    await settle();
-    document.querySelector('[aria-label="List Builder"]').click();
-    await settle();
-    if (document.querySelector('[aria-label="Search grocery items"]').value || document.querySelectorAll('.purchase-row').length !== 6) throw new Error('Pending search survived navigation');
-  })()`);
-  console.log("PASS blank search restores all items; pending debounce is canceled on Exit, Focus and page navigation");
-  browser("click", '[aria-label="Add Rolled oats to this list"]');
-  browser("wait", "--fn", "!document.querySelector('.shopping-save-status')");
   assert.equal((await entry(products[0]))?.checked, 0);
   assert.equal((await entry(products[4]))?.checked, 0);
-  check("document.querySelectorAll('.purchase-row').length === 6 && document.querySelector('.shopping-summary').textContent.includes('2 items')", "adding items keeps every catalog row visible");
+  check("document.querySelectorAll('.purchase-row').length === 2 && document.querySelector('.shopping-summary').textContent.includes('2 items') && document.querySelector('[aria-label=\"New household item\"]').value === ''", "Add an item puts existing groceries on the list and clears the field");
   for (const width of [320, 390, 1280]) {
     browser("set", "viewport", String(width), "844", "2");
-    check("document.documentElement.scrollWidth <= innerWidth", `${width}px List Builder has no horizontal overflow`);
+    check("document.documentElement.scrollWidth <= innerWidth", `${width}px shopping list has no horizontal overflow`);
     checkRowAlignment();
   }
   browser("set", "viewport", "390", "844", "2");
-  screenshot("list-builder-narrow");
+  screenshot("shopping-list-narrow");
   browser("set", "viewport", "1280", "1000", "2");
-  screenshot("list-builder-desktop");
-  browser("fill", '[aria-label="Search grocery items"]', "rice");
-  browser("wait", "--fn", "document.querySelectorAll('.purchase-row').length === 1");
-  browser("click", '[aria-label="Exit List Builder"]');
+  screenshot("shopping-list-desktop");
   browser("click", '[aria-label="Shopping mode"]');
-  check("!document.querySelector('[aria-label=\"Search grocery items\"]') && document.querySelectorAll('.purchase-row').length === 2 && [...document.querySelectorAll('.purchase-row input')].every(box => !box.checked)", "Focus ignores builder search and shows only the manually selected groceries");
+  check("document.querySelectorAll('.purchase-row').length === 2 && [...document.querySelectorAll('.purchase-row input')].every(box => !box.checked)", "Focus shows only the manually selected groceries");
   browser("click", '[aria-label="Picked up Long-grain rice"]');
   browser("wait", "--fn", "!document.querySelector('.shopping-save-status')");
   check("document.querySelector('[aria-label=\"Aisle 10\"] [aria-label=\"Picked up Long-grain rice\"]').checked && !document.querySelector('[aria-label=\"In cart\"]') && (row => row.closest('.purchase-row').classList.contains('checked') && row.closest('section').querySelector('.aisle-heading span').textContent === `${row.closest('section').querySelectorAll('input:not(:checked)').length} left`)(document.querySelector('[aria-label=\"Picked up Long-grain rice\"]')) && [...document.querySelectorAll('.toast')].some(toast => toast.textContent.includes('Picked up Long-grain rice') && toast.querySelector('button')?.textContent === 'Undo')", "picking up an item keeps it checked in its aisle, counts it as no longer left, and offers Undo");
@@ -706,10 +642,7 @@ try {
   browser("wait", "--fn", "!document.querySelector('.shopping-save-status') && !document.querySelector('[aria-label=\"Picked up Long-grain rice\"]').checked");
   assert.equal((await entry(products[0]))?.checked, 0, "Unchecking returns the grocery to still needed.");
   browser("click", '[aria-label="Exit shopping mode"]');
-  browser("click", '[aria-label="List Builder"]');
-  check("document.querySelector('[aria-label=\"Search grocery items\"]').value === '' && document.querySelectorAll('.purchase-row').length === 6", "reopening builder starts with an unfiltered catalog");
-  check("document.querySelector('[aria-label=\"Remove Long-grain rice from this list\"]').getAttribute('aria-pressed') === 'true'", "a grocery picked up and put back stays on the list in List Builder");
-  browser("click", '[aria-label="Exit List Builder"]');
+  check("!!document.querySelector('[aria-label=\"Remove Long-grain rice from this list\"]')", "a grocery picked up and put back stays on the list");
   await request("meals", "PUT", { ...(await household()).meals[0], scale: 7, date: "2099-02-01" });
   browser("reload");
   browser("wait", ".purchase-row");
@@ -741,20 +674,20 @@ try {
   const searchOrder = { ...(await household()).shoppingOrder, items: dragProducts.map(item => JSON.stringify(["grocery", item.id])) };
   await request("shopping-order", "PUT", searchOrder);
   const savedSearchOrder = (await household()).shoppingOrder;
+  await addToList(...dragProducts.map(item => ({ groceryId: item.id })));
   shopping();
-  browser("click", '[aria-label="List Builder"]');
-  browser("fill", '[aria-label="Search grocery items"]', "qa");
-  browser("wait", "--fn", "document.querySelectorAll('.purchase-row').length === 3");
+  browser("eval", "document.querySelector('[aria-label=\"Drag qa qe Sage within Aisle Search drag\"]').scrollIntoView({ block: 'center' })");
   const sageHandle = Schema.decodeUnknownSync(Schema.Struct({ x: Schema.Finite, y: Schema.Finite }))(JSON.parse(browser("eval", "(() => { const rect = document.querySelector('[aria-label=\"Drag qa qe Sage within Aisle Search drag\"]').getBoundingClientRect(); return { x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + rect.height / 2) }; })()")));
   browser("mouse", "move", String(sageHandle.x), String(sageHandle.y));
   browser("mouse", "down", "left");
-  check("!!document.querySelector('.is-dragging')", "search race starts with a real active drag");
-  browser("eval", "(() => { const input = document.querySelector('[aria-label=\"Search grocery items\"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'qe'); input.dispatchEvent(new Event('input', { bubbles: true })); })()");
-  browser("wait", "--fn", "document.querySelectorAll('.purchase-row').length === 3 && document.querySelector('.item-info strong').textContent === 'qa qe Sage'");
+  check("!!document.querySelector('.is-dragging')", "list-change race starts with a real active drag");
+  // Remove another row in the same aisle without moving the held pointer.
+  browser("eval", "document.querySelector('[aria-label=\"Remove qa Basil from this list\"]').click()");
+  browser("wait", "--fn", "!document.querySelector('[aria-label=\"Remove qa Basil from this list\"]') && !document.querySelector('.is-dragging')");
   browser("mouse", "up", "left");
   browser("wait", "--fn", "!document.querySelector('.shopping-save-status')");
-  assert.deepEqual((await household()).shoppingOrder, savedSearchOrder, "An equal-height search result replacement during drag must not persist an unintended reorder.");
-  console.log("PASS search result changes safely cancel an active drag without changing saved route order");
+  assert.deepEqual((await household()).shoppingOrder, savedSearchOrder, "A list change during drag must not persist an unintended reorder.");
+  console.log("PASS list membership changes safely cancel an active drag without changing saved route order");
   await addToList({ groceryId: products[1].id });
   shopping();
   browser("click", '[aria-label="Page options"]');

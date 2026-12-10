@@ -48,12 +48,6 @@ const acceptedSpans: { traceId: string; spanId: string; name: string; parentSpan
 const deliveries: { signal: string; status: number; accepted: number; rejected: number }[] = [];
 const session = `telemetry-${process.pid}`;
 const browser = async (...args: string[]) => (await run("agent-browser", ["--session", session, ...args], { timeout: 90000 })).stdout.trim();
-// The first List Builder row's add/remove control; its aria-pressed is the row's list membership.
-const shoppingMembership = `(() => {
-  const button = document.querySelector('.purchase-row .membership-button');
-  if (!(button instanceof HTMLButtonElement)) throw new Error('Expected list membership button');
-  return button;
-})()`;
 const events: (typeof ExportEventSchema.Type)[] = [];
 const payloads: string[] = [];
 let failWrite: string | undefined;
@@ -192,15 +186,16 @@ try {
   assert(address && typeof address !== "string");
   const url = `http://127.0.0.1:${address.port}`;
   await worker.dispatchFetch(`${url}/api/demo?today=${dateKey(new Date())}`, { method: "POST", headers: { "Content-Type": "application/json" } });
-  // The demo's sample list holds two groceries, so a stored row remains after toggling the first catalog row.
+  // The demo's sample list holds two groceries, so a stored row remains after removing the first one.
   const fixture = Schema.decodeUnknownSync(HouseholdSchema)(await (await worker.dispatchFetch(`${url}/api/household`)).json());
   assert(fixture.groceries.length >= 2, "Demo must seed fixture groceries");
-  assert(fixture.shoppingItems.filter(item => item.listId === "sample-list").length >= 2, "Demo seeds a sample list with groceries");
+  const sampleRows = fixture.shoppingItems.filter(item => item.listId === "sample-list");
+  assert(sampleRows.length >= 2, "Demo seeds a sample list with groceries");
+  const member = fixture.groceries.find(item => item.id === sampleRows[0]?.groceryId)?.name;
+  assert(member, "The sample list's first row must name a fixture grocery");
   await browser("open", `${url}/#shopping?list=sample-list`);
   await browser("set", "viewport", "1280", "900", "2");
   await browser("wait", ".purchase-row");
-  // Builder retains completed groceries for the rejection/rollback/retry assertions.
-  await browser("click", '[aria-label="List Builder"]');
   const submitExtra = async (name: string) => {
     await browser("fill", ".extra-form input", name);
     await browser("click", '[aria-label="Add household item"]');
@@ -237,23 +232,31 @@ try {
   await submitExtra("Private saved decode failure");
   await waitFor(() => events.some(event => event.event === "browser_household" && event.reason === "decode_error"), "invalid household response is reported separately from HTTP failure");
   assert(await savedExtra("Private saved decode failure"));
-  const membership = async () => JSON.parse(await browser("eval", `${shoppingMembership}.getAttribute('aria-pressed')`));
-  const initial = await membership();
-  const toggled = initial === "true" ? "false" : "true";
-  await browser("eval", `${shoppingMembership}.click(); true`);
+  // List membership is the plan row's "Remove … from this list" button; Add an item's "Use existing" puts it back.
+  const removeMember = JSON.stringify(`[aria-label=${JSON.stringify(`Remove ${member} from this list`)}]`);
+  const membership = async () => JSON.parse(await browser("eval", `!!document.querySelector(${removeMember})`));
+  const addMember = async () => {
+    await browser("fill", ".extra-form input", member);
+    await browser("click", '[aria-label="Add household item"]');
+    await browser("click", `[aria-label=${JSON.stringify(`Use existing ${member}`)}]`);
+  };
+  await browser("wait", "--fn", "!document.querySelector('.shopping-save-status')");
+  assert.equal(await membership(), true);
+  await browser("eval", `document.querySelector(${removeMember}).click(); true`);
   await waitFor(() => events.some(event => event.event === "browser_shopping_save" && event.operation === "shopping-lists" && event.outcome === "success" && event.queueDepth === 1 && event.acknowledged === true), "optimistic shopping write/queue/refresh exported");
-  assert.equal(await membership(), toggled);
+  await browser("wait", "--fn", "!document.querySelector('.shopping-save-status')");
+  assert.equal(await membership(), false);
   assert(Schema.decodeUnknownSync(Schema.Int)(await db.prepare("SELECT COUNT(*) FROM shopping_list_items").first("COUNT(*)")) > 0);
   failWrite = "/api/shopping-lists/sample-list/items";
-  await browser("eval", `${shoppingMembership}.click(); true`);
+  await addMember();
   await waitFor(() => events.some(event => event.event === "browser_shopping_save" && event.outcome === "error" && event.acknowledged === false), "shopping write rejection recorded and optimistic membership rolled back");
   await browser("wait", "--fn", "!document.querySelector('.shopping-save-status')");
-  assert.equal(await membership(), toggled);
+  assert.equal(await membership(), false);
   failRefresh = true;
-  await browser("eval", `${shoppingMembership}.click(); true`);
+  await addMember();
   await waitFor(() => events.some(event => event.event === "browser_shopping_save" && event.outcome === "saved_refresh_failed" && event.acknowledged === true), "shopping refresh failure preserves acknowledged state");
-  assert.equal(await membership(), initial);
-  await browser("click", '[aria-label="Exit List Builder"]');
+  await browser("wait", "--fn", "!document.querySelector('.shopping-save-status')");
+  assert.equal(await membership(), true);
   await browser("eval", "window.dispatchEvent(new ErrorEvent('error', {message:'PRIVATE-ERROR-NEVER-EXPORT', filename:'https://private.example/path'})); window.dispatchEvent(new PromiseRejectionEvent('unhandledrejection', {promise:Promise.resolve(),reason:new Error('PRIVATE-REJECTION-NEVER-EXPORT')})); const start=performance.now();while(performance.now()-start<100){}; true");
   await browser("click", 'aside nav a[href="#recipes"]');
   await waitFor(() => events.some(event => event.event === "browser_error" && event.reason === "script_error") && events.some(event => event.event === "browser_error" && event.reason === "unhandled_rejection") && events.some(event => event.event === "browser_long_task"), "classified errors and real long-task observer delivered");
