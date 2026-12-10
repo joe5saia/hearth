@@ -7,6 +7,12 @@ services:
     command: npx task dev:web
     port: 5173
     health: /api/household
+  # The portal serves a compressed, minified build (rebuilt on save into .amp/portal-dist/) with /api
+  # proxied to `hearth`: the dev:web bundle is over 10 MB and slow to open on a phone.
+  hearth-built:
+    command: npx task dev:built
+    port: 4173
+    health: /api/household
     portal:
       title: Hearth
-      description: Household meal planning with an isolated local production-data copy. Development edits never write production.
+      description: Household meal planning with an isolated local production-data copy. Development edits never write production. Rebuilds on save; reload to see changes.

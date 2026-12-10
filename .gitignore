@@ -10,5 +10,6 @@ dist/
 .amp/deploy-state/
 .amp/feedback-state/
 .amp/plugin-dist/
+.amp/portal-dist/
 .env*
 !.env.example
