@@ -1091,14 +1091,12 @@ main {
 }
 .extra-form {
   display: flex;
-  flex-wrap: wrap;
   gap: 7px;
 }
+/* The search field and its add button share one row. */
 .extra-form input:first-child {
-  flex-basis: 100%;
-}
-.extra-form .extra-aisle {
-  flex: 1;
+  flex: 1 1 0;
+  min-width: 0;
 }
 .extra-matches {
   display: grid;

@@ -253,29 +253,15 @@
 .add-first .extra-matches {
   margin-top: 8px;
 }
+/* Aisle rows hold only a name and a few controls, so a narrow column reads better on wide screens. */
+.shopping-layout.is-arranging .shopping-panel {
+  width: 100%;
+  max-width: 560px;
+}
 .aisle-tools {
   display: flex;
   align-items: center;
   gap: 4px;
-}
-.route-product {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 12px;
-  border-top: 1px solid var(--line);
-  font-size: 14px;
-}
-.route-product > span {
-  flex: 1;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.route-product small {
-  display: block;
-  color: var(--muted);
-  margin-top: 4px;
 }
 .route-drag {
   display: grid;
@@ -300,7 +286,6 @@
 .is-reordering [data-reorder-aisle]:not(.is-dragging) {
   transition: transform 180ms cubic-bezier(0.2, 0, 0, 1);
 }
-.route-product.is-dragging,
 .route-aisle.is-dragging,
 .purchase-row.is-dragging {
   position: relative;
@@ -312,7 +297,6 @@
 .is-dragging .route-drag {
   cursor: grabbing;
 }
-.route-product.drop-target,
 .route-aisle.drop-target,
 .purchase-row.drop-target {
   background: #eef0e6;
@@ -638,10 +622,6 @@
   .aisle-heading {
     padding-inline: 16px;
   }
-  .route-product {
-    gap: 6px;
-    padding: 8px;
-  }
   .shopping-mode .shopping-side {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -965,13 +945,6 @@
   display: inline-flex;
   align-items: center;
   gap: 2px;
-}
-.add-first .extra-form {
-  flex-wrap: nowrap;
-}
-.add-first .extra-form input:first-child {
-  flex: 1 1 0;
-  min-width: 0;
 }
 .shopping-summary.summary-row {
   flex-wrap: nowrap;

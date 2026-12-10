@@ -196,9 +196,6 @@ export function useHearth() {
   const mealDrafts = useRef(new Map<string, MealDraft>());
   const routeLoaded = useRef(false);
   const [extra, setExtra] = useState("");
-  const [extraAisle, setExtraAisle] = useState("");
-  // Possible existing catalog items for the typed name; null until the add form is submitted.
-  const [extraMatches, setExtraMatches] = useState<readonly GroceryItem[] | null>(null);
   const extraInput = useRef<HTMLInputElement>(null);
   const [shoppingPending, setShoppingPending] = useState(0);
   const shoppingEdits = useRef<ShoppingEdit[]>([]);
@@ -1085,23 +1082,13 @@ export function useHearth() {
     return true;
   };
 
-  // The focused suggestion disappears with the panel, so return focus to the name field.
-  const closeExtraMatches = () => {
-    setExtraMatches(null);
+  const resetExtra = () => {
+    setExtra("");
     extraInput.current?.focus();
   };
 
-  const resetExtra = () => {
-    setExtra("");
-    setExtraAisle("");
-    closeExtraMatches();
-  };
-
-  // Quick add saves a catalog item and puts it on this list in one write. Without `item` it saves the
-  // typed name and aisle; with one, from the grocery editor, it also closes that editor.
-  const createExtraGrocery = async (item?: GroceryDraft) => {
-    const grocery = item ?? { ...newGrocery(extra.trim()), aisle: extraAisle.trim() };
-
+  // Saves a new grocery from the editor and puts it on this list in one write, then closes the editor.
+  const createExtraGrocery = async (grocery: GroceryDraft) => {
     if (!currentList) return false;
     setBusy(true);
     await shoppingWrites.current;
@@ -1111,7 +1098,7 @@ export function useHearth() {
       "PUT",
       { ...grocery, listId: currentList.id },
       `Added ${grocery.name}`,
-      !!item,
+      true,
     );
 
     if (saved) resetExtra();
@@ -1321,11 +1308,8 @@ export function useHearth() {
     setJumpDate(date);
   };
 
-  /** Edits the typed household item; earlier suggestions no longer apply to the new text. */
-  const editExtra = (value: string) => {
-    setExtra(value);
-    setExtraMatches(null);
-  };
+  /** Edits the typed household item, which is also the live grocery search. */
+  const editExtra = (value: string) => setExtra(value);
 
   const recoverGrocery = async (id: string) => {
     const latest = await refresh();
@@ -1484,16 +1468,6 @@ export function useHearth() {
     return { exact: exact[0], matches };
   };
 
-  /** Adds the typed household item, first offering close existing groceries so duplicates are not created. */
-  const submitExtra = async () => {
-    // Saving clears the error banner, which would hide a failed queued list change.
-    if (shoppingPending > 0) return;
-    const { matches } = findExtraMatches(extra);
-
-    if (matches.length) setExtraMatches(matches);
-    else await createExtraGrocery();
-  };
-
   return {
     addExistingGrocery,
     addFromMeals,
@@ -1504,7 +1478,6 @@ export function useHearth() {
     busy,
     carryOver,
     catalog,
-    closeExtraMatches,
     collectionFilter,
     conflictPath,
     createExtraGrocery,
@@ -1521,9 +1494,7 @@ export function useHearth() {
     editorGeneration,
     error,
     extra,
-    extraAisle,
     extraInput,
-    extraMatches,
     findExtraMatches,
     fileTicket,
     followAppLink,
@@ -1570,7 +1541,6 @@ export function useHearth() {
     selectedPlanDate,
     setCollectionFilter,
     setError,
-    setExtraAisle,
     setModal,
     setRecipeSort,
     setSearch,
@@ -1579,7 +1549,6 @@ export function useHearth() {
     setWeek,
     shoppingMode,
     shoppingPending,
-    submitExtra,
     timerDialogHost,
     timerHeaderHost,
     toast,

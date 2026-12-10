@@ -72,10 +72,9 @@ const shopping = () => {
   browser("reload");
   browser("wait", ".shopping-summary");
 };
-// Desktop Add an item: a saved grocery's name offers "Use existing <name>", which puts it on the open list.
+// Add an item searches as you type: a saved grocery's name offers "Use existing <name>", which puts it on the open list.
 const offerExisting = (name: string) => {
   browser("fill", '[aria-label="New household item"]', name);
-  browser("click", '[aria-label="Add household item"]');
   browser("wait", `[aria-label=${JSON.stringify(`Use existing ${name}`)}]`);
 };
 const useExisting = (name: string) => browser("click", `[aria-label=${JSON.stringify(`Use existing ${name}`)}]`);
@@ -130,10 +129,8 @@ try {
   browser("find", "role", "button", "click", "--name", "Add from meals", "--exact");
   check("document.querySelectorAll('.shopping-recipe-option').length === 2 && document.querySelector('.shopping-recipe-form .primary').disabled", "empty meal plan still offers the entire recipe library without preselecting items");
   check("document.querySelector('.shopping-recipe-form .primary').getAttribute('aria-describedby') === 'shopping-recipe-blocked' && document.getElementById('shopping-recipe-blocked').textContent.includes('Select at least one recipe')", "disabled review explains how to proceed without requiring hover");
-  browser("fill", '.shopping-recipe-form input[type=search]', "lunch");
-  browser("find", "role", "button", "click", "--name", "Select all", "--exact");
-  browser("fill", '.shopping-recipe-form input[type=search]', "");
-  check("[...document.querySelectorAll('.shopping-recipe-option input')].every(box => box.checked)", "Select all recipes includes recipes hidden by search");
+  chooseRecipe("check", "Lime rice bowls");
+  chooseRecipe("check", "Rice for lunch");
   browser("find", "role", "button", "click", "--name", "Unselect all", "--exact");
   check("[...document.querySelectorAll('.shopping-recipe-option input')].every(box => !box.checked) && document.querySelector('.shopping-recipe-form .primary').disabled", "Unselect all recipes clears the selection");
   check("document.querySelector('dialog').classList.contains('fullscreen') && document.querySelector('dialog').getBoundingClientRect().height === innerHeight && !document.querySelector('.shopping-recipe-fields > p.muted')", "mobile recipe picker fills the screen without helper copy");
@@ -185,14 +182,8 @@ try {
   check("[...document.querySelectorAll('.shopping-recipe-option strong')].map(el => el.textContent).join('|') === 'Lime rice bowls|Rice for lunch|Earlier lunch|Lime rice bowls|Unplanned recipe'", "each planned meal appears newest first, including future and past repeats, followed by unplanned recipes");
   screenshot("shopping-recipes-default");
   chooseRecipe("check", "Lime rice bowls");
-  browser("fill", '.shopping-recipe-form input[type=search]', "lunch");
-  check("[...document.querySelectorAll('.shopping-recipe-option strong')].map(el => el.textContent).join('|') === 'Rice for lunch|Earlier lunch'", "search preserves meal-plan date ordering");
   chooseRecipe("check", "Rice for lunch");
-  check("document.querySelector('.shopping-recipe-preview').textContent.includes('2 selected · 4 linked groceries') && document.querySelector('.shopping-recipe-preview').textContent.includes('1 unlinked ingredient')", "selection survives search and deduplicates shared links while skipping unlinked items");
-  browser("click", '.shopping-recipe-form input[type=search]');
-  browser("press", "Control+a");
-  browser("press", "Backspace");
-  browser("wait", "--fn", "document.querySelectorAll('.shopping-recipe-option').length === 5");
+  check("document.querySelector('.shopping-recipe-preview').textContent.includes('2 selected · 4 linked groceries') && document.querySelector('.shopping-recipe-preview').textContent.includes('1 unlinked ingredient')", "selection deduplicates shared links while skipping unlinked items");
   screenshot("shopping-recipes-selected-desktop");
   for (const width of [320, 390]) {
     browser("set", "viewport", String(width), "844", "2");
@@ -207,8 +198,8 @@ try {
   screenshot("shopping-review-needs-quantity-narrow");
   browser("find", "role", "button", "click", "--name", "Unselect all", "--exact");
   check("[...document.querySelectorAll('.shopping-review-item input[type=checkbox]')].every(box => !box.checked) && !document.querySelector('.needs-quantity') && document.getElementById('shopping-recipe-blocked').textContent.includes('Select at least one item')", "Unselect all items removes quantity warnings and explains the empty selection");
-  browser("find", "role", "button", "click", "--name", "Select all", "--exact");
-  check("[...document.querySelectorAll('.shopping-review-item input[type=checkbox]')].every(box => box.checked) && document.querySelectorAll('.needs-quantity').length === 1", "Select all items restores selection and unresolved quantity feedback");
+  for (const child of [1, 2, 3]) reviewItem("check", `.shopping-review-item:nth-child(${child}) input[type=checkbox]`);
+  check("[...document.querySelectorAll('.shopping-review-item input[type=checkbox]')].every(box => box.checked) && document.querySelectorAll('.needs-quantity').length === 1", "rechecking items restores selection and unresolved quantity feedback");
   for (const invalid of ["-1", "1.5", "1000001"]) {
     formFill("Packages to buy for Fresh limes · 2 lb bag", invalid);
     check("document.querySelectorAll('.needs-quantity').length === 1 && document.querySelector('.shopping-recipe-form .primary').disabled", `invalid package quantity ${invalid} stays highlighted and blocks adding`);
@@ -253,12 +244,13 @@ try {
   chooseRecipe("click", "Lime rice bowls");
   chooseRecipe("check", "Earlier lunch");
   browser("click", '.shopping-recipe-form .primary');
-  browser("find", "role", "button", "click", "--name", "Select all", "--exact");
+  reviewItem("check", '.shopping-review-item:nth-child(1) input[type=checkbox]');
+  reviewItem("check", '.shopping-review-item:nth-child(2) input[type=checkbox]');
   browser("find", "role", "button", "click", "--name", "Back", "--exact");
   chooseRecipe("click", "Earlier lunch");
   chooseRecipe("check", "Lime rice bowls");
   browser("click", '.shopping-recipe-form .primary');
-  check("document.querySelector('.shopping-review-item:nth-child(1) input').checked && document.querySelector('.shopping-review-item:nth-child(2) input').checked && !document.querySelector('.shopping-review-item:nth-child(3) input').checked", "Select all in another recipe selects shared rice but preserves the hidden bread exclusion");
+  check("document.querySelector('.shopping-review-item:nth-child(1) input').checked && document.querySelector('.shopping-review-item:nth-child(2) input').checked && !document.querySelector('.shopping-review-item:nth-child(3) input').checked", "rechecking items in another recipe selects shared rice but preserves the hidden bread exclusion");
   browser("find", "role", "button", "click", "--name", "Cancel", "--exact");
   assert.equal((await entries()).length, 1, "Cancel must not add items.");
   browser("find", "role", "button", "click", "--name", "Add from meals", "--exact");
@@ -322,9 +314,6 @@ try {
   browser("click", '.shopping-recipe-form .primary');
   check("document.querySelector('.shopping-recipe-form .primary').disabled && document.querySelector('[aria-label=\"Items to add\"]').textContent.includes('Everything from these meals is already on this list')", "reselecting recipes cannot duplicate or remove shopping items");
   screenshot("shopping-recipes-already-added");
-  browser("find", "role", "button", "click", "--name", "Back", "--exact");
-  browser("fill", '.shopping-recipe-form input[type=search]', "no such recipe");
-  check("!document.querySelector('.shopping-recipe-option') && document.querySelector('.shopping-recipe-options').textContent.includes('No recipes match')", "recipe picker search has an empty state");
   browser("find", "role", "button", "click", "--name", "Cancel", "--exact");
   for (const suffix of ["past", "repeat", "note"]) await request(`meals/${prefix}-meal-${suffix}`, "DELETE");
   for (const suffix of ["past", "unplanned"]) await request(`recipes/${prefix}-${suffix}`, "DELETE");
@@ -523,29 +512,51 @@ try {
   browser("wait", "--fn", "document.querySelectorAll('.route-aisle')[1].querySelector('h3').textContent.trim() === 'Aisle Bakery' && document.querySelector('.route-editor').getAnimations({subtree:true}).every(animation => animation.playState !== 'running')");
   submit('[aria-label="Move Aisle Bakery up"]');
   browser("wait", "--fn", "document.querySelector('.route-aisle h3').textContent.trim() === 'Aisle Bakery'");
-  browser("wait", "--fn", "!document.querySelector('[aria-label=\"Move Olive oil up\"]').disabled");
-  submit('[aria-label="Move Olive oil up"]');
-  browser("wait", "--fn", "!document.querySelector('[aria-label=\"Move Olive oil down\"]').disabled");
+  browser("wait", "--fn", "!document.querySelector('[aria-label=\"Move Aisle Bakery down\"]').disabled");
   browser("set", "viewport", "390", "844", "2");
   browser("eval", "new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))");
   check("document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('.route-move button')].every(el => el.getBoundingClientRect().width >= 44 && el.getBoundingClientRect().height >= 44)", "narrow route editor fits and has 44px reorder controls");
   check("[...document.querySelectorAll('.route-drag')].every(el => el.getBoundingClientRect().width >= 44 && el.getBoundingClientRect().height >= 44)", "drag handles retain 44px targets");
-  const aisleOrder = () => Schema.decodeUnknownSync(Schema.Array(Schema.String))(JSON.parse(browser("eval", "[...document.querySelector('[aria-label=\"Arrange Aisle 10\"]').querySelectorAll('.route-product > span')].map(el => el.childNodes[0].textContent)")));
-  const dragPoints = () => {
-    browser("eval", "document.querySelector('[aria-label=\"Arrange Aisle 10\"]').scrollIntoView({block:'center'})");
+  browser("eval", "document.querySelector('.route-editor').scrollIntoView()");
+  screenshot("grocery-route");
+  browser("set", "viewport", "1280", "900", "2");
+  browser("reload");
+  browser("wait", ".route-editor");
+  check("location.hash.includes('mode=arrange') && !document.querySelector('.route-product') && !document.querySelector('.shopping-controls') && !document.querySelector('.extras-panel') && [...document.querySelectorAll('.route-aisle')].every(aisle => aisle.querySelector('.aisle-heading > h3.aisle-title + .aisle-tools .route-drag') && aisle.querySelector('.aisle-tools [aria-label^=\"Rename \"]'))", "reload keeps the aisle-only route editor without products, list actions or Add an item");
+  browser("find", "role", "button", "click", "--name", "Done", "--exact");
+  browser("wait", "--fn", "!document.querySelector('.route-editor') && !location.hash.includes('mode=arrange')");
+  // The route editor arranges aisles only; products are reordered by dragging their rows on the list.
+  const aisle10 = [products[0], products[1], products[4]];
+  await addToList(...aisle10.map(item => ({ groceryId: item.id })));
+  shopping();
+  browser("wait", '[aria-label="Drag Olive oil within Aisle 10"]');
+  const aisleOrder = () => Schema.decodeUnknownSync(Schema.Array(Schema.String))(JSON.parse(browser("eval", "[...document.querySelectorAll('[aria-label=\"Aisle 10\"] .purchase-row .item-info strong')].map(el => el.textContent)")));
+  // Olive oil's handle, and a point just past the middle of the first or last row in Aisle 10.
+  const dragPoints = (to: "first" | "last") => {
+    browser("wait", '[aria-label="Drag Olive oil within Aisle 10"]');
+    browser("wait", "--fn", "document.querySelector('[aria-label=\"Aisle 10\"]').getAnimations({subtree:true}).every(animation => animation.playState !== 'running')");
+    browser("eval", "document.querySelector('[aria-label=\"Aisle 10\"]').scrollIntoView({block:'center'})");
     browser("eval", "new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))");
-    return Schema.decodeUnknownSync(Schema.Struct({ x: Schema.Finite, y: Schema.Finite, end: Schema.Finite }))(JSON.parse(browser("eval", "(() => { const aisle = document.querySelector('[aria-label=\"Arrange Aisle 10\"]'); const source = aisle.querySelector('[aria-label=\"Drag Olive oil within Aisle 10\"]').getBoundingClientRect(); const target = [...aisle.querySelectorAll('.route-product')].find(el => !el.textContent.includes('Olive oil') && el === aisle.querySelector('.route-product:last-child')) ?? aisle.querySelector('.route-product'); const rect = target.getBoundingClientRect(); return { x: source.left + source.width / 2, y: source.top + source.height / 2, end: rect.top + rect.height / 2 + (source.top < rect.top ? 5 : -5) }; })()")));
+    return Schema.decodeUnknownSync(Schema.Struct({ x: Schema.Finite, y: Schema.Finite, end: Schema.Finite }))(JSON.parse(browser("eval", `(() => { const aisle = document.querySelector('[aria-label="Aisle 10"]'); const source = aisle.querySelector('[aria-label="Drag Olive oil within Aisle 10"]').getBoundingClientRect(); const rect = [...aisle.querySelectorAll('.purchase-row')].at(${to === "first" ? 0 : -1}).getBoundingClientRect(); return { x: source.left + source.width / 2, y: source.top + source.height / 2, end: rect.top + rect.height / 2 + (source.top < rect.top ? 5 : -5) }; })()`)));
   };
+  assert.deepEqual(aisleOrder(), ["Long-grain rice", "Olive oil", "Rolled oats"]);
+  // A one-row drag first saves an explicit product order for the drags below to change.
+  let point = dragPoints("first");
+  browser("mouse", "move", String(Math.round(point.x)), String(Math.round(point.y)));
+  browser("mouse", "down", "left");
+  browser("mouse", "move", String(Math.round(point.x)), String(Math.round(point.end)));
+  browser("mouse", "up", "left");
+  browser("wait", "--fn", "document.querySelector('[aria-label=\"Aisle 10\"] .purchase-row .item-info strong').textContent === 'Olive oil' && !document.querySelector('[aria-label=\"Drag Olive oil within Aisle 10\"]').disabled");
   assert.deepEqual(aisleOrder(), ["Olive oil", "Long-grain rice", "Rolled oats"]);
   const beforeDrag = (await household()).shoppingOrder;
-  let point = dragPoints();
+  point = dragPoints("last");
   browser("mouse", "move", String(Math.round(point.x)), String(Math.round(point.y)));
   browser("mouse", "down", "left");
   browser("mouse", "move", String(Math.round(point.x)), String(Math.round(point.end)));
   check("!!document.querySelector('.is-dragging') && !!document.querySelector('.drop-target')", "dragging shows the moving row and drop target");
   assert.deepEqual((await household()).shoppingOrder, beforeDrag, "Drag must not save until dropped.");
   browser("mouse", "up", "left");
-  browser("wait", "--fn", "document.querySelector('[aria-label=\"Arrange Aisle 10\"] .route-product:last-child > span').textContent.startsWith('Olive oil') && !document.querySelector('[aria-label=\"Drag Olive oil within Aisle 10\"]').disabled");
+  browser("wait", "--fn", "[...document.querySelectorAll('[aria-label=\"Aisle 10\"] .purchase-row .item-info strong')].at(-1).textContent === 'Olive oil' && !document.querySelector('[aria-label=\"Drag Olive oil within Aisle 10\"]').disabled");
   assert.deepEqual(aisleOrder(), ["Long-grain rice", "Rolled oats", "Olive oil"], "Multi-position drag must insert, not swap.");
   const afterDrag = (await household()).shoppingOrder;
   assert.deepEqual(afterDrag.aisles, beforeDrag.aisles);
@@ -581,7 +592,7 @@ try {
     sessionId = Schema.decodeUnknownSync(Schema.Struct({ sessionId: Schema.String }))(await cdp("Target.attachToTarget", { targetId: target.targetId, flatten: true })).sessionId;
     await cdp("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
     browser("eval", "window.lastDragPointer = ''; document.addEventListener('pointerdown', event => {window.lastDragPointer = event.pointerType;}, {once:true})");
-    point = dragPoints();
+    point = dragPoints("first");
     await cdp("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: point.x, y: point.y }] });
     browser("wait", "--fn", "!!document.querySelector('.is-dragging')");
     await cdp("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: point.x, y: point.end }] });
@@ -592,20 +603,18 @@ try {
     // Start the independent drop check in a fresh document after Chromium's canceled gesture.
     browser("reload");
     browser("wait", ".shopping-summary");
-    check("location.hash.includes('mode=arrange') && !!document.querySelector('.route-editor')", "reload preserves the route editor instead of reopening arrange mode");
-    point = dragPoints();
+    point = dragPoints("first");
     await cdp("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: point.x, y: point.y }] });
     browser("wait", "--fn", "!!document.querySelector('.is-dragging')");
     await cdp("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: point.x, y: point.end }] });
     check("!!document.querySelector('.drop-target')", "second touch drag selects its drop target");
     await cdp("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-    browser("wait", "--fn", "document.querySelector('[aria-label=\"Arrange Aisle 10\"] .route-product > span').textContent.startsWith('Olive oil') && !document.querySelector('[aria-label=\"Drag Olive oil within Aisle 10\"]').disabled");
+    browser("wait", "--fn", "document.querySelector('[aria-label=\"Aisle 10\"] .purchase-row .item-info strong').textContent === 'Olive oil' && !document.querySelector('[aria-label=\"Drag Olive oil within Aisle 10\"]').disabled");
     assert.deepEqual(aisleOrder(), ["Olive oil", "Long-grain rice", "Rolled oats"]);
     assert.deepEqual(withoutRevision((await household()).shoppingOrder), withoutRevision(beforeDrag), "Reverse touch drag must restore the persisted order.");
     console.log("PASS touch drag up persists and touch cancellation leaves order unchanged");
   } finally { socket.close(); }
-  browser("eval", "document.querySelector('.route-editor').scrollIntoView()");
-  screenshot("grocery-route");
+  await removeFromList(...aisle10);
   browser("reload");
   shopping();
   check("!document.querySelector('.purchase-row') && !document.querySelector('.shopping-range')", "planned recipes do not dynamically populate the manual list");
@@ -647,9 +656,8 @@ try {
   browser("reload");
   browser("wait", ".purchase-row");
   check("document.querySelectorAll('.purchase-row').length === 2 && document.querySelector('[aria-label=\"Remove Rolled oats from this list\"]')", "manual selection persists after reload and changing meal date/scale");
-  browser("click", '[aria-label="Shopping mode"]');
-  check("[...document.querySelectorAll('.purchase-row')].filter(el => !el.querySelector('.purchase-warning')).every(el => el.getBoundingClientRect().height <= 88) && [...document.querySelectorAll('.purchase-details summary')].every(el => el.getBoundingClientRect().height >= 44)", "compact rows retain 44px disclosure targets");
-  checkRowAlignment();
+  // The plan view keeps each row's details: product link and Edit product.
+  check("[...document.querySelectorAll('.purchase-details summary')].every(el => el.getBoundingClientRect().height >= 44)", "plan rows retain 44px disclosure targets");
   browser("click", '[aria-label="Details for Long-grain rice"]');
   check("[...document.querySelectorAll('.purchase-details[open]')].some(el => el.querySelector('a').href === 'https://example.com/rice') && !document.querySelector('.purchase-need')", "expanded row retains product URL without recipe-derived totals");
   checkRowAlignment();
@@ -658,6 +666,9 @@ try {
   check("document.querySelector('.grocery-form input').value === 'Long-grain rice'", "expanded linked row edits the correct product");
   browser("find", "role", "button", "click", "--name", "Cancel", "--exact");
   browser("click", '[aria-label="Details for Long-grain rice"]');
+  browser("click", '[aria-label="Shopping mode"]');
+  check("[...document.querySelectorAll('.purchase-row')].filter(el => !el.querySelector('.purchase-warning')).every(el => el.getBoundingClientRect().height <= 88) && !document.querySelector('.purchase-details') && !document.querySelector('.extras-panel')", "Shop Mode keeps compact checklist rows without details or Add an item");
+  checkRowAlignment();
   browser("eval", "scrollTo(0,0)");
   browser("set", "viewport", "390", "844", "2");
   check("document.documentElement.scrollWidth <= innerWidth", "390px Focus controls fit without horizontal overflow");
@@ -694,7 +705,7 @@ try {
   browser("find", "role", "button", "click", "--name", "Arrange route", "--exact");
   // Hold one failed order write; route controls stay locked until the optimistic order rolls back.
   browser("eval", "(() => { const originalFetch = window.fetch; window.fetch = (input, init) => { if (String(input).endsWith('/api/shopping-order')) { window.fetch = originalFetch; return new Promise(resolve => { window.rejectOrder = () => resolve(new Response(JSON.stringify({error:'Order rollback smoke'}), {status:503,headers:{'Content-Type':'application/json'}})); }); } return originalFetch(input, init); }; })()");
-  submit('[aria-label="Move Olive oil up"]');
+  submit('[aria-label="Move Aisle 10 up"]');
   browser("wait", "--fn", "!!window.rejectOrder && document.querySelector('.route-editor').getAnimations({subtree:true}).every(animation => animation.playState !== 'running')");
   check("document.querySelector('[aria-label=\"Rename Aisle 10\"]').disabled && [...document.querySelectorAll('.route-editor button[aria-label^=\"Move \"]')].every(button => button.disabled)", "a pending route write locks rename and move controls");
   browser("eval", "window.rejectOrder()");

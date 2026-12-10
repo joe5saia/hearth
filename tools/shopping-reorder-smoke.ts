@@ -43,14 +43,9 @@ const url = process.argv.slice(2).find(argument => !argument.startsWith("--")) ?
 assert(["localhost", "127.0.0.1"].includes(new URL(url).hostname), "Use local development only.");
 const session = `shopping-${process.pid}`;
 const browser = (...args: string[]) => execFileSync("agent-browser", ["--session", session, ...args], { encoding: "utf8", timeout: 90_000 }).trim();
-const toggleRoute = () => {
-  browser("click", '[aria-label="Page options"]');
-  browser("click", '.page-options-menu button[aria-pressed]');
-};
-// Desktop Add an item: typing a saved grocery's name and adding it offers "Use existing <name>".
+// Add an item searches as you type: a saved grocery's name offers "Use existing <name>".
 const offerExisting = (name: string) => {
   browser("fill", '[aria-label="New household item"]', name);
-  browser("click", '[aria-label="Add household item"]');
   browser("wait", `[aria-label=${JSON.stringify(`Use existing ${name}`)}]`);
 };
 const useExisting = (name: string) => browser("click", `[aria-label=${JSON.stringify(`Use existing ${name}`)}]`);
@@ -181,7 +176,7 @@ try {
       return operation;
     };
   });
-  const names = async () => Schema.decodeUnknownSync(Schema.Array(Schema.String))(await evaluate((w) => [...w.smokeGroup.querySelectorAll(".item-info strong, .route-product > span")].map((el) => el.childNodes[0]?.textContent)));
+  const names = async () => Schema.decodeUnknownSync(Schema.Array(Schema.String))(await evaluate((w) => [...w.smokeGroup.querySelectorAll(".item-info strong")].map((el) => el.childNodes[0]?.textContent)));
   const before = await names();
   const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
   const drag = async (touch: boolean, cancel = false, gesture: "hold" | "swipe" | "tap" | "drift" = "hold") => {
@@ -388,32 +383,20 @@ try {
 
   const groupLabel = Schema.decodeUnknownSync(Schema.String)(await evaluate((w) => w.smokeGroup.getAttribute("aria-label")));
   await cdp("Emulation.setEmulatedMedia", { features: [] });
-  toggleRoute();
+  // Arrange route only orders aisles; products are reordered by dragging their rows on the list.
   browser("set", "viewport", "1280", "900", "2");
+  await selectGroup(`[aria-label="${groupLabel}"]`);
   await evaluate((w) => {
-    const label = `Arrange ${w.smokeGroup.getAttribute("aria-label")}`;
-    const group = [...document.querySelectorAll(".route-aisle")].find(group => group.getAttribute("aria-label") === label);
-    if (!(group instanceof HTMLElement)) throw new Error("Expected route aisle");
-    w.smokeGroup = group;
     w.dragUp = true;
     w.saveDelay = 0;
   });
   const routeBefore = await names();
   const lastRouteName = routeBefore.at(-1);
-  assert(lastRouteName !== undefined, "Route group must contain a product");
+  assert(lastRouteName !== undefined, "Aisle must contain a product");
   await drag(true);
   await pause(1500);
-  const routeAfter = [lastRouteName, ...routeBefore.slice(0, -1)];
-  assert.deepEqual(await names(), routeAfter, "Upward route-editor drag must insert rather than swap.");
-  await evaluate((w) => {
-    const button = w.smokeGroup.querySelector('.route-product [aria-label$="down"]');
-    if (!(button instanceof HTMLButtonElement)) throw new Error("Expected route move button");
-    button.focus();
-  });
-  browser("press", "Enter");
-  await pause(1000);
-  const afterKeyboard = [routeAfter[1], routeAfter[0], ...routeAfter.slice(2)];
-  assert.deepEqual(await names(), afterKeyboard);
+  const arranged = [lastRouteName, ...routeBefore.slice(0, -1)];
+  assert.deepEqual(await names(), arranged, "Upward desktop list drag must insert rather than swap.");
   assert.equal(await evaluate(() => document.getAnimations().length), 0);
   // Slow only playback so the active-animation interleaving is deterministic even on a slow Worker.
   await evaluate((w) => {
@@ -425,61 +408,70 @@ try {
     };
     w.originalAnimate = animate;
   });
-  const keyMove = async (direction: "down" | "up") => {
-    await evaluateExpression(`(() => {
-      const row = window.smokeGroup.querySelectorAll('.route-product')[${direction === "down" ? 1 : 2}];
-      if (!(row instanceof HTMLElement)) throw new Error('Expected keyboard reorder row');
+  // Mouse-drags the second row down one place, or the third row up one place, by its grip.
+  const rowMove = async (direction: "down" | "up") => {
+    const point = Schema.decodeUnknownSync(Schema.Struct({ x: Schema.Number, y: Schema.Number, end: Schema.Number }))(await evaluateExpression(`(() => {
+      window.smokeGroup.scrollIntoView({ block: "center" });
+      const rows = [...window.smokeGroup.querySelectorAll('[data-reorder-row]')];
+      const row = rows[${direction === "down" ? 1 : 2}];
+      const neighbor = rows[${direction === "down" ? 2 : 1}];
+      if (!(row instanceof HTMLElement) || !neighbor) throw new Error('Expected reorder rows');
       window.keyboardRow = row;
-      const button = row.querySelector('[aria-label$="${direction}"]');
-      if (!(button instanceof HTMLButtonElement)) throw new Error('Expected route move button');
-      button.focus();
-    })()`);
-    browser("press", "Enter");
+      const grip = row.querySelector('.route-drag');
+      if (!(grip instanceof HTMLButtonElement)) throw new Error('Expected reorder grip');
+      const source = grip.getBoundingClientRect();
+      const target = neighbor.getBoundingClientRect();
+      return { x: source.left + source.width / 2, y: source.top + source.height / 2, end: target.top + target.height / 2 + ${direction === "down" ? 5 : -5} };
+    })()`));
+    await cdp("Emulation.setTouchEmulationEnabled", { enabled: false });
+    await cdp("Input.dispatchMouseEvent", { type: "mousePressed", x: point.x, y: point.y, button: "left", buttons: 1, clickCount: 1 });
+    for (let step = 1; step <= 5; step++) {
+      await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: point.x, y: point.y + (point.end - point.y) * step / 5, button: "left", buttons: 1 });
+      await pause(16);
+    }
+    await cdp("Input.dispatchMouseEvent", { type: "mouseReleased", x: point.x, y: point.end, button: "left", buttons: 0, clickCount: 1 });
   };
   const waitForUnlockedGrip = () => browser("wait", "--fn", "!document.querySelector('.shopping-save-status') && window.keyboardRow.querySelector('.route-drag')?.disabled === false && window.keyboardRow.isConnected");
-  await keyMove("down");
+  await rowMove("down");
   waitForUnlockedGrip();
-  assert.deepEqual(await names(), [afterKeyboard[0], afterKeyboard[2], afterKeyboard[1], ...afterKeyboard.slice(3)]);
+  assert.deepEqual(await names(), [arranged[0], arranged[2], arranged[1], ...arranged.slice(3)]);
   assert.equal(await evaluate(() => document.getAnimations().length > 0), true, "Second interaction must happen during settling, not after it.");
   const grab = Schema.decodeUnknownSync(Schema.Struct({ top: Schema.Number, x: Schema.Number, y: Schema.Number }))(await evaluate((w) => {
     const row = w.keyboardRow;
     const button = row.querySelector(".route-drag");
-    if (!(button instanceof HTMLButtonElement)) throw new Error("Expected route grip");
+    if (!(button instanceof HTMLButtonElement)) throw new Error("Expected reorder grip");
     const grip = button.getBoundingClientRect();
     return { top: row.getBoundingClientRect().top, x: grip.left + grip.width / 2, y: grip.top + grip.height / 2 };
   }));
-  await cdp("Emulation.setTouchEmulationEnabled", { enabled: false });
   await cdp("Input.dispatchMouseEvent", { type: "mousePressed", x: grab.x, y: grab.y, button: "left", buttons: 1, clickCount: 1 });
   assert.equal(await evaluate((w) => w.keyboardRow.classList.contains("is-dragging")), true);
   const grabbedTop = Schema.decodeUnknownSync(Schema.Number)(await evaluate((w) => w.keyboardRow.getBoundingClientRect().top));
   assert(Math.abs(grabbedTop - grab.top) < 6, "Re-grabbing an animated row must not jump to its layout position.");
   await cdp("Input.dispatchMouseEvent", { type: "mouseReleased", x: grab.x, y: grab.y, button: "left", buttons: 0, clickCount: 1 });
-  await keyMove("up");
+  await rowMove("up");
   await pause(2500);
-  assert.deepEqual(await names(), afterKeyboard, "Opposite rapid moves must restore the exact order.");
+  assert.deepEqual(await names(), arranged, "Opposite rapid moves must restore the exact order.");
   assert.equal(await evaluate(() => document.getAnimations().length), 0);
   await evaluate((w) => { Element.prototype.animate = w.originalAnimate; });
-  console.log("PASS animated-row re-grab continuity and opposite keyboard reorders during settling (slowed playback, real saves)");
+  console.log("PASS animated-row re-grab continuity and opposite drag reorders during settling (slowed playback, real saves)");
 
   await evaluate((w) => { w.saveGate = new Promise<void>(resolve => { w.releaseSave = resolve; }); w.writeHistory = []; });
   const queuedBaseline = (await household()).shoppingOrder;
-  await keyMove("down");
+  await rowMove("down");
   browser("wait", "--fn", "window.writeHistory.length === 1 && !!document.querySelector('.shopping-save-status')");
-  assert.equal(await evaluate((w) => w.keyboardRow.querySelector('.route-drag')?.matches(':disabled')), true, "Arrange grip must lock while its save is pending.");
   assert.deepEqual((await household()).shoppingOrder, queuedBaseline);
   assert.equal(await evaluate(() => { const event = new Event("beforeunload", { cancelable: true }); window.dispatchEvent(event); return event.defaultPrevented; }), true, "Pending changes must install an unsaved-exit warning.");
   await evaluate((w) => { w.releaseSave?.(); });
   waitForUnlockedGrip();
   assert.notDeepEqual((await household()).shoppingOrder.items, queuedBaseline.items, "The move must persist before the next reorder.");
-  await keyMove("up");
+  await rowMove("up");
   waitForUnlockedGrip();
-  assert.deepEqual(await names(), afterKeyboard);
-  console.log("PASS Arrange grip locks during a held save and unlocks for the next reorder after persistence");
+  assert.deepEqual(await names(), arranged);
+  console.log("PASS a held reorder save warns before exit and the next reorder follows its persistence");
   await evaluate((w) => { w.saveDelay = 900; });
-  toggleRoute();
   await selectGroup(`[aria-label="${groupLabel}"]`);
   const members = fixtures.map((item) => item.name);
-  // Add an item is locked while list writes are pending, so offer the re-add before the first removal.
+  // Offer the re-add before the first removal so the search results are ready while list writes are pending.
   offerExisting(members[0]);
   browser("click", removeButton(members[0]));
   useExisting(members[0]);
@@ -515,20 +507,20 @@ try {
   assert.deepEqual(await listRows(), baselineRows);
   console.log("PASS delayed membership saves support rapid add/remove across products without flicker");
 
-  toggleRoute();
-  await selectGroup(`[aria-label="Arrange ${groupLabel}"]`);
+  await selectGroup(`[aria-label="${groupLabel}"]`);
+  const listOrder = await names();
   await evaluate((w) => { w.saveDelay = 80; w.rejectSave = true; });
-  await keyMove("down");
+  await rowMove("down");
   browser("wait", ".error");
   browser("wait", "--fn", "!document.querySelector('.shopping-save-status')");
-  assert.deepEqual(await names(), afterKeyboard, "A failed last edit must restore the last acknowledged order.");
+  assert.deepEqual(await names(), listOrder, "A failed last edit must restore the last acknowledged order.");
   await evaluate((w) => { w.rejectSave = false; w.holdNextRefresh = true; });
   browser("eval", "scrollTo(0,0)");
   browser("click", ".error button");
   browser("wait", "--fn", "window.heldRefreshReady");
-  await keyMove("down");
+  await rowMove("down");
   browser("wait", "--fn", "!document.querySelector('.shopping-save-status')");
-  const newerNames = [afterKeyboard[0], afterKeyboard[2], afterKeyboard[1], ...afterKeyboard.slice(3)];
+  const newerNames = [listOrder[0], listOrder[2], listOrder[1], ...listOrder.slice(3)];
   assert.deepEqual(await names(), newerNames);
   await evaluate((w) => {
     if (!w.releaseRefresh) throw new Error("Expected held household refresh");
@@ -536,12 +528,11 @@ try {
   });
   await pause(300);
   assert.deepEqual(await names(), newerNames, "An old household response must not replace a newer acknowledged route.");
-  await keyMove("up");
+  await rowMove("up");
   browser("wait", "--fn", "!document.querySelector('.shopping-save-status')");
-  assert.deepEqual(await names(), afterKeyboard);
+  assert.deepEqual(await names(), listOrder);
   console.log("PASS latest-write failure rolls back correctly, and stale refresh cannot overwrite a newer acknowledged save");
 
-  toggleRoute();
   await selectGroup(`[aria-label="${groupLabel}"]`);
   await evaluate((w) => { w.rejectNextSave = true; w.saveDelay = 500; });
   for (const name of members) browser("click", removeButton(name));
@@ -561,9 +552,9 @@ try {
   browser("wait", ".shopping-summary");
   browser("wait", ".purchase-row");
   await selectGroup(`[aria-label="${groupLabel}"]`);
-  assert.deepEqual(await names(), afterKeyboard.filter(name => before.includes(name)));
+  assert.deepEqual(await names(), listOrder);
   assert.deepEqual((await household()).shoppingOrder, afterRoute);
-  console.log("PASS desktop route-editor upward insertion, keyboard ordering and reload persistence");
+  console.log("PASS desktop list-row upward insertion, drag ordering and reload persistence");
 } finally {
   try {
     // Stop delayed writes and drain any request already sent before closing the page and restoring.

@@ -3,7 +3,6 @@ import { Schema } from "effect";
 import {
   addDays,
   displayAmount,
-  matchesRecipeSearch,
   PackageCountSchema,
   weekStart,
   type GroceryId,
@@ -31,7 +30,6 @@ export function ShoppingRecipeForm({
   error,
   cancel,
   save,
-  compact = false,
 }: Pick<Household, "recipes" | "meals" | "groceries"> & {
   list: ShoppingList;
   items: Household["shoppingItems"];
@@ -39,10 +37,7 @@ export function ShoppingRecipeForm({
   error: string;
   cancel: () => void;
   save: (additions: ShoppingAddition[]) => Promise<void>;
-  /** iPhone and iPad: no recipe search, no Select all, and no unit-conversion hint. */
-  compact?: boolean;
 }) {
-  const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
   const [reviewing, setReviewing] = useState(false);
   const [excluded, setExcluded] = useState<GroceryId[]>([]);
@@ -184,10 +179,9 @@ export function ShoppingRecipeForm({
           ? `No linked grocery items. ${linkingHelp}`
           : "";
 
-  const visible = options.filter(({ recipe }) => matchesRecipeSearch(recipe, search));
-  const weeks = new Map<string, typeof visible>();
+  const weeks = new Map<string, typeof options>();
 
-  for (const option of visible) {
+  for (const option of options) {
     const start = option.date ? weekStart(option.date) : "";
     const group = weeks.get(start);
 
@@ -228,24 +222,6 @@ export function ShoppingRecipeForm({
           {reviewing ? "Review items" : "Choose recipes"}
         </h3>
         <div className="shopping-recipe-selection">
-          {!compact && (
-            <button
-              type="button"
-              className="secondary"
-              disabled={busy}
-              onClick={() => {
-                if (reviewing) {
-                  setExcluded((current) =>
-                    current.filter((id) => !missing.some((row) => row.item.id === id)),
-                  );
-                } else {
-                  setSelected(options.map((option) => option.key));
-                }
-              }}
-            >
-              Select all
-            </button>
-          )}
           <button
             type="button"
             className="secondary"
@@ -315,11 +291,6 @@ export function ShoppingRecipeForm({
                         }
                       />
                     </label>
-                    {row.packages === null && !compact && (
-                      <p className="muted small">
-                        These units can’t be converted to this package. Choose how many to buy.
-                      </p>
-                    )}
                   </div>
                 ))}
               </div>
@@ -370,11 +341,6 @@ export function ShoppingRecipeForm({
                       }
                     />
                   </label>
-                  {row.packages === null && !compact && (
-                    <p className="muted small">
-                      These units can’t be converted to this package. Choose how many to buy.
-                    </p>
-                  )}
                 </div>
               ))}
               {!missing.length && (
@@ -384,17 +350,6 @@ export function ShoppingRecipeForm({
           </>
         ) : (
           <>
-            {!compact && (
-              <label>
-                Search recipes
-                <input
-                  type="search"
-                  value={search}
-                  onChange={(event) => setSearch(event.target.value)}
-                  disabled={busy}
-                />
-              </label>
-            )}
             <div className="shopping-recipe-options" role="group" aria-label="Recipes to shop for">
               {[...weeks].map(([start, weekRecipes]) => (
                 <section
@@ -442,11 +397,7 @@ export function ShoppingRecipeForm({
                   ))}
                 </section>
               ))}
-              {!visible.length && (
-                <p className="muted">
-                  {recipes.length ? "No recipes match your search." : "No recipes yet."}
-                </p>
-              )}
+              {!options.length && <p className="muted">No recipes yet.</p>}
             </div>
           </>
         )}

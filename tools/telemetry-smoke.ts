@@ -197,10 +197,14 @@ try {
   await browser("set", "viewport", "1280", "900", "2");
   await browser("wait", ".purchase-row");
   const submitExtra = async (name: string) => {
+    // A rejected save leaves its grocery editor open; close it before typing the next item.
+    await browser("eval", "[...document.querySelectorAll('.grocery-form button')].find(button => button.textContent?.trim() === 'Cancel')?.click(); true");
+    await browser("wait", "--fn", "!document.querySelector('.grocery-form')");
     await browser("fill", ".extra-form input", name);
+    // No saved grocery has this exact name, so adding opens the grocery editor, which saves it onto the list.
     await browser("click", '[aria-label="Add household item"]');
-    // Smoke names share words with each other and the fixture catalog, so confirm a new item when offered.
-    await browser("eval", "document.querySelector('.extra-matches .secondary')?.click(); true");
+    await browser("wait", ".grocery-form");
+    await browser("find", "role", "button", "click", "--name", "Save grocery item", "--exact");
   };
   const privateName = "PRIVATE-BROWSER-CONTENT-NEVER-EXPORT";
   await submitExtra(privateName);
@@ -237,7 +241,6 @@ try {
   const membership = async () => JSON.parse(await browser("eval", `!!document.querySelector(${removeMember})`));
   const addMember = async () => {
     await browser("fill", ".extra-form input", member);
-    await browser("click", '[aria-label="Add household item"]');
     await browser("click", `[aria-label=${JSON.stringify(`Use existing ${member}`)}]`);
   };
   await browser("wait", "--fn", "!document.querySelector('.shopping-save-status')");

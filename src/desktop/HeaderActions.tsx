@@ -1,12 +1,4 @@
-import {
-  ArrowDownToLine,
-  MessageCircle,
-  MoreHorizontal,
-  Package,
-  Pencil,
-  Plus,
-  SlidersHorizontal,
-} from "lucide-react";
+import { Check, MessageCircle, MoreHorizontal, Pencil, Plus, SlidersHorizontal } from "lucide-react";
 import { newGrocery } from "../domain";
 import type { Hearth } from "../App";
 
@@ -17,7 +9,6 @@ export function HeaderActions({ hearth }: { hearth: Hearth }) {
     arranging,
     busy,
     fileTicket,
-    navigate,
     newRecipe,
     page,
     pageOptions,
@@ -45,6 +36,11 @@ export function HeaderActions({ hearth }: { hearth: Hearth }) {
         >
           <Plus size={17} /> <span>Add item</span>
         </button>
+      ) : page === "shopping" && arranging ? (
+        // Stays in the sticky header while a long route scrolls.
+        <button className="primary page-done" onClick={() => updateRoute({ mode: "list" })}>
+          <Check size={17} /> Done
+        </button>
       ) : null}
       <details className="page-options" data-dismiss>
         <summary ref={pageOptions} aria-label="Page options">
@@ -70,27 +66,10 @@ export function HeaderActions({ hearth }: { hearth: Hearth }) {
               >
                 <SlidersHorizontal size={16} /> {arranging ? "Done arranging" : "Arrange route"}
               </button>
-              <button
-                onClick={(event) => {
-                  event.currentTarget.closest("details")?.removeAttribute("open");
-                  navigate("groceries");
-                }}
-              >
-                <Package size={16} /> Manage grocery items
-              </button>
             </>
           )}
           {page === "recipes" && (
             <>
-              <button
-                onClick={(event) => {
-                  event.currentTarget.closest("details")?.removeAttribute("open");
-                  setError("");
-                  setModal({ kind: "import" });
-                }}
-              >
-                <ArrowDownToLine size={16} /> Import recipe
-              </button>
               <button
                 onClick={(event) => {
                   event.currentTarget.closest("details")?.removeAttribute("open");

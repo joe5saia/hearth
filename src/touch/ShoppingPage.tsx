@@ -251,8 +251,6 @@ export function ShoppingPage({ hearth }: { hearth: Hearth }) {
               saveOrder={saveOrder}
               renameAisle={renameAisle}
               edit={(item) => setModal({ kind: "grocery", item })}
-              aislesOnly
-              details={!shoppingMode}
             />
             {!arranging && visibleItems.length === 0 && (
               <div className="empty-state">

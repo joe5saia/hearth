@@ -17,10 +17,6 @@ declare global {
     optionsEvents: { type: string; target: string | null; related: string | null }[];
     /** Original fetch restored after the deliberate aisle-save rejection. */
     aisleFetch: typeof fetch;
-    /** Per-frame product displacement relative to its aisle heading. */
-    aisleFrameErrors: number[];
-    /** Signals completion of the aisle animation sampling period. */
-    aisleFramesDone: boolean;
     /** Pointer modality observed by the native-touch scenario. */
     aislePointer: string;
   }
@@ -392,8 +388,8 @@ async function commonNavigation(page: Page, touch: boolean, label: string, captu
       await editor.getByRole("button", { name: "Close" }).last().click();
     });
     await cancelDialog(page);
-    // iPhone and iPad import from the link at the top of Add recipe, not from Page options.
-    for (const name of touch ? ["Manage collections"] : ["Import recipe", "Manage collections"]) {
+    // Recipes import from the link at the top of Add recipe, not from Page options.
+    for (const name of ["Manage collections"]) {
       for (const escape of [true, false]) {
         const options = page.getByLabel("Page options", { exact: true });
         await options.focus(); await page.keyboard.press("Enter");
@@ -472,33 +468,22 @@ async function shoppingAndTimers(page: Page, touch: boolean, label: string, capt
     await page.goto(`${root}/${shoppingHash}`); await settle(page);
     assert.equal(await page.locator(".shopping-range").count(), 0);
     assert.equal(await page.getByRole("button", { name: /List Builder/ }).count(), 0, "List Builder is retired");
-    // Touch searches saved groceries as you type; desktop offers them after Add.
-    const suggest = async () => { if (!touch) await activate(page.getByRole("button", { name: "Add household item" }), touch); };
     const existing = original.groceries[0];
     if (existing) {
       await page.getByLabel("New household item").fill(existing.name.toUpperCase());
-      await suggest();
+      // The field searches saved groceries as you type; clearing it hides the results.
       await page.getByRole("button", { name: `Use existing ${existing.name}` }).waitFor();
-      if (touch) await page.getByLabel("New household item").fill("");
-      else await activate(page.getByRole("button", { name: "Cancel", exact: true }), touch);
+      await page.getByLabel("New household item").fill("");
       await page.locator(".extra-matches").waitFor({ state: "detached" });
-      assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "New household item", "Cancel returns focus to the name field");
     }
     const extraName = `Quick add smoke ${Date.now()}`;
     tempExtraNames.add(extraName);
     await page.getByLabel("New household item").fill(extraName);
-    if (touch) {
-      // Touch creates through the grocery editor, which holds the aisle, and saves straight onto the list.
-      await activate(page.getByRole("button", { name: "Add household item" }), touch);
-      assert.equal(await page.getByLabel("Store product name", { exact: true }).inputValue(), extraName, "editor starts with the typed name");
-      await page.getByLabel("Aisle (optional)").fill("Smoke aisle");
-      await activate(page.getByRole("button", { name: "Save grocery item" }), touch);
-    } else {
-      await page.getByLabel("Aisle for this item (optional)").fill("Smoke aisle");
-      await activate(page.getByRole("button", { name: "Add household item" }), touch);
-      const create = page.getByRole("button", { name: `Create “${extraName}”` });
-      if (await create.isVisible()) await activate(create, touch);
-    }
+    // A new item is created in the grocery editor, which holds the aisle, and saved straight onto the list.
+    await activate(page.getByRole("button", { name: "Add household item" }), touch);
+    assert.equal(await page.getByLabel("Store product name", { exact: true }).inputValue(), extraName, "editor starts with the typed name");
+    await page.getByLabel("Aisle (optional)").fill("Smoke aisle");
+    await activate(page.getByRole("button", { name: "Save grocery item" }), touch);
     await page.getByRole("button", { name: `Remove ${extraName} from this list`, exact: true }).waitFor();
     const added = (await household()).groceries.find((entry) => entry.name === extraName);
     assert(added, "quick-added grocery was not persisted");
@@ -519,7 +504,6 @@ async function shoppingAndTimers(page: Page, touch: boolean, label: string, capt
     const before = (await household()).groceries.length;
     const useExact = page.getByRole("button", { name: `Use existing ${exact.name}` });
     await page.getByLabel("New household item").fill(digits);
-    await suggest();
     await useExact.waitFor();
     assert.equal(await useExact.getAttribute("aria-describedby").then((id) => page.locator(`[id="${id}"]`).textContent()), "No aisle", "suggestion describes its aisle and list status");
     // Hold the membership write open: quick-add must wait so its save cannot hide this write's outcome.
@@ -536,7 +520,6 @@ async function shoppingAndTimers(page: Page, touch: boolean, label: string, capt
     assert(await page.getByRole("button", { name: "Add household item" }).isEnabled(), "quick-add resumes after list writes settle");
     assert((await listEntries()).some((entry) => entry.groceryId === exact.id && entry.checked === 0), "Use existing puts the grocery on the selected list");
     await page.getByLabel("New household item").fill(digits);
-    await suggest();
     await useExact.waitFor();
     assert.equal(await useExact.getAttribute("aria-describedby").then((id) => page.locator(`[id="${id}"]`).textContent()), "No aisle · On this list");
     await activate(useExact, touch);
@@ -564,12 +547,10 @@ async function shoppingAndTimers(page: Page, touch: boolean, label: string, capt
     await activate(page.getByLabel("Page options", { exact: true }), touch);
     await activate(page.getByRole("button", { name: "Arrange route" }), touch);
     assert(await page.locator(".route-editor").isVisible());
-    if (touch) {
-      // iPhone and iPad arrange only aisles; the list actions hide and Done in the sticky header returns.
-      assert.equal(await page.locator(".shopping-controls, .route-product, .shopping-side").count(), 0, "touch route editor shows only aisles");
-      await activate(page.getByRole("button", { name: "Done", exact: true }), touch);
-      assert.equal(await page.locator(".route-editor").count(), 0, "Done must leave the route editor");
-    }
+    // Arrange route shows only aisles; the list actions hide and Done in the sticky header returns.
+    assert.equal(await page.locator(".shopping-controls, .route-aisle .purchase-row, .shopping-side").count(), 0, "route editor shows only aisles");
+    await activate(page.getByRole("button", { name: "Done", exact: true }), touch);
+    assert.equal(await page.locator(".route-editor").count(), 0, "Done must leave the route editor");
     await activate(page.getByRole("button", { name: "Shopping mode", exact: true }), touch);
     assert(await page.locator(".app-shell.shopping-mode").isVisible());
     assert.equal(await page.locator(".route-editor").count(), 0, "shopping mode must replace the editor with a checklist");
@@ -710,25 +691,8 @@ async function shoppingAndTimers(page: Page, touch: boolean, label: string, capt
       await auditLayout(page, touch);
       await page.setViewportSize(viewport);
     }
-    // Only desktop's route editor lists products; iPhone and iPad arrange whole aisles.
-    if (!touch) {
-      await activate(page.getByLabel("Page options", { exact: true }), touch);
-      await activate(page.getByRole("button", { name: "Arrange route" }), touch);
-      const route = page.getByRole("region", { name: `Arrange ${groupLabel}`, exact: true });
-      const routeNames = await route.locator(".route-product > span").evaluateAll((nodes: Element[]) => nodes.map(node => node.childNodes[0].textContent));
-      const down = route.locator('.route-product button[aria-label$="down"]').first();
-      await down.scrollIntoViewIfNeeded(); await down.focus(); await page.keyboard.press("Enter");
-      await page.locator(".shopping-save-status").waitFor({ state: "detached" });
-      const afterKeyboard = await route.locator(".route-product > span").evaluateAll((nodes: Element[]) => nodes.map(node => node.childNodes[0].textContent));
-      assert.deepEqual(afterKeyboard, [routeNames[1], routeNames[0], ...routeNames.slice(2)]);
-    }
     await api("shopping-order", "PUT", before.shoppingOrder);
     await page.reload(); await settle(page);
-    // Desktop's keyboard leg above leaves the page in Arrange route; return to the list.
-    if (!touch) {
-      await activate(page.getByLabel("Page options", { exact: true }), touch);
-      await activate(page.getByRole("button", { name: "Done arranging" }), touch);
-    }
     await group.locator(".purchase-row").first().waitFor();
     assert.deepEqual(await names(), originalNames);
     assert.deepEqual((await household()).shoppingItems, before.shoppingItems);
@@ -774,9 +738,15 @@ async function shoppingAndTimers(page: Page, touch: boolean, label: string, capt
     const viewport = page.viewportSize();
     assert(viewport, "Resize scenario requires a configured viewport");
     await startAisleDrag(0);
+    const panelWidth = () => page.locator(".shopping-panel").evaluate((panel: HTMLElement) => panel.offsetWidth);
+    const widthBefore = await panelWidth();
     await page.setViewportSize({ ...viewport, width: viewport.width + 20 });
+    // A drag cancels when the list's own box resizes; a capped column needs a narrower panel instead.
+    if (await panelWidth() === widthBefore)
+      await page.locator(".shopping-panel").evaluate((panel: HTMLElement) => { panel.style.maxWidth = `${panel.offsetWidth - 20}px`; });
     await page.waitForFunction(() => !document.querySelector(".route-aisle.is-dragging"));
     await page.mouse.up();
+    await page.locator(".shopping-panel").evaluate((panel: HTMLElement) => { panel.style.maxWidth = ""; });
     await page.setViewportSize(viewport);
     await page.waitForFunction((width: number) => innerWidth === width, viewport.width);
     assert.deepEqual((await household()).shoppingOrder, moved.shoppingOrder, "resizing must cancel an aisle drag without saving");
@@ -788,30 +758,9 @@ async function shoppingAndTimers(page: Page, touch: boolean, label: string, capt
         ? new Promise((_, reject) => setTimeout(() => reject(new Error("Aisle smoke rejected save")), 80)) : fetch(...args);
     });
     try {
-      await page.evaluate(() => {
-        const aisle = document.querySelector(".route-aisle");
-        if (!aisle) throw new Error("Route aisle is missing");
-        const heading = aisle.querySelector(".aisle-heading");
-        // iPhone and iPad list no products under aisles, so only desktop measures the pair.
-        const product = aisle.querySelector(".route-product");
-        if (!heading) throw new Error("Expected an aisle heading");
-        const start = performance.now();
-        const w = window;
-        w.aisleFrameErrors = [];
-        w.aisleFramesDone = false;
-        const sample = () => {
-          // Their adjoining edges must stay together, including when a narrow heading wraps.
-          w.aisleFrameErrors.push(product ? Math.abs(product.getBoundingClientRect().top - heading.getBoundingClientRect().bottom) : 0);
-          if (performance.now() - start < 700) requestAnimationFrame(sample);
-          else w.aisleFramesDone = true;
-        };
-        sample();
-      });
       await activate(sections.first().locator('.aisle-heading button[aria-label$="down"]'), touch);
-      await page.waitForFunction(() => window.aisleFramesDone);
       await page.locator(".shopping-save-status").waitFor({ state: "detached" });
       assert.deepEqual(await names(), [initial[2], initial[0], initial[1], ...initial.slice(3)]);
-      assert(await page.evaluate(() => window.aisleFrameErrors.every((offset) => offset < 1)), "aisle animation/rollback must move products together with their heading");
       assert.deepEqual((await household()).shoppingOrder, moved.shoppingOrder);
     } finally {
       await page.evaluate(() => { window.fetch = window.aisleFetch; });

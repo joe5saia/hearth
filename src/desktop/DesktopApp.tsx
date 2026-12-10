@@ -55,7 +55,7 @@ export function DesktopApp({ hearth }: { hearth: Hearth }) {
           {undo && !toast && (
             <div className="toast" role="status">
               <Check size={17} />
-              {undo.message}
+              <span className="toast-message">{undo.message}</span>
               <button className="toast-undo" onClick={runUndo}>
                 Undo
               </button>

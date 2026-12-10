@@ -80,7 +80,6 @@ export function Dialogs({ hearth }: { hearth: Hearth }) {
               setError("");
             }}
             save={(additions) => addFromMeals(currentList, additions)}
-            compact
           />
         </Dialog>
       )}
@@ -330,7 +329,7 @@ export function Dialogs({ hearth }: { hearth: Hearth }) {
       {modal?.kind === "editor" && (
         <Dialog
           recover={conflictPath === "groceries" ? undefined : recoverDraft}
-          // Adding a recipe on a phone is importing a link, so its header keeps only Close.
+          // Adding a recipe starts from a link, so its header keeps only Close.
           timerHost={modal.isNew ? undefined : setTimerDialogHost}
           shareable={!modal.isNew}
           title={modal.meal ? "Edit meal" : modal.isNew ? "Add a recipe" : "Edit recipe"}

@@ -386,7 +386,6 @@ try {
     await click(dialog().getByRole("button", { name: "Cancel", exact: true }));
     await menu("Arrange route");
     const expectedAisles = (await page.locator(".route-aisle > .aisle-heading h3").allTextContents()).map(
-      // Headings also contain the rename button's icon spacing.
       (heading: string) => (heading.trim() === "No aisle assigned" ? "" : heading.trim().slice("Aisle ".length)),
     );
     assert(expectedAisles.length >= 2, "Demo needs two aisles to exercise route arrangement");
@@ -407,9 +406,11 @@ try {
       "Quick add saves a new grocery for next time and puts it on the list. Add one, use the immersive shopping view, pick it up, then return to navigation.",
     );
     await page.getByLabel("New household item").fill(extraName);
+    // No saved grocery has this exact name, so adding opens the grocery editor, which saves it onto the list.
     await click(page.getByRole("button", { name: "Add household item", exact: true }));
-    const create = page.getByRole("button", { name: `Create “${extraName}”`, exact: true });
-    if (await create.isVisible()) await click(create);
+    await dialog().getByLabel("Store product name").waitFor();
+    assert.equal(await dialog().getByLabel("Store product name").inputValue(), extraName);
+    await click(dialog().getByRole("button", { name: "Save grocery item", exact: true }));
     data = await persisted((h) => h.groceries.some((g) => g.name === extraName));
     const extra = data.groceries.find((g) => g.name === extraName);
     assert(extra, "Saved demo grocery must exist");

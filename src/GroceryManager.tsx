@@ -34,6 +34,9 @@ export function GroceryForm({ item, aisles, busy, error, save, cancel, remove }:
   const hintId = useId();
   const aisleId = useId();
   const aisleInput = useRef<HTMLInputElement>(null);
+  const aislePicker = useRef<HTMLDivElement>(null);
+  // A pointer press elsewhere in the form defers collapsing the aisle list until after its click.
+  const pressing = useRef(false);
   const [aislesOpen, setAislesOpen] = useState(true);
   const [activeAisle, setActiveAisle] = useState<string | null>(null);
   const [aisleMessage, setAisleMessage] = useState("");
@@ -97,6 +100,23 @@ export function GroceryForm({ item, aisles, busy, error, save, cancel, remove }:
   return (
     <form
       className="modal-form grocery-form"
+      onPointerDown={() => {
+        pressing.current = true;
+        // The click follows pointerup in the same task, so collapsing afterwards cannot move its target.
+        addEventListener(
+          "pointerup",
+          () =>
+            setTimeout(() => {
+              pressing.current = false;
+
+              if (!aislePicker.current?.contains(document.activeElement)) {
+                setAislesOpen(false);
+                setActiveAisle(null);
+              }
+            }),
+          { once: true, capture: true },
+        );
+      }}
       onClick={(event) => {
         // Collapse after pointer release so recentering the dialog cannot turn a field click into a backdrop click.
         if (event.target instanceof Element && !event.target.closest(".quantity-picker"))
@@ -165,6 +185,7 @@ export function GroceryForm({ item, aisles, busy, error, save, cancel, remove }:
           />
         </label>
         <div
+          ref={aislePicker}
           className="aisle-picker"
           onKeyDown={(event) => {
             if (event.key === "Escape" && showAisles && !event.nativeEvent.isComposing) {
@@ -176,7 +197,8 @@ export function GroceryForm({ item, aisles, busy, error, save, cancel, remove }:
             }
           }}
           onBlur={(event) => {
-            if (!event.currentTarget.contains(event.relatedTarget)) {
+            // Collapsing mid-press would shift the button under the pointer, such as Save onto the backdrop.
+            if (!pressing.current && !event.currentTarget.contains(event.relatedTarget)) {
               setAislesOpen(false);
               setActiveAisle(null);
             }

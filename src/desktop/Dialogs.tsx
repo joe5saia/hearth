@@ -41,6 +41,7 @@ export function Dialogs({ hearth }: { hearth: Hearth }) {
     route,
     saveCollection,
     saveGrocery,
+    createExtraGrocery,
     saveList,
     saveMeal,
     saveMealNote,
@@ -126,7 +127,7 @@ export function Dialogs({ hearth }: { hearth: Hearth }) {
               setModal(null);
               setError("");
             }}
-            save={(item) => saveGrocery(item, true)}
+            save={(item) => (modal.addToList ? createExtraGrocery(item) : saveGrocery(item, true))}
             remove={
               data.groceries.some((item) => item.id === modal.item.id)
                 ? () => deleteGrocery(modal.item)
@@ -328,7 +329,9 @@ export function Dialogs({ hearth }: { hearth: Hearth }) {
       {modal?.kind === "editor" && (
         <Dialog
           recover={conflictPath === "groceries" ? undefined : recoverDraft}
-          timerHost={setTimerDialogHost}
+          // Adding a recipe starts from a link, so its header keeps only Close.
+          timerHost={modal.isNew ? undefined : setTimerDialogHost}
+          shareable={!modal.isNew}
           title={modal.meal ? "Edit meal" : modal.isNew ? "Add a recipe" : "Edit recipe"}
           close={() => {
             setModal(null);
@@ -351,6 +354,11 @@ export function Dialogs({ hearth }: { hearth: Hearth }) {
             busy={busy}
             error={error}
             save={(recipe, meal) => saveRecipe(recipe, meal, modal.isNew)}
+            imported={
+              modal.isNew && !modal.meal
+                ? (recipe, warnings) => setModal({ kind: "editor", recipe, warnings, isNew: true })
+                : undefined
+            }
             remove={
               modal.meal
                 ? () => deleteEditedMeal(modal.meal)
