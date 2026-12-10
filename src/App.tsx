@@ -749,12 +749,16 @@ export function useHearth() {
 
     if (!day) return;
     day.focus({ preventScroll: true });
-    window.scrollBy(
-      0,
-      day.getBoundingClientRect().top - (planToolbar.current?.getBoundingClientRect().bottom ?? 0) - 16,
-    );
+    // iPad and iPhone have no plan toolbar; their sticky page header is the top edge instead.
+    const edge = planToolbar.current ?? document.querySelector(".topbar");
+    const target = (edge?.getBoundingClientRect().bottom ?? 0) + 16;
+    window.scrollBy(0, day.getBoundingClientRect().top - target);
+
+    // A jump renders only the chosen week, so a late-week day cannot reach the top until later weeks render.
+    if (day.getBoundingClientRect().top - target > 1)
+      return setPlanWindow((current) => ({ ...current, count: current.count + 1 }));
     setJumpDate(null);
-  }, [week, jumpDate, page]);
+  }, [week, jumpDate, page, planWindow.count]);
   useEffect(() => {
     const start = planStart.current;
     const end = planEnd.current;

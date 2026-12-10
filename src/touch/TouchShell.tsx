@@ -89,7 +89,8 @@ export function TouchShell({
           <a className="mobile-brand" href="#plan" aria-label="Hearth meal plan">
             <img src="/brand/icon-small.svg" alt="Hearth" width="28" height="28" />
           </a>
-          <h1>
+          {/* The plan's title repeats the active tab, so it stays only for assistive technology. */}
+          <h1 className={page === "plan" ? "sr-only" : undefined}>
             {page === "plan"
               ? "Meal plan"
               : page === "recipes"
@@ -101,7 +102,7 @@ export function TouchShell({
                     : "Shopping list"}
           </h1>
           <div className="timer-slot" ref={timerHost} />
-          <ShareLink compact />
+          {page !== "plan" && <ShareLink compact />}
           {actions}
         </header>
         {children}

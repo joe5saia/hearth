@@ -1,5 +1,6 @@
 import {
   ArrowDownToLine,
+  CalendarCheck,
   MessageCircle,
   MoreHorizontal,
   Package,
@@ -7,16 +8,16 @@ import {
   Plus,
   SlidersHorizontal,
 } from "lucide-react";
-import { newGrocery } from "../domain";
+import { dateKey, newGrocery } from "../domain";
 import type { Hearth } from "../App";
 
 /** iPad and iPhone page header actions: the page's add button and its options menu. */
 export function HeaderActions({ hearth }: { hearth: Hearth }) {
   const {
-    addMeal,
     arranging,
     busy,
     fileTicket,
+    jumpToDate,
     navigate,
     newRecipe,
     page,
@@ -29,8 +30,14 @@ export function HeaderActions({ hearth }: { hearth: Hearth }) {
   return (
     <>
       {page === "plan" ? (
-        <button className="primary page-add" aria-label="Add a meal" onClick={() => addMeal()}>
-          <Plus size={17} /> <span>Add meal</span>
+        // Each day's plus button adds meals here, so the header keeps only the jump back to today.
+        <button
+          className="icon-button page-today"
+          aria-label="Go to today"
+          title="Today"
+          onClick={() => jumpToDate(dateKey(new Date()))}
+        >
+          <CalendarCheck size={20} />
         </button>
       ) : page === "recipes" ? (
         <button className="primary page-add" aria-label="Add a recipe" onClick={newRecipe}>

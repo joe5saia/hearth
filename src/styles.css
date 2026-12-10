@@ -220,6 +220,15 @@ main {
   font-size: 0.875rem;
   flex-shrink: 0;
 }
+/* Without a visible title, the controls after it keep their place at the end of the bar. */
+.topbar h1.sr-only + .timer-slot {
+  margin-left: auto;
+}
+.topbar .page-today {
+  width: 44px;
+  height: 44px;
+  color: var(--olive);
+}
 .page-options {
   position: relative;
   flex-shrink: 0;

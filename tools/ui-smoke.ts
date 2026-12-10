@@ -188,6 +188,28 @@ async function commonNavigation(page: Page, touch: boolean, label: string, captu
       const box = week.getBoundingClientRect();
       return box.top < innerHeight && box.bottom > 0;
     });
+    if (touch) {
+      // iPhone and iPad trade the title, Share, Add meal, and date picker for one Today button and each day's +.
+      assert.equal(await page.locator(".topbar h1").evaluate((title: HTMLElement) => title.getBoundingClientRect().width), 1, "the plan title is for assistive technology only");
+      await page.getByRole("heading", { name: "Meal plan", exact: true }).waitFor({ state: "attached" });
+      for (const removed of [page.getByText("Jump to date", { exact: true }), page.getByRole("button", { name: "Share link" }), page.getByRole("button", { name: "Add a meal" }), page.locator("main").getByText("Shopping list")])
+        assert.equal(await removed.count(), 0, "the plan header keeps only the timer, Today and page options");
+      assert.equal(await page.locator("nav").getByRole("link", { name: "Shopping list" }).count(), 1, "Shopping list stays in the navigation");
+      if (capture) await screenshot(page, `${label}-plan-header`);
+      await page.goto(`${root}/#plan?week=2029-12-29`); await settle(page);
+      assert.equal(await page.locator(".day.is-today").count(), 0, "the starting week must not include today");
+      await activate(page.getByRole("button", { name: "Go to today", exact: true }), touch);
+      await page.locator(".day.is-today").waitFor();
+      assert(await weekInView(".day.is-today"), "Today must scroll the current week into view");
+      assert(await page.locator(".day.is-today").evaluate((day: HTMLElement) => {
+        const header = document.querySelector(".topbar")?.getBoundingClientRect();
+        const gap = header ? day.getBoundingClientRect().top - header.bottom : -1;
+        return day === document.activeElement && gap >= 0 && gap <= 24;
+      }), "Today must focus the current day directly below the sticky header");
+      await auditLayout(page, touch);
+      if (capture) await screenshot(page, `${label}-today`);
+      await activate(page.locator(".day.is-today").getByRole("button", { name: /^Add meal for / }), touch);
+    } else {
     const trigger = page.getByText("Jump to date", { exact: true });
     await activate(trigger, touch);
     await auditLayout(page, touch);
@@ -218,6 +240,7 @@ async function commonNavigation(page: Page, touch: boolean, label: string, captu
     await activate(trigger, touch);
     await activate(page.getByRole("button", { name: "Add a meal" }).first(), touch);
     assert.equal(await page.locator(".date-picker[open]").count(), 0, "an outside tap must dismiss the picker");
+    }
     const dialog = page.getByRole("dialog", { name: "Add a meal" });
     await dialog.waitFor();
     assert(await dialog.locator(".selected-recipe").evaluate((card: HTMLElement) => {

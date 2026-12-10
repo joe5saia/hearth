@@ -1,6 +1,5 @@
-import { DateJump } from "../DateJump";
-import { addDays, dateKey, quantity, weekStart } from "../domain";
-import { Plus, ShoppingBasket, Users } from "lucide-react";
+import { addDays, dateKey, quantity } from "../domain";
+import { Plus, Users } from "lucide-react";
 import { readableDate } from "../format";
 import { MealCard } from "../MealCard";
 import { Photo } from "../Photo";
@@ -12,34 +11,18 @@ export function PlanPage({ hearth }: { hearth: Hearth }) {
     addMeal,
     busy,
     deleteMeal,
-    jumpToDate,
     loadEarlierPlanWeek,
     loadLaterPlanWeek,
     mealsOn,
-    navigate,
     planEnd,
     planStart,
-    planToolbar,
     planWindow,
-    selectedPlanDate,
     setModal,
     week,
   } = hearth;
 
   return (
     <>
-      <div className="section-toolbar plan-toolbar" ref={planToolbar}>
-        <div className="week-navigation">
-          <DateJump
-            date={selectedPlanDate && weekStart(selectedPlanDate) === week ? selectedPlanDate : week}
-            onSelect={jumpToDate}
-          />
-        </div>
-        <button className="text-button shop-week" onClick={() => navigate("shopping")}>
-          <ShoppingBasket size={17} />
-          <span>Shopping list</span>
-        </button>
-      </div>
       <div className="plan-timeline">
         <button ref={planStart} className="text-button plan-more" onClick={loadEarlierPlanWeek}>
           Show earlier weeks
