@@ -1,5 +1,5 @@
 import { Effect, Schema } from "effect";
-import { database, stored, NotFound, Conflict } from "./storage";
+import { database, decodeStored, NotFound, Conflict } from "./storage";
 import {
   TicketStatusSchema,
   TicketResourceSchema,
@@ -37,6 +37,18 @@ const ChangeRow = Schema.Struct({
   author_name: Schema.String,
   created_at: Schema.String,
 });
+
+const decodeTicket = decodeStored(TicketRow);
+
+const decodeTickets = decodeStored(Schema.Array(TicketRow));
+
+const decodeMessages = decodeStored(Schema.Array(MessageRow));
+
+const decodeChanges = decodeStored(Schema.Array(ChangeRow));
+
+const decodeSummaries = decodeStored(Schema.Array(TicketSummarySchema));
+
+const decodeDetail = decodeStored(TicketDetailSchema);
 
 const summary = (row: typeof TicketRow.Type) => ({
   ticketId: row.id,
@@ -87,126 +99,114 @@ const titleOf = (text: string) => {
 };
 
 /** Opens a ticket with its first message; resending the same IDs returns the stored ticket unchanged. */
-export const openTicket = (db: D1Database, author: TicketAuthor, input: typeof NewTicketSchema.Type) =>
-  Effect.gen(function* () {
-    const existing = yield* database(() =>
-      db.prepare("SELECT ticket_id FROM marcus_messages WHERE id=?").bind(input.messageId).first(),
-    );
+export const openTicket = Effect.fn("tickets.openTicket")(function* (
+  db: D1Database,
+  author: TicketAuthor,
+  input: typeof NewTicketSchema.Type,
+) {
+  const existing = yield* database(() =>
+    db.prepare("SELECT ticket_id FROM marcus_messages WHERE id=?").bind(input.messageId).first(),
+  );
 
-    if (existing && existing.ticket_id !== input.ticketId)
-      return yield* new Conflict({ message: "This message already belongs to another conversation." });
+  if (existing && existing.ticket_id !== input.ticketId)
+    return yield* new Conflict({ message: "This message already belongs to another conversation." });
 
-    yield* database(() =>
-      db.batch([
-        db
-          .prepare(
-            `INSERT OR IGNORE INTO marcus_tickets(id,title,opened_by,opened_by_name,resource) VALUES(?,?,?,?,?)`,
-          )
-          .bind(
-            input.ticketId,
-            titleOf(input.text),
-            author.id,
-            author.name,
-            input.resource ? JSON.stringify(input.resource) : null,
-          ),
-        ...humanMessage(db, input.ticketId, input.messageId, author, input.text),
-      ]),
-    );
+  yield* database(() =>
+    db.batch([
+      db
+        .prepare(
+          `INSERT OR IGNORE INTO marcus_tickets(id,title,opened_by,opened_by_name,resource) VALUES(?,?,?,?,?)`,
+        )
+        .bind(
+          input.ticketId,
+          titleOf(input.text),
+          author.id,
+          author.name,
+          input.resource ? JSON.stringify(input.resource) : null,
+        ),
+      ...humanMessage(db, input.ticketId, input.messageId, author, input.text),
+    ]),
+  );
 
-    return yield* getTicket(db, input.ticketId);
-  });
+  return yield* getTicket(db, input.ticketId);
+});
 
 /** Adds a household member's message and hands the ticket back to Marcus; a repeated message ID changes nothing. */
-export const addTicketMessage = (
+export const addTicketMessage = Effect.fn("tickets.addTicketMessage")(function* (
   db: D1Database,
   author: TicketAuthor,
   ticketId: string,
   input: typeof NewTicketMessageSchema.Type,
-) =>
-  Effect.gen(function* () {
-    const existing = yield* database(() =>
-      db.prepare("SELECT ticket_id FROM marcus_messages WHERE id=?").bind(input.messageId).first(),
-    );
+) {
+  const existing = yield* database(() =>
+    db.prepare("SELECT ticket_id FROM marcus_messages WHERE id=?").bind(input.messageId).first(),
+  );
 
-    if (existing) {
-      if (existing.ticket_id !== ticketId)
-        return yield* new Conflict({ message: "This message already belongs to another conversation." });
-
-      return yield* getTicket(db, ticketId);
-    }
-
-    const ticket = yield* database(() =>
-      db.prepare("SELECT 1 FROM marcus_tickets WHERE id=?").bind(ticketId).first(),
-    );
-
-    if (!ticket) return yield* new NotFound({ message: "That conversation couldn’t be found." });
-
-    yield* database(() =>
-      db.batch([
-        ...humanMessage(db, ticketId, input.messageId, author, input.text),
-        db
-          .prepare(`UPDATE marcus_tickets SET status='sent', status_line='', updated_at=${now} WHERE id=?`)
-          .bind(ticketId),
-      ]),
-    );
+  if (existing) {
+    if (existing.ticket_id !== ticketId)
+      return yield* new Conflict({ message: "This message already belongs to another conversation." });
 
     return yield* getTicket(db, ticketId);
-  });
+  }
+
+  const ticket = yield* database(() =>
+    db.prepare("SELECT 1 FROM marcus_tickets WHERE id=?").bind(ticketId).first(),
+  );
+
+  if (!ticket) return yield* new NotFound({ message: "That conversation couldn’t be found." });
+
+  yield* database(() =>
+    db.batch([
+      ...humanMessage(db, ticketId, input.messageId, author, input.text),
+      db
+        .prepare(`UPDATE marcus_tickets SET status='sent', status_line='', updated_at=${now} WHERE id=?`)
+        .bind(ticketId),
+    ]),
+  );
+
+  return yield* getTicket(db, ticketId);
+});
 
 /** Lists every household ticket, most recently active first. */
-export const listTickets = (db: D1Database) =>
-  Effect.gen(function* () {
-    const rows = yield* database(() =>
-      db.prepare("SELECT * FROM marcus_tickets ORDER BY updated_at DESC, id").all(),
-    );
+export const listTickets = Effect.fn("tickets.listTickets")(function* (db: D1Database) {
+  const rows = yield* database(() =>
+    db.prepare("SELECT * FROM marcus_tickets ORDER BY updated_at DESC, id").all(),
+  );
 
-    return yield* stored(() =>
-      Schema.decodeUnknownSync(Schema.Array(TicketSummarySchema))(
-        rows.results.map((row) => summary(Schema.decodeUnknownSync(TicketRow)(row))),
-      ),
-    );
-  });
+  return yield* decodeSummaries((yield* decodeTickets(rows.results)).map(summary));
+});
 
 /** Reads one ticket and its whole conversation, oldest message first. */
-export const getTicket = (db: D1Database, ticketId: string) =>
-  Effect.gen(function* () {
-    const [ticket, messages, changes] = yield* database(() =>
-      db.batch([
-        db.prepare("SELECT * FROM marcus_tickets WHERE id=?").bind(ticketId),
-        db
-          .prepare("SELECT * FROM marcus_messages WHERE ticket_id=? ORDER BY created_at, rowid")
-          .bind(ticketId),
-        db
-          .prepare(
-            "SELECT tool,author_id,author_name,created_at FROM marcus_actions WHERE ticket_id=? ORDER BY id",
-          )
-          .bind(ticketId),
-      ]),
-    );
+export const getTicket = Effect.fn("tickets.getTicket")(function* (db: D1Database, ticketId: string) {
+  const [ticket, messages, changes] = yield* database(() =>
+    db.batch([
+      db.prepare("SELECT * FROM marcus_tickets WHERE id=?").bind(ticketId),
+      db.prepare("SELECT * FROM marcus_messages WHERE ticket_id=? ORDER BY created_at, rowid").bind(ticketId),
+      db
+        .prepare(
+          "SELECT tool,author_id,author_name,created_at FROM marcus_actions WHERE ticket_id=? ORDER BY id",
+        )
+        .bind(ticketId),
+    ]),
+  );
 
-    if (!ticket.results[0]) return yield* new NotFound({ message: "That conversation couldn’t be found." });
+  if (!ticket.results[0]) return yield* new NotFound({ message: "That conversation couldn’t be found." });
 
-    return yield* stored(() =>
-      Schema.decodeUnknownSync(TicketDetailSchema)({
-        ...summary(Schema.decodeUnknownSync(TicketRow)(ticket.results[0])),
-        messages: messages.results.map((value) => {
-          const row = Schema.decodeUnknownSync(MessageRow)(value);
-
-          return {
-            id: row.id,
-            author: row.author_id === null ? "marcus" : { id: row.author_id, name: row.author_name ?? "" },
-            text: row.text,
-            at: row.created_at,
-          };
-        }),
-        changes: changes.results.map((value) => {
-          const row = Schema.decodeUnknownSync(ChangeRow)(value);
-
-          return { tool: row.tool, for: { id: row.author_id, name: row.author_name }, at: row.created_at };
-        }),
-      }),
-    );
+  return yield* decodeDetail({
+    ...summary(yield* decodeTicket(ticket.results[0])),
+    messages: (yield* decodeMessages(messages.results)).map((row) => ({
+      id: row.id,
+      author: row.author_id === null ? "marcus" : { id: row.author_id, name: row.author_name ?? "" },
+      text: row.text,
+      at: row.created_at,
+    })),
+    changes: (yield* decodeChanges(changes.results)).map((row) => ({
+      tool: row.tool,
+      for: { id: row.author_id, name: row.author_name },
+      at: row.created_at,
+    })),
   });
+});
 
 const SupportMessageRow = Schema.Struct({
   seq: Schema.Number,
@@ -221,45 +221,46 @@ const SupportMessageRow = Schema.Struct({
   resource: Schema.NullOr(Schema.fromJsonString(TicketResourceSchema)),
 });
 
+const decodeSupportMessages = decodeStored(Schema.Array(SupportMessageRow));
+
 /** Human messages after `after`, across every ticket, in seq order; Marcus's replies are never included. */
-export const supportMessages = (db: D1Database, after: number, limit: number) =>
-  Effect.gen(function* () {
-    const rows = yield* database(() =>
-      db
-        .prepare(
-          `SELECT m.seq,m.ticket_id,m.id,m.text,m.author_id,m.author_name,t.title,t.opened_by,t.opened_by_name,t.resource
+export const supportMessages = Effect.fn("tickets.supportMessages")(function* (
+  db: D1Database,
+  after: number,
+  limit: number,
+) {
+  const rows = yield* database(() =>
+    db
+      .prepare(
+        `SELECT m.seq,m.ticket_id,m.id,m.text,m.author_id,m.author_name,t.title,t.opened_by,t.opened_by_name,t.resource
            FROM marcus_messages m JOIN marcus_tickets t ON t.id=m.ticket_id
            WHERE m.seq > ? ORDER BY m.seq LIMIT ?`,
-        )
-        .bind(after, limit)
-        .all(),
-    );
+      )
+      .bind(after, limit)
+      .all(),
+  );
 
-    return yield* stored(() =>
-      rows.results.map((value) => {
-        const row = Schema.decodeUnknownSync(SupportMessageRow)(value);
+  return (yield* decodeSupportMessages(rows.results)).map((row) => {
+    const base = { title: row.title, openedBy: { id: row.opened_by, name: row.opened_by_name } };
+    // Omit the key entirely for tickets that are not about a household record.
+    const ticket = row.resource ? { ...base, resource: row.resource } : base;
 
-        const base = { title: row.title, openedBy: { id: row.opened_by, name: row.opened_by_name } };
-        // Omit the key entirely for tickets that are not about a household record.
-        const ticket = row.resource ? { ...base, resource: row.resource } : base;
-
-        return {
-          seq: row.seq,
-          ticketId: row.ticket_id,
-          messageId: row.id,
-          text: row.text,
-          author: { id: row.author_id, name: row.author_name },
-          ticket,
-        };
-      }),
-    );
+    return {
+      seq: row.seq,
+      ticketId: row.ticket_id,
+      messageId: row.id,
+      text: row.text,
+      author: { id: row.author_id, name: row.author_name },
+      ticket,
+    };
   });
+});
 
 /**
  * Records Marcus's reply once per `updateId` and moves the status only when `statusSeq` is newer than
  * the stored one, so a delayed `working` never overwrites `done`.
  */
-export const supportUpdate = (
+export const supportUpdate = Effect.fn("tickets.supportUpdate")(function* (
   db: D1Database,
   update: {
     ticketId: string;
@@ -269,33 +270,32 @@ export const supportUpdate = (
     text?: string;
     statusLine?: string;
   },
-) =>
-  Effect.gen(function* () {
-    const ticket = yield* database(() =>
-      db.prepare("SELECT 1 FROM marcus_tickets WHERE id=?").bind(update.ticketId).first(),
-    );
+) {
+  const ticket = yield* database(() =>
+    db.prepare("SELECT 1 FROM marcus_tickets WHERE id=?").bind(update.ticketId).first(),
+  );
 
-    if (!ticket) return yield* new NotFound({ message: `No ticket ${update.ticketId} exists.` });
+  if (!ticket) return yield* new NotFound({ message: `No ticket ${update.ticketId} exists.` });
 
-    yield* database(() =>
-      db.batch([
-        ...(update.text === undefined
-          ? []
-          : [
-              db
-                .prepare(
-                  `INSERT OR IGNORE INTO marcus_messages(id,ticket_id,update_id,text) VALUES(lower(hex(randomblob(16))),?,?,?)`,
-                )
-                .bind(update.ticketId, update.updateId, update.text),
-            ]),
-        db
-          .prepare(
-            `UPDATE marcus_tickets SET status=?, status_line=?, status_seq=?, updated_at=${now}
+  yield* database(() =>
+    db.batch([
+      ...(update.text === undefined
+        ? []
+        : [
+            db
+              .prepare(
+                `INSERT OR IGNORE INTO marcus_messages(id,ticket_id,update_id,text) VALUES(lower(hex(randomblob(16))),?,?,?)`,
+              )
+              .bind(update.ticketId, update.updateId, update.text),
+          ]),
+      db
+        .prepare(
+          `UPDATE marcus_tickets SET status=?, status_line=?, status_seq=?, updated_at=${now}
              WHERE id=? AND status_seq < ?`,
-          )
-          .bind(update.status, update.statusLine ?? "", update.statusSeq, update.ticketId, update.statusSeq),
-      ]),
-    );
+        )
+        .bind(update.status, update.statusLine ?? "", update.statusSeq, update.ticketId, update.statusSeq),
+    ]),
+  );
 
-    return { ok: true as const };
-  });
+  return { ok: true as const };
+});

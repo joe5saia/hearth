@@ -39,6 +39,9 @@ type Delivery = { headers: Record<string, string>; body: string };
 
 const deliveries: Delivery[] = [];
 
+// Wakes a test waiting in waitForDeliveries as soon as the receiver records a delivery.
+let delivered = () => {};
+
 const people = {
   joe: { sub: "joe-sub", email: "joe5saia@gmail.com", name: "Joe" },
   shannon: { sub: "shannon-sub", email: "shannonnitroy@gmail.com", name: "Shannon" },
@@ -71,6 +74,7 @@ async function outbound(request: Request) {
 
   if (request.url === hookUrl) {
     deliveries.push({ headers: Object.fromEntries(request.headers), body: await request.text() });
+    delivered();
 
     return new Response(null, { status: hookStatus });
   }
@@ -306,11 +310,14 @@ const subscribe = (token: string, url = hookUrl, cursor: string | null = null) =
     ttlMs: 86_400_000,
   });
 
+/** Resolves once the receiver has recorded `count` deliveries; the test timeout bounds a missing one. */
 async function waitForDeliveries(count: number) {
-  for (let i = 0; i < 100 && deliveries.length < count; i++) await new Promise((r) => setTimeout(r, 50));
+  while (deliveries.length < count) await new Promise<void>((resolve) => (delivered = resolve));
 
   return deliveries;
 }
+
+const outboxRows = "SELECT o.state FROM event_outbox o JOIN marcus_messages m ON m.seq=o.seq WHERE m.id=?";
 
 /** Verifies a delivery the way a Standard Webhooks receiver does, over the raw body. */
 function verified(delivery: Delivery) {
@@ -392,7 +399,11 @@ it("delivers a signed event for each new household message and lets Marcus reply
   expect((await site("shannon", "/api/marcus/tickets", opening)).status).toBe(200);
 
   const [delivery] = await waitForDeliveries(1);
-  await new Promise((r) => setTimeout(r, 300));
+  // The repeat queued no second row, and the one row stays leased until its run records it as delivered,
+  // so once it is delivered no later run can send it again.
+  const outbox = await worker.getD1Database("DB", "mcp");
+  expect((await outbox.prepare(outboxRows).bind(messageId).all()).results).toHaveLength(1);
+  await expect.poll(() => outbox.prepare(outboxRows).bind(messageId).first("state")).toBe("delivered");
   expect(deliveries).toHaveLength(1);
   expect(verified(delivery)).toBe(true);
   expect(delivery.headers["x-mcp-subscription-id"]).toBe(first.result.id);
@@ -626,12 +637,9 @@ it("lets Marcus hold recipes and support in one grant, step up to it, and opt ou
   expect("error" in optedOut && optedOut.error.code).toBe(-32024);
   expect((await tool(afterRefresh.access_token, "list_collections", {})).isError).not.toBe(true);
 
-  // A message sent after opting out reaches nobody.
-  await site("joe", "/api/marcus/tickets", {
-    ticketId: randomUUID(),
-    messageId: randomUUID(),
-    text: "Anyone?",
-  });
-  await new Promise((r) => setTimeout(r, 300));
+  // A message sent after opting out queues no delivery, so it reaches nobody.
+  const unheard = randomUUID();
+  await site("joe", "/api/marcus/tickets", { ticketId: randomUUID(), messageId: unheard, text: "Anyone?" });
+  expect((await db.prepare(outboxRows).bind(unheard).all()).results).toHaveLength(0);
   expect(deliveries).toHaveLength(0);
 });

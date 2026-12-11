@@ -57,7 +57,7 @@ function ticketsApi(
   return Effect.gen(function* () {
     const path = new URL(request.url).pathname;
     const method = request.method;
-    const announce = () => ctx?.waitUntil(deliverEvents(env));
+    const announce = () => ctx?.waitUntil(Effect.runPromise(deliverEvents(env)));
 
     if (method === "GET" && path === "/api/marcus/tickets") return Response.json(yield* listTickets(env.DB));
 

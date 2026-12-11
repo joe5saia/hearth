@@ -1,4 +1,4 @@
-import * as z from "zod";
+import { Option, Schema } from "effect";
 
 /** Household tools that never change data; calls to them need no idempotency key and leave no record. */
 export const readOnlyTools = new Set([
@@ -15,11 +15,13 @@ export const readOnlyTools = new Set([
 /** A household member's message a support call acts through. */
 export type TicketMessage = { ticketId: string; messageId: string; authorId: string; authorName: string };
 
-const MessageRow = z.object({ ticket_id: z.string(), author_id: z.string(), author_name: z.string() });
+const decodeMessageRow = Schema.decodeUnknownOption(
+  Schema.Struct({ ticket_id: Schema.String, author_id: Schema.String, author_name: Schema.String }),
+);
 
 /** The message a support call acts through, if a household member wrote it in the last 24 hours. */
 export async function ticketMessage(db: D1Database, messageId: string): Promise<TicketMessage | undefined> {
-  const row = MessageRow.safeParse(
+  const row = decodeMessageRow(
     await db
       .prepare(
         `SELECT ticket_id, author_id, author_name FROM marcus_messages
@@ -30,26 +32,34 @@ export async function ticketMessage(db: D1Database, messageId: string): Promise<
       .first(),
   );
 
-  if (!row.success) return undefined;
+  if (Option.isNone(row)) return undefined;
 
   return {
-    ticketId: row.data.ticket_id,
+    ticketId: row.value.ticket_id,
     messageId,
-    authorId: row.data.author_id,
-    authorName: row.data.author_name,
+    authorId: row.value.author_id,
+    authorName: row.value.author_name,
   };
 }
 
-const ToolCall = z.object({
-  jsonrpc: z.literal("2.0"),
-  id: z.union([z.string(), z.number()]),
-  method: z.literal("tools/call"),
-  params: z.object({ name: z.string(), arguments: z.json().optional() }),
-});
+const decodeToolCall = Schema.decodeUnknownOption(
+  Schema.Struct({
+    jsonrpc: Schema.Literal("2.0"),
+    id: Schema.Union([Schema.String, Schema.Number]),
+    method: Schema.Literal("tools/call"),
+    params: Schema.Struct({ name: Schema.String, arguments: Schema.optional(Schema.Json) }),
+  }),
+);
 
-const ToolResponse = z.object({ result: z.object({ isError: z.boolean().optional() }).loose().optional() });
+// Checked with Schema.is, never decoded: the stored replay keeps every field of the tool result.
+const isToolResponse = Schema.is(
+  Schema.Struct({ result: Schema.optional(Schema.Struct({ isError: Schema.optional(Schema.Boolean) })) }),
+);
 
-const Claim = z.object({ request_hash: z.string(), result: z.string().nullable() });
+// A malformed stored claim throws, as a corrupt idempotency row cannot be replayed safely.
+const decodeClaim = Schema.decodeUnknownSync(
+  Schema.Struct({ request_hash: Schema.String, result: Schema.NullOr(Schema.String) }),
+);
 
 // A claim with no stored result after this long belongs to a call that crashed; a retry may run again.
 const abandonedClaimMs = 60_000;
@@ -71,15 +81,15 @@ export async function actOnce(
   message: TicketMessage,
   serve: (request: Request) => Promise<Response>,
 ) {
-  const parsed = ToolCall.safeParse(
+  const parsed = decodeToolCall(
     await request
       .clone()
       .json()
       .catch(() => null),
   );
 
-  if (!parsed.success || readOnlyTools.has(parsed.data.params.name)) return serve(request);
-  const call = parsed.data;
+  if (Option.isNone(parsed) || readOnlyTools.has(parsed.value.params.name)) return serve(request);
+  const call = parsed.value;
   const key = request.headers.get("Idempotency-Key");
 
   if (!key || key.length > 200)
@@ -106,7 +116,7 @@ export async function actOnce(
   ]);
 
   if (!claimed.meta.changes) {
-    const stored = Claim.parse(
+    const stored = decodeClaim(
       await db
         .prepare("SELECT request_hash,result FROM mcp_idempotency WHERE principal=? AND key=?")
         .bind(principal, key)
@@ -141,16 +151,16 @@ export async function actOnce(
   }
 
   const body = await response.text();
-  const outcome = ToolResponse.safeParse(response.ok ? JSON.parse(body) : null);
+  const outcome: unknown = response.ok ? JSON.parse(body) : null;
 
   // Only a tool result is replayable; transport and protocol failures leave the key free to retry.
-  if (!outcome.success || !outcome.data.result) await release();
+  if (!isToolResponse(outcome) || !outcome.result) await release();
   else
     await db.batch([
       db
         .prepare("UPDATE mcp_idempotency SET result=? WHERE principal=? AND key=?")
-        .bind(JSON.stringify(outcome.data.result), principal, key),
-      ...(outcome.data.result.isError
+        .bind(JSON.stringify(outcome.result), principal, key),
+      ...(outcome.result.isError
         ? []
         : [
             db

@@ -1,5 +1,5 @@
 import { Context, Effect, Exit, Layer, Logger, Option, References, Schema, Scope, Tracer } from "effect";
-import { FetchHttpClient, HttpClient } from "effect/http";
+import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { OtlpExporter, OtlpSerialization, OtlpTracer } from "effect/observability";
 
 /** Per-invocation export configuration; credentials never belong in telemetry fields. */
@@ -346,42 +346,58 @@ export class Observation {
     });
   }
 
-  /** Best-effort exports the buffered events with a two-second deadline and sanitized failures. */
-  async exportEvents() {
-    if (!this.env.AXIOM_TOKEN || !this.env.AXIOM_EVENTS_DATASET) return;
+  /** Best-effort exports the buffered events with a two-second deadline; never fails and logs only sanitized failures. */
+  exportEvents() {
+    const { AXIOM_TOKEN: token, AXIOM_EVENTS_DATASET: dataset } = this.env;
 
-    try {
-      const response = await fetch(
-        `${axiomBase(this.env)}/v1/ingest/${encodeURIComponent(this.env.AXIOM_EVENTS_DATASET)}`,
-        {
-          method: "POST",
-          headers: { Authorization: `Bearer ${this.env.AXIOM_TOKEN}`, "Content-Type": "application/json" },
-          body: JSON.stringify(this.events),
-          signal: AbortSignal.timeout(2000),
-        },
+    if (!token || !dataset) return Effect.void;
+
+    const url = `${axiomBase(this.env)}/v1/ingest/${encodeURIComponent(dataset)}`;
+    const events = this.events;
+
+    const warn = (fields: Fields = {}) =>
+      Effect.sync(() =>
+        console.warn(JSON.stringify({ event: "telemetry_export_failed", signal: "events", ...fields })),
       );
 
-      if (!response.ok)
-        console.warn(
-          JSON.stringify({ event: "telemetry_export_failed", signal: "events", status: response.status }),
-        );
-      else {
-        const result = Schema.decodeUnknownSync(Schema.Struct({ failed: Schema.Number }))(
-          await response.json(),
-        );
+    return Effect.gen(function* () {
+      // The scope cancels any response body this export does not read.
+      const client = (yield* HttpClient.HttpClient).pipe(HttpClient.withScope);
 
-        if (result.failed)
-          console.warn(
-            JSON.stringify({ event: "telemetry_export_failed", signal: "events", failed: result.failed }),
-          );
-      }
+      const response = yield* client.execute(
+        HttpClientRequest.post(url).pipe(
+          HttpClientRequest.bearerToken(token),
+          HttpClientRequest.bodyText(JSON.stringify(events), "application/json"),
+        ),
+      );
 
-      if (!response.bodyUsed) await response.body?.cancel();
-    } catch {
-      console.warn(JSON.stringify({ event: "telemetry_export_failed", signal: "events" }));
-    }
+      if (response.status < 200 || response.status >= 300) return yield* warn({ status: response.status });
+
+      const result = yield* HttpClientResponse.schemaBodyJson(Schema.Struct({ failed: Schema.Number }))(
+        response,
+      );
+
+      if (result.failed) yield* warn({ failed: result.failed });
+    }).pipe(
+      Effect.scoped,
+      Effect.timeout("2 seconds"),
+      // Transport, timeout and decoding failures are reported without their private causes.
+      Effect.catch(() => warn()),
+      privateHttp,
+    );
   }
 }
+
+/**
+ * Runs outgoing HTTP without client spans or trace headers, which would export URLs and headers and leak trace
+ * IDs to third parties, and without following redirects, so callers see and revalidate every hop.
+ */
+export const privateHttp = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  effect.pipe(
+    Effect.provide(FetchHttpClient.layer),
+    Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
+    Effect.provideService(HttpClient.TracerDisabledWhen, () => true),
+  );
 
 /** Request-local Effect reference; absent outside an observed request. */
 export const CurrentObservation = Context.Reference<Observation | undefined>("hearth/Observation", {
@@ -459,7 +475,10 @@ export async function observedFetch(
   } finally {
     observation.finish(status);
 
-    const flush = Promise.all([observation.exportEvents(), Effect.runPromise(Scope.close(scope, Exit.void))])
+    const flush = Promise.all([
+      Effect.runPromise(observation.exportEvents()),
+      Effect.runPromise(Scope.close(scope, Exit.void)),
+    ])
       .then(() => undefined)
       .catch(() => {
         console.warn(JSON.stringify({ event: "telemetry_export_failed", signal: "traces" }));

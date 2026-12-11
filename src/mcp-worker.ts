@@ -6,6 +6,7 @@ import OAuthProvider, {
   insufficientScope,
 } from "@cloudflare/workers-oauth-provider";
 import { createRemoteJWKSet, jwtVerify } from "jose";
+import { Effect } from "effect";
 import { recipeMcp } from "./mcp";
 import { deliverEvents } from "./events";
 import { actOnce, ticketMessage } from "./marcus-actions";
@@ -208,7 +209,11 @@ export default {
               recipeMcp(env.DB, env.AI, observation, tracer, ctx, env, {
                 household: auth.scope.includes("recipes") || message !== undefined,
                 ...(support && {
-                  support: { principal, env, delivered: () => ctx.waitUntil(deliverEvents(env)) },
+                  support: {
+                    principal,
+                    env,
+                    delivered: () => ctx.waitUntil(Effect.runPromise(deliverEvents(env))),
+                  },
                 }),
               }).fetch(request, {
                 authInfo: {
@@ -265,6 +270,6 @@ export default {
 
   /** Retries due webhook deliveries; never contacts a subscriber except to deliver. */
   async scheduled(_controller: ScheduledController, env: McpEnv, ctx: ExecutionContext) {
-    ctx.waitUntil(deliverEvents(env));
+    ctx.waitUntil(Effect.runPromise(deliverEvents(env)));
   },
 };

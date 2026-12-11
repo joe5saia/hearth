@@ -14,12 +14,12 @@ import {
   NotFound,
   ValidationError,
   database,
-  stored,
+  decodeStored,
   requireRevision,
   staleWrite,
   checkRevision,
 } from "./storage";
-import { importRecipe, RecipeImportError } from "./recipe-import";
+import { importRecipe } from "./recipe-import";
 import { record } from "./observability";
 import { preparePhoto } from "./photos";
 
@@ -29,20 +29,17 @@ export type RecipeRow = Omit<RecipeDraft, "ingredients" | "instructions"> & {
   instructions: string;
 };
 
-const decodeRecipeRow = Schema.decodeUnknownSync(
-  Schema.Struct({
-    ...RecipeSchema.fields,
-    revision: Schema.NonEmptyString,
-    ingredients: Schema.fromJsonString(RecipeSchema.fields.ingredients),
-    instructions: Schema.fromJsonString(RecipeSchema.fields.instructions),
-  }),
+/** Decodes untrusted SQL recipe rows, including JSON columns, without write-only size limits. */
+export const decodeRecipes = decodeStored(
+  Schema.Array(
+    Schema.Struct({
+      ...RecipeSchema.fields,
+      revision: Schema.NonEmptyString,
+      ingredients: Schema.fromJsonString(RecipeSchema.fields.ingredients),
+      instructions: Schema.fromJsonString(RecipeSchema.fields.instructions),
+    }),
+  ),
 );
-
-/** Decodes an untrusted SQL row, including JSON columns, without write-only size limits. */
-// oxlint-disable-next-line anti-slop/no-unknown-parameters -- This is the SQL decoding boundary, not an inner operation.
-export function parseRecipe(row: unknown): Recipe {
-  return decodeRecipeRow(row);
-}
 
 /** Builds a conditional write; null permits creation only, never replacement. */
 export function recipeStatement(db: D1Database, recipe: Recipe, expectedRevision: string | null = null) {
@@ -69,50 +66,51 @@ export function recipeStatement(db: D1Database, recipe: Recipe, expectedRevision
 }
 
 /** Reads recipes in requested ID order, reporting absent IDs separately. */
-export function getRecipes(db: D1Database, ids: readonly RecipeId[]) {
-  return Effect.gen(function* () {
-    if (!ids.length) return { recipes: [], missingIds: [] };
+export const getRecipes = Effect.fn("recipes.getRecipes")(function* (
+  db: D1Database,
+  ids: readonly RecipeId[],
+) {
+  if (!ids.length) return { recipes: [], missingIds: [] };
 
-    const rows = yield* database(() =>
-      db
-        .prepare(`SELECT * FROM recipes WHERE id IN (${ids.map(() => "?").join(",")})`)
-        .bind(...ids)
-        .all(),
-    );
+  const rows = yield* database(() =>
+    db
+      .prepare(`SELECT * FROM recipes WHERE id IN (${ids.map(() => "?").join(",")})`)
+      .bind(...ids)
+      .all(),
+  );
 
-    const recipes = yield* stored(() => rows.results.map(parseRecipe));
-    const byId = new Map(recipes.map((recipe) => [recipe.id, recipe]));
+  const recipes = yield* decodeRecipes(rows.results);
+  const byId = new Map(recipes.map((recipe) => [recipe.id, recipe]));
 
-    return {
-      recipes: ids.flatMap((id) => {
-        const recipe = byId.get(id);
+  return {
+    recipes: ids.flatMap((id) => {
+      const recipe = byId.get(id);
 
-        return recipe === undefined ? [] : [recipe];
-      }),
-      missingIds: ids.filter((id) => !byId.has(id)),
-    };
-  });
-}
+      return recipe === undefined ? [] : [recipe];
+    }),
+    missingIds: ids.filter((id) => !byId.has(id)),
+  };
+});
 
 /** Links omitted ingredient identities; explicit null keeps an ingredient unlinked. */
-export function matchRecipeIngredients(
+export const matchRecipeIngredients = Effect.fn("recipes.matchRecipeIngredients")(function* (
   db: D1Database,
   recipes: readonly Recipe[],
   groceries?: readonly GroceryItem[],
 ) {
-  return Effect.gen(function* () {
-    const catalog = groceries ?? (yield* getGroceries(db));
+  const catalog = groceries ?? (yield* getGroceries(db));
 
-    return yield* Effect.forEach(recipes, (recipe) =>
-      Effect.gen(function* () {
-        return {
-          ...recipe,
-          ingredients: yield* linkIngredients(recipe.ingredients, catalog),
-        };
-      }),
-    );
-  });
-}
+  return yield* Effect.forEach(recipes, (recipe) =>
+    Effect.gen(function* () {
+      return {
+        ...recipe,
+        ingredients: yield* linkIngredients(recipe.ingredients, catalog),
+      };
+    }),
+  );
+});
+
+const decodeCollectionNames = decodeStored(Schema.Array(Schema.Struct({ name: Schema.String })));
 
 function validateCollections(db: D1Database, names: readonly string[]) {
   return Effect.gen(function* () {
@@ -120,9 +118,7 @@ function validateCollections(db: D1Database, names: readonly string[]) {
 
     const collections = yield* database(() => db.prepare("SELECT name FROM collections").all());
 
-    const namesInStorage = yield* stored(() =>
-      Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ name: Schema.String })))(collections.results),
-    );
+    const namesInStorage = yield* decodeCollectionNames(collections.results);
 
     const existing = new Set(namesInStorage.map((collection) => collection.name));
 
@@ -140,51 +136,52 @@ const decodeRecipe = (recipe: RecipeDraft, message: string) =>
   );
 
 /** Validates and links all recipes before atomically creating them with fresh IDs. */
-export function createRecipes(db: D1Database, inputs: readonly Omit<Recipe, "id">[]) {
-  return Effect.gen(function* () {
-    if (!inputs.length) return { recipes: [] };
+export const createRecipes = Effect.fn("recipes.createRecipes")(function* (
+  db: D1Database,
+  inputs: readonly Omit<Recipe, "id">[],
+) {
+  if (!inputs.length) return { recipes: [] };
 
-    const linked = yield* matchRecipeIngredients(
-      db,
-      inputs.map((input) => ({
-        ...input,
-        id: RecipeId.make(crypto.randomUUID()),
-        title: input.title.trim(),
-      })),
-    );
+  const linked = yield* matchRecipeIngredients(
+    db,
+    inputs.map((input) => ({
+      ...input,
+      id: RecipeId.make(crypto.randomUUID()),
+      title: input.title.trim(),
+    })),
+  );
 
-    const recipes = yield* Effect.forEach(linked, (recipe) =>
-      decodeRecipe(
-        recipe,
-        "Invalid recipe: check title, quantities, instructions, category, and URLs. No recipes were created.",
-      ),
-    );
+  const recipes = yield* Effect.forEach(linked, (recipe) =>
+    decodeRecipe(
+      recipe,
+      "Invalid recipe: check title, quantities, instructions, category, and URLs. No recipes were created.",
+    ),
+  );
 
-    yield* validateCollections(
-      db,
-      recipes.map((recipe) => recipe.category),
-    );
-    const photos = yield* Effect.forEach(recipes, (recipe) => preparePhoto(db, recipe.photo));
-    yield* database(() =>
-      db.batch(
-        recipes.flatMap((recipe, index) => [
-          recipeStatement(db, { ...recipe, photo: photos[index].photo }),
-          ...photos[index].statements,
-        ]),
-      ),
-    );
+  yield* validateCollections(
+    db,
+    recipes.map((recipe) => recipe.category),
+  );
+  const photos = yield* Effect.forEach(recipes, (recipe) => preparePhoto(db, recipe.photo));
+  yield* database(() =>
+    db.batch(
+      recipes.flatMap((recipe, index) => [
+        recipeStatement(db, { ...recipe, photo: photos[index].photo }),
+        ...photos[index].statements,
+      ]),
+    ),
+  );
 
-    const saved = yield* getRecipes(
-      db,
-      recipes.map((recipe) => recipe.id),
-    );
+  const saved = yield* getRecipes(
+    db,
+    recipes.map((recipe) => recipe.id),
+  );
 
-    return { recipes: saved.recipes };
-  });
-}
+  return { recipes: saved.recipes };
+});
 
 /** Patches supplied columns in one guarded statement; any stale version rejects the entire batch. */
-export function updateRecipes(
+export const updateRecipes = Effect.fn("recipes.updateRecipes")(function* (
   db: D1Database,
   updates: readonly {
     id: RecipeId;
@@ -192,79 +189,78 @@ export function updateRecipes(
     changes: Partial<Omit<Recipe, "id" | "revision">>;
   }[],
 ) {
-  return Effect.gen(function* () {
-    if (!updates.length) return { recipes: [], missingIds: [] };
+  if (!updates.length) return { recipes: [], missingIds: [] };
 
-    for (const update of updates) {
-      const revision = yield* requireRevision(update.expectedRevision);
+  for (const update of updates) {
+    const revision = yield* requireRevision(update.expectedRevision);
 
-      if (revision === null) return yield* staleWrite();
-    }
+    if (revision === null) return yield* staleWrite();
+  }
 
-    const current = yield* getRecipes(
-      db,
-      updates.map((update) => update.id),
-    );
+  const current = yield* getRecipes(
+    db,
+    updates.map((update) => update.id),
+  );
 
-    if (current.missingIds.length)
-      return yield* new NotFound({
-        message: `Recipes not found: ${current.missingIds.join(", ")}. No recipes were updated.`,
-      });
+  if (current.missingIds.length)
+    return yield* new NotFound({
+      message: `Recipes not found: ${current.missingIds.join(", ")}. No recipes were updated.`,
+    });
 
-    if (updates.some((update, index) => update.expectedRevision !== current.recipes[index].revision))
-      return yield* staleWrite();
-    const groceries = yield* getGroceries(db);
+  if (updates.some((update, index) => update.expectedRevision !== current.recipes[index].revision))
+    return yield* staleWrite();
+  const groceries = yield* getGroceries(db);
 
-    const linkedUpdates = yield* Effect.forEach(updates, (update) =>
-      Effect.gen(function* () {
-        return {
-          ...update,
-          changes:
-            update.changes.ingredients === undefined
-              ? update.changes
-              : {
-                  ...update.changes,
-                  ingredients: yield* linkIngredients(update.changes.ingredients, groceries),
-                },
-        };
-      }),
-    );
+  const linkedUpdates = yield* Effect.forEach(updates, (update) =>
+    Effect.gen(function* () {
+      return {
+        ...update,
+        changes:
+          update.changes.ingredients === undefined
+            ? update.changes
+            : {
+                ...update.changes,
+                ingredients: yield* linkIngredients(update.changes.ingredients, groceries),
+              },
+      };
+    }),
+  );
 
-    const recipes = linkedUpdates.map((update, index) => ({ ...current.recipes[index], ...update.changes }));
+  const recipes = linkedUpdates.map((update, index) => ({ ...current.recipes[index], ...update.changes }));
 
-    yield* Effect.forEach(recipes, (recipe) =>
-      decodeRecipe(
-        recipe,
-        "Invalid changes: check title, quantities, instructions, category, and URLs. No recipes were updated.",
-      ),
-    );
-    yield* validateCollections(
-      db,
-      updates.flatMap(({ changes }) => (changes.category === undefined ? [] : [changes.category])),
-    );
+  yield* Effect.forEach(recipes, (recipe) =>
+    decodeRecipe(
+      recipe,
+      "Invalid changes: check title, quantities, instructions, category, and URLs. No recipes were updated.",
+    ),
+  );
+  yield* validateCollections(
+    db,
+    updates.flatMap(({ changes }) => (changes.category === undefined ? [] : [changes.category])),
+  );
 
-    const photos = yield* Effect.forEach(linkedUpdates, (update) =>
-      update.changes.photo === undefined ? Effect.succeed(undefined) : preparePhoto(db, update.changes.photo),
-    );
+  const photos = yield* Effect.forEach(linkedUpdates, (update) =>
+    update.changes.photo === undefined ? Effect.succeed(undefined) : preparePhoto(db, update.changes.photo),
+  );
 
-    // MATERIALIZED freezes the complete version check before the first row's trigger rotates its token.
-    // A single UPDATE avoids later batch statements observing earlier token rotations.
-    const columns = [
-      "title",
-      "description",
-      "servings",
-      "minutes",
-      "category",
-      "photo",
-      "source",
-      "ingredients",
-      "instructions",
-    ];
+  // MATERIALIZED freezes the complete version check before the first row's trigger rotates its token.
+  // A single UPDATE avoids later batch statements observing earlier token rotations.
+  const columns = [
+    "title",
+    "description",
+    "servings",
+    "minutes",
+    "category",
+    "photo",
+    "source",
+    "ingredients",
+    "instructions",
+  ];
 
-    const [result] = yield* database(() =>
-      db.batch([
-        db
-          .prepare(`
+  const [result] = yield* database(() =>
+    db.batch([
+      db
+        .prepare(`
       WITH patches(value) AS MATERIALIZED (VALUES ${linkedUpdates.map((_, index) => `(?${index + 1})`).join(",")}),
       guard AS MATERIALIZED (SELECT NOT EXISTS (
         SELECT 1 FROM patches LEFT JOIN recipes ON recipes.id=json_extract(value,'$.id')
@@ -280,31 +276,30 @@ export function updateRecipes(
         .join(",")}
       WHERE (SELECT valid FROM guard) AND id IN (SELECT json_extract(value,'$.id') FROM patches)
     `)
-          .bind(
-            // D1 limits each string to 2 MB; keep individually validated patches in separate bindings.
-            ...linkedUpdates.map((update, index) =>
-              JSON.stringify({
-                ...update,
-                changes: {
-                  ...update.changes,
-                  title: update.changes.title?.trim(),
-                  photo: photos[index]?.photo,
-                },
-              }),
-            ),
+        .bind(
+          // D1 limits each string to 2 MB; keep individually validated patches in separate bindings.
+          ...linkedUpdates.map((update, index) =>
+            JSON.stringify({
+              ...update,
+              changes: {
+                ...update.changes,
+                title: update.changes.title?.trim(),
+                photo: photos[index]?.photo,
+              },
+            }),
           ),
-        ...photos.flatMap((photo) => photo?.statements ?? []),
-      ]),
-    );
+        ),
+      ...photos.flatMap((photo) => photo?.statements ?? []),
+    ]),
+  );
 
-    if (!result.meta.changes) return yield* staleWrite();
+  if (!result.meta.changes) return yield* staleWrite();
 
-    return yield* getRecipes(
-      db,
-      updates.map((update) => update.id),
-    );
-  });
-}
+  return yield* getRecipes(
+    db,
+    updates.map((update) => update.id),
+  );
+});
 
 /**
  * Whether a saved recipe, or a meal's recipe snapshot, has ingredient sections. Reads only; callers
@@ -319,77 +314,75 @@ export function hasStoredSections(db: D1Database, kind: "recipe" | "meal", id: s
   return database(() => db.prepare(sql).bind(id).first()).pipe(Effect.map((row) => row !== null));
 }
 
-export function saveRecipe(db: D1Database, recipe: Recipe, expectedRevision?: string | null) {
-  return Effect.gen(function* () {
-    const revision = yield* checkRevision(db, "recipes", recipe.id, expectedRevision);
+export const saveRecipe = Effect.fn("recipes.saveRecipe")(function* (
+  db: D1Database,
+  recipe: Recipe,
+  expectedRevision?: string | null,
+) {
+  const revision = yield* checkRevision(db, "recipes", recipe.id, expectedRevision);
 
-    const decoded = yield* decodeRecipe(
-      recipe,
-      "Check your recipe: add a title, positive quantities, ingredients, instructions, and valid URLs.",
+  const decoded = yield* decodeRecipe(
+    recipe,
+    "Check your recipe: add a title, positive quantities, ingredients, instructions, and valid URLs.",
+  );
+
+  if (decoded.category) {
+    const collection = yield* database(() =>
+      db.prepare("SELECT id FROM collections WHERE name=? COLLATE BINARY").bind(decoded.category).first(),
     );
 
-    if (decoded.category) {
-      const collection = yield* database(() =>
-        db.prepare("SELECT id FROM collections WHERE name=? COLLATE BINARY").bind(decoded.category).first(),
-      );
+    if (!collection)
+      return yield* new MissingReference({
+        message: "That collection no longer exists. Choose another collection.",
+      });
+  }
 
-      if (!collection)
-        return yield* new MissingReference({
-          message: "That collection no longer exists. Choose another collection.",
-        });
-    }
+  const [linked] = yield* matchRecipeIngredients(db, [decoded]);
+  const photo = yield* preparePhoto(db, linked.photo);
 
-    const [linked] = yield* matchRecipeIngredients(db, [decoded]);
-    const photo = yield* preparePhoto(db, linked.photo);
+  // Existence check, guarded write and assets share one transaction; concurrent creates cannot both win.
+  const [existing, saved] = yield* database(() =>
+    db.batch([
+      db.prepare("SELECT id FROM recipes WHERE id=?").bind(linked.id),
+      recipeStatement(db, { ...linked, photo: photo.photo }, revision),
+      ...photo.statements,
+    ]),
+  );
 
-    // Existence check, guarded write and assets share one transaction; concurrent creates cannot both win.
-    const [existing, saved] = yield* database(() =>
-      db.batch([
-        db.prepare("SELECT id FROM recipes WHERE id=?").bind(linked.id),
-        recipeStatement(db, { ...linked, photo: photo.photo }, revision),
-        ...photo.statements,
-      ]),
-    );
+  if (!saved.meta.changes) return yield* staleWrite();
 
-    if (!saved.meta.changes) return yield* staleWrite();
-
-    return { ok: true as const, created: !existing.results.length };
-  });
-}
+  return { ok: true as const, created: !existing.results.length };
+});
 
 /** Deletes the observed recipe version; the database detaches meals without changing their snapshots. */
-export function deleteRecipe(db: D1Database, id: RecipeId, expectedRevision?: string | null) {
-  return Effect.gen(function* () {
-    const revision = yield* requireRevision(expectedRevision);
+export const deleteRecipe = Effect.fn("recipes.deleteRecipe")(function* (
+  db: D1Database,
+  id: RecipeId,
+  expectedRevision?: string | null,
+) {
+  const revision = yield* requireRevision(expectedRevision);
 
-    const result = yield* database(() =>
-      db.prepare("DELETE FROM recipes WHERE id=? AND revision=?").bind(id, revision).run(),
-    );
+  const result = yield* database(() =>
+    db.prepare("DELETE FROM recipes WHERE id=? AND revision=?").bind(id, revision).run(),
+  );
 
-    if (!result.meta.changes)
-      return yield* new Conflict({
-        message: "This recipe changed or no longer exists. Reload before deleting it.",
-      });
+  if (!result.meta.changes)
+    return yield* new Conflict({
+      message: "This recipe changed or no longer exists. Reload before deleting it.",
+    });
 
-    return { ok: true as const };
-  });
-}
+  return { ok: true as const };
+});
 
 /** Downloads and validates an import draft without persisting it. */
-export function importRecipeDraft(url: string) {
-  return Effect.gen(function* () {
+export const importRecipeDraft = Effect.fn("recipe.import")(
+  function* (url: string) {
     if (url.length > 4000) return yield* new ValidationError({ message: "That URL is too long." });
 
-    const result = yield* Effect.tryPromise({
-      try: () => importRecipe(url.trim()),
-      catch: (error) =>
-        new ValidationError({
-          message:
-            error instanceof RecipeImportError
-              ? error.message
-              : "The recipe couldn’t be imported. Check the link or add the recipe manually.",
-        }),
-    }).pipe(Effect.withSpan("import.download_parse"));
+    const result = yield* importRecipe(url.trim()).pipe(
+      Effect.mapError((error) => new ValidationError({ message: error.message })),
+      Effect.withSpan("import.download_parse"),
+    );
 
     const recipe = yield* Schema.decodeEffect(RecipeSchema)(result.recipe).pipe(
       Effect.mapError(
@@ -403,10 +396,6 @@ export function importRecipeDraft(url: string) {
     yield* record("import_completed", { ingredients: recipe.ingredients.length, outcome: "success" });
 
     return { recipe, warnings: result.warnings };
-  }).pipe(
-    Effect.tapError(() =>
-      record("import_failure", { reason: "invalid_or_unavailable", outcome: "rejected" }),
-    ),
-    Effect.withSpan("recipe.import"),
-  );
-}
+  },
+  Effect.tapError(() => record("import_failure", { reason: "invalid_or_unavailable", outcome: "rejected" })),
+);

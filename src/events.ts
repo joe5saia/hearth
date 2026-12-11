@@ -1,5 +1,7 @@
 import { ProtocolError, ProtocolErrorCode, type McpServer } from "@modelcontextprotocol/server";
-import * as z from "zod";
+import { Effect, Option, Schema } from "effect";
+import { HttpClient, HttpClientRequest } from "effect/http";
+import { privateHttp } from "./observability";
 
 /** Extension identifier advertised on `server/discover` (SEP-3415). */
 export const EVENTS_EXTENSION_ID = "io.modelcontextprotocol/events";
@@ -27,22 +29,31 @@ export type EventsEnv = {
 const secretValue = async (binding: SecretsStoreSecret | undefined) =>
   (await binding?.get().catch(() => "")) ?? "";
 
-const Subscribe = z.object({
-  name: z.string(),
-  // support.message takes no arguments; anything else fails validation as InvalidParams.
-  arguments: z.strictObject({}).optional(),
-  delivery: z.object({ mode: z.literal("webhook"), url: z.string(), secret: z.string() }),
-  cursor: z.string().nullable().optional(),
-  maxAgeMs: z.number().int().nonnegative().optional(),
-  ttlMs: z.number().int().nullable().optional(),
-});
+// support.message takes no arguments; any key fails validation as InvalidParams.
+const NoArguments = Schema.optional(Schema.Record(Schema.String, Schema.Never));
 
-const Unsubscribe = z.object({
-  name: z.string(),
-  // support.message takes no arguments; anything else fails validation as InvalidParams.
-  arguments: z.strictObject({}).optional(),
-  delivery: z.object({ url: z.string() }),
-});
+const Subscribe = Schema.toStandardSchemaV1(
+  Schema.Struct({
+    name: Schema.String,
+    arguments: NoArguments,
+    delivery: Schema.Struct({ mode: Schema.Literal("webhook"), url: Schema.String, secret: Schema.String }),
+    cursor: Schema.optional(Schema.NullOr(Schema.String)),
+    maxAgeMs: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+    ttlMs: Schema.optional(Schema.NullOr(Schema.Int)),
+  }),
+);
+
+const Unsubscribe = Schema.toStandardSchemaV1(
+  Schema.Struct({
+    name: Schema.String,
+    arguments: NoArguments,
+    delivery: Schema.Struct({ url: Schema.String }),
+  }),
+);
+
+const ListParams = Schema.toStandardSchemaV1(
+  Schema.UndefinedOr(Schema.Struct({ cursor: Schema.optional(Schema.String) })),
+);
 
 const invalid = (message: string) => new ProtocolError(ProtocolErrorCode.InvalidParams, message);
 
@@ -109,30 +120,26 @@ export function attachEvents(mcp: McpServer, env: EventsEnv, principal: string, 
     return subscriptionId(principal, url, name);
   };
 
-  server.setRequestHandler(
-    "events/list",
-    { params: z.object({ cursor: z.string().optional() }).optional() },
-    () => ({
-      events: [
-        {
-          name: SUPPORT_MESSAGE,
-          description:
-            "Fires when a household member writes a message to Marcus in Hearth. The payload names the message only; read it with support_messages({after}).",
-          delivery: ["webhook"],
-          inputSchema: { type: "object", properties: {}, additionalProperties: false },
-          payloadSchema: {
-            type: "object",
-            properties: {
-              ticketId: { type: "string" },
-              messageId: { type: "string" },
-              seq: { type: "integer", description: "Household-wide position of this human message." },
-            },
-            required: ["ticketId", "messageId", "seq"],
+  server.setRequestHandler("events/list", { params: ListParams }, () => ({
+    events: [
+      {
+        name: SUPPORT_MESSAGE,
+        description:
+          "Fires when a household member writes a message to Marcus in Hearth. The payload names the message only; read it with support_messages({after}).",
+        delivery: ["webhook"],
+        inputSchema: { type: "object", properties: {}, additionalProperties: false },
+        payloadSchema: {
+          type: "object",
+          properties: {
+            ticketId: { type: "string" },
+            messageId: { type: "string" },
+            seq: { type: "integer", description: "Household-wide position of this human message." },
           },
+          required: ["ticketId", "messageId", "seq"],
         },
-      ],
-    }),
-  );
+      },
+    ],
+  }));
 
   server.setRequestHandler("events/subscribe", { params: Subscribe }, async (params) => {
     const { url, secret } = params.delivery;
@@ -244,7 +251,7 @@ export function attachEvents(mcp: McpServer, env: EventsEnv, principal: string, 
 /** Rejects Events requests from principals without the support scope, as the spec requires. */
 export function forbidEvents(mcp: McpServer) {
   for (const method of ["events/list", "events/subscribe", "events/unsubscribe"])
-    mcp.server.setRequestHandler(method, { params: z.unknown() }, () => {
+    mcp.server.setRequestHandler(method, { params: Schema.toStandardSchemaV1(Schema.Unknown) }, () => {
       throw new ProtocolError(ForbiddenCode, "Events need the support scope.");
     });
 }
@@ -252,17 +259,19 @@ export function forbidEvents(mcp: McpServer) {
 // Five attempts over about 15 minutes, then the subscription is suspended until the client refreshes.
 const backoffMs = [30_000, 60_000, 180_000, 300_000, 360_000];
 
-const DueRow = z.object({
-  subscription_id: z.string(),
-  seq: z.number(),
-  webhook_id: z.string(),
-  attempts: z.number(),
-  url: z.string(),
-  secret: z.string(),
-  ticket_id: z.string(),
-  message_id: z.string(),
-  created_at: z.string(),
-});
+const decodeDueRow = Schema.decodeUnknownOption(
+  Schema.Struct({
+    subscription_id: Schema.String,
+    seq: Schema.Number,
+    webhook_id: Schema.String,
+    attempts: Schema.Number,
+    url: Schema.String,
+    secret: Schema.String,
+    ticket_id: Schema.String,
+    message_id: Schema.String,
+    created_at: Schema.String,
+  }),
+);
 
 async function sign(secret: string, payload: string) {
   const key = await crypto.subtle.importKey(
@@ -280,121 +289,143 @@ async function sign(secret: string, payload: string) {
   );
 }
 
+type Delivery = { outcome: "delivered" | "abandoned" | "retry"; error: string | null };
+
+const retry = (error: string): Delivery => ({ outcome: "retry", error });
+
 /**
  * Signs and POSTs due outbox rows (Standard Webhooks), leasing each row so overlapping runs never send it
- * twice at once. Each retry keeps its `webhook-id` and signs a fresh timestamp. Never throws.
+ * twice at once. Each retry keeps its `webhook-id` and signs a fresh timestamp. Never fails; the D1 outbox
+ * owns retries across invocations.
  */
-export async function deliverEvents(env: EventsEnv, limit = 25) {
+export const deliverEvents = Effect.fn("events.deliver")(function* (env: EventsEnv, limit = 25) {
   const db = env.DB;
   const now = Date.now();
-  const accessId = await secretValue(env.MARCUS_HOOKS_ACCESS_CLIENT_ID);
-  const accessSecret = await secretValue(env.MARCUS_HOOKS_ACCESS_CLIENT_SECRET);
+  const accessId = yield* Effect.promise(() => secretValue(env.MARCUS_HOOKS_ACCESS_CLIENT_ID));
+  const accessSecret = yield* Effect.promise(() => secretValue(env.MARCUS_HOOKS_ACCESS_CLIENT_SECRET));
+  const client = (yield* HttpClient.HttpClient).pipe(HttpClient.withScope);
 
-  const claimed = await db
-    .prepare(
-      `UPDATE event_outbox SET leased_until=?1 + 60000
+  const claimed = yield* Effect.tryPromise(() =>
+    db
+      .prepare(
+        `UPDATE event_outbox SET leased_until=?1 + 60000
        WHERE rowid IN (
          SELECT o.rowid FROM event_outbox o JOIN event_subscriptions s ON s.id=o.subscription_id
          WHERE o.state='pending' AND o.next_attempt_at <= ?1 AND o.leased_until <= ?1
            AND s.active=1 AND s.expires_at > ?1
          ORDER BY o.seq LIMIT ?2)
        RETURNING subscription_id, seq`,
-    )
-    .bind(now, limit)
-    .all<{ subscription_id: string; seq: number }>()
-    .catch(() => ({ results: [] }));
+      )
+      .bind(now, limit)
+      .all<{ subscription_id: string; seq: number }>(),
+  ).pipe(Effect.catch(() => Effect.succeed({ results: [] })));
 
-  await Promise.all(
-    claimed.results.map(async (claim) => {
-      const value = await db
-        .prepare(
-          `SELECT o.subscription_id,o.seq,o.webhook_id,o.attempts,s.url,s.secret,
+  yield* Effect.forEach(
+    claimed.results,
+    (claim) =>
+      Effect.gen(function* () {
+        const value = yield* Effect.tryPromise(() =>
+          db
+            .prepare(
+              `SELECT o.subscription_id,o.seq,o.webhook_id,o.attempts,s.url,s.secret,
                   m.ticket_id,m.id AS message_id,m.created_at
            FROM event_outbox o JOIN event_subscriptions s ON s.id=o.subscription_id
            JOIN marcus_messages m ON m.seq=o.seq
            WHERE o.subscription_id=? AND o.seq=?`,
-        )
-        .bind(claim.subscription_id, claim.seq)
-        .first();
+            )
+            .bind(claim.subscription_id, claim.seq)
+            .first(),
+        );
 
-      const row = DueRow.safeParse(value);
+        const row = decodeDueRow(value);
 
-      if (!row.success) return;
-      const due = row.data;
+        if (Option.isNone(row)) return;
+        const due = row.value;
 
-      const body = JSON.stringify({
-        eventId: due.message_id,
-        name: SUPPORT_MESSAGE,
-        timestamp: due.created_at,
-        data: { ticketId: due.ticket_id, messageId: due.message_id, seq: due.seq },
-        cursor: await watermark(db, due.subscription_id),
-      });
-
-      const timestamp = String(Math.floor(Date.now() / 1000));
-      let outcome: "delivered" | "abandoned" | "retry" = "retry";
-      let error: string | null = null;
-
-      try {
-        const response = await fetch(due.url, {
-          method: "POST",
-          redirect: "manual",
-          signal: AbortSignal.timeout(5000),
-          headers: {
-            "Content-Type": "application/json",
-            "webhook-id": due.webhook_id,
-            "webhook-timestamp": timestamp,
-            "webhook-signature": `v1,${await sign(due.secret, `${due.webhook_id}.${timestamp}.${body}`)}`,
-            "X-MCP-Subscription-Id": due.subscription_id,
-            ...(accessId &&
-              accessSecret && { "CF-Access-Client-Id": accessId, "CF-Access-Client-Secret": accessSecret }),
-          },
-          body,
+        const body = JSON.stringify({
+          eventId: due.message_id,
+          name: SUPPORT_MESSAGE,
+          timestamp: due.created_at,
+          data: { ticketId: due.ticket_id, messageId: due.message_id, seq: due.seq },
+          cursor: yield* Effect.tryPromise(() => watermark(db, due.subscription_id)),
         });
 
-        if (response.ok) outcome = "delivered";
-        else if (response.status === 410 || response.status === 413) outcome = "abandoned";
-        else error = response.status >= 500 ? "http_5xx" : "http_4xx";
+        const timestamp = String(Math.floor(Date.now() / 1000));
 
-        await response.body?.cancel();
-      } catch (cause) {
-        error =
-          cause instanceof DOMException && cause.name === "TimeoutError" ? "timeout" : "connection_refused";
-      }
+        const { outcome, error } = yield* Effect.gen(function* () {
+          const signature = yield* Effect.tryPromise(() =>
+            sign(due.secret, `${due.webhook_id}.${timestamp}.${body}`),
+          );
 
-      const attempts = due.attempts + 1;
-      const exhausted = outcome === "retry" && attempts >= backoffMs.length;
-
-      await db
-        .batch([
-          db
-            .prepare(
-              `UPDATE event_outbox SET state=?, attempts=?, next_attempt_at=?, leased_until=0
-               WHERE subscription_id=? AND seq=?`,
-            )
-            .bind(
-              outcome === "delivered"
-                ? "delivered"
-                : outcome === "abandoned" || exhausted
-                  ? "abandoned"
-                  : "pending",
-              attempts,
-              Date.now() + (backoffMs[attempts - 1] ?? 0),
-              due.subscription_id,
-              due.seq,
+          const response = yield* client.execute(
+            HttpClientRequest.post(due.url).pipe(
+              HttpClientRequest.setHeaders({
+                "webhook-id": due.webhook_id,
+                "webhook-timestamp": timestamp,
+                "webhook-signature": `v1,${signature}`,
+                "X-MCP-Subscription-Id": due.subscription_id,
+                ...(accessId &&
+                  accessSecret && {
+                    "CF-Access-Client-Id": accessId,
+                    "CF-Access-Client-Secret": accessSecret,
+                  }),
+              }),
+              HttpClientRequest.bodyText(body, "application/json"),
             ),
-          outcome === "delivered"
-            ? db
-                .prepare("UPDATE event_subscriptions SET last_delivery_at=?, last_error=NULL WHERE id=?")
-                .bind(Date.now(), due.subscription_id)
-            : db
-                .prepare(
-                  `UPDATE event_subscriptions SET last_error=COALESCE(?, last_error),
+          );
+
+          if (response.status >= 200 && response.status < 300)
+            return { outcome: "delivered", error: null } satisfies Delivery;
+
+          if (response.status === 410 || response.status === 413)
+            return { outcome: "abandoned", error: null } satisfies Delivery;
+
+          return retry(response.status >= 500 ? "http_5xx" : "http_4xx");
+        }).pipe(
+          Effect.timeoutOrElse({ duration: "5 seconds", orElse: () => Effect.succeed(retry("timeout")) }),
+          Effect.catch(() => Effect.succeed(retry("connection_refused"))),
+          // Closing the scope cancels the unread response body.
+          Effect.scoped,
+        );
+
+        const attempts = due.attempts + 1;
+        const exhausted = outcome === "retry" && attempts >= backoffMs.length;
+
+        yield* Effect.tryPromise(() =>
+          db.batch([
+            db
+              .prepare(
+                `UPDATE event_outbox SET state=?, attempts=?, next_attempt_at=?, leased_until=0
+               WHERE subscription_id=? AND seq=?`,
+              )
+              .bind(
+                outcome === "delivered"
+                  ? "delivered"
+                  : outcome === "abandoned" || exhausted
+                    ? "abandoned"
+                    : "pending",
+                attempts,
+                Date.now() + (backoffMs[attempts - 1] ?? 0),
+                due.subscription_id,
+                due.seq,
+              ),
+            outcome === "delivered"
+              ? db
+                  .prepare("UPDATE event_subscriptions SET last_delivery_at=?, last_error=NULL WHERE id=?")
+                  .bind(Date.now(), due.subscription_id)
+              : db
+                  .prepare(
+                    `UPDATE event_subscriptions SET last_error=COALESCE(?, last_error),
                      failed_since=COALESCE(failed_since, ?), active=CASE WHEN ? THEN 0 ELSE active END
                    WHERE id=?`,
-                )
-                .bind(error, Date.now(), exhausted ? 1 : 0, due.subscription_id),
-        ])
-        .catch(() => undefined);
-    }),
+                  )
+                  .bind(error, Date.now(), exhausted ? 1 : 0, due.subscription_id),
+          ]),
+        );
+      }).pipe(
+        // A row that fails here keeps its lease until it expires, then a later run retries it.
+        Effect.catch(() => Effect.void),
+      ),
+    { concurrency: "unbounded", discard: true },
   );
-}
+}, privateHttp);

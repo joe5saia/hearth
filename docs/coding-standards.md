@@ -50,8 +50,9 @@ documented isolate-local deduplication are not substitutes for cross-isolate loc
 Treat types as evidence; never erase evidence and assert it back.
 
 - Decode genuinely unknown HTTP/JSON, SQL rows, native storage, configuration, files,
-  and vendor output at their owning boundary with the existing Effect Schema, Zod,
-  or deliberate domain parser. SQL generics alone do not validate stored data.
+  and vendor output at their owning boundary with Effect Schema or a deliberate domain
+  parser. Zod is for `tools/` and `tests/` only; do not add it to `src/`. SQL generics
+  alone do not validate stored data.
 - Parse the expected contract, not merely a generic record shape. For open-ended
   external formats such as JSON-LD, keep structural inspection inside that adapter.
 - Preserve known domain/library types through functions. Do not widen them to
@@ -91,6 +92,27 @@ until the composition root provides them; do not introduce manual dependency bun
 
 Read [error design](errors.md) before changing errors, rendered failure messages,
 HTTP statuses, retry guidance, or failure telemetry.
+
+Server code follows the project Effect skill (`.agents/skills/effect`): `Schema.TaggedError` errors,
+`Effect.fn("domain.operation")` operations, stored rows decoded with `decodeStored` in `storage.ts`,
+outgoing HTTP through `HttpClient` wrapped in `privateHttp` from `observability.ts` (no client spans,
+trace headers, or automatic redirects), and `effect/Cache` for run-local deduplication. Mark a known gap
+you cannot fix in the current change as `// TODO(effect/<rule>): <gap>. <fix>.`, placed above the
+declaration's JSDoc, and list them with `rg 'TODO\(effect/'`. Remove a marker when its gap is fixed.
+Rules:
+
+- `tagged-error`: a `Data.TaggedError` or thrown `Error` subclass that should be `Schema.TaggedError`.
+- `effect-fn`: an Effect operation without an `Effect.fn("domain.operation")` name and span.
+- `decode-effect`: a throwing `Schema.decodeUnknownSync` inside Effect code instead of
+  `Schema.decodeUnknownEffect`.
+- `http-client`: outgoing HTTP through raw `fetch` instead of a named Effect using `HttpClient`.
+- `cache`: hand-rolled memoization or in-flight dedupe where `effect/Cache` fits.
+- `test-sync`: a fixed sleep or poll in a test where deterministic synchronization is available.
+- `schema`: a Zod schema in `src/` that should be an Effect Schema.
+
+This project's conventions above take precedence over the skill, so these are not gaps: no
+`Context.Service`/Layer wrappers for household modules, Worker `env` bindings instead of `Config`, Zod
+in `tools/` and `tests/`, and Promise-based browser code.
 
 ## Public contracts and documentation
 

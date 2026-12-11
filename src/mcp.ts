@@ -44,7 +44,13 @@ import {
 import { matchGroceries, matchNewRecipes, type AiUnavailable } from "./matching-run";
 import { deliverFeedback, FeedbackUnavailable, type FeedbackEnv } from "./feedback";
 import { AgentFeedbackInputSchema } from "./feedback-contract";
-import { database, stored, ValidationError, ExpectedRevisionSchema, type HouseholdError } from "./storage";
+import {
+  database,
+  decodeStored,
+  ValidationError,
+  ExpectedRevisionSchema,
+  type HouseholdError,
+} from "./storage";
 import { supportMessages, supportUpdate } from "./tickets";
 import { TicketPersonSchema, TicketResourceSchema, TicketTextSchema } from "./tickets-contract";
 import { attachEvents, forbidEvents, type EventsEnv } from "./events";
@@ -396,21 +402,19 @@ export function recipeMcp(
                   db.prepare("SELECT id,revision,title,ingredients FROM recipes ORDER BY title,id").all(),
                 );
 
-                const matching = yield* stored(() =>
-                  rows.results
-                    .map((row) =>
-                      Schema.decodeUnknownSync(
-                        Schema.Struct({
-                          id: recipe.fields.id,
-                          revision: Schema.NonEmptyString,
-                          title: RecipeFields.fields.title,
-                          ingredients: Schema.fromJsonString(Schema.Array(ingredient)),
-                        }),
-                        { onExcessProperty: "error" },
-                      )(row),
-                    )
-                    .filter((row) => matchesRecipeSearch(row, query)),
-                );
+                const decoded = yield* decodeStored(
+                  Schema.Array(
+                    Schema.Struct({
+                      id: recipe.fields.id,
+                      revision: Schema.NonEmptyString,
+                      title: RecipeFields.fields.title,
+                      ingredients: Schema.fromJsonString(Schema.Array(ingredient)),
+                    }),
+                  ),
+                  { onExcessProperty: "error" },
+                )(rows.results);
+
+                const matching = decoded.filter((row) => matchesRecipeSearch(row, query));
 
                 const hasMore = offset + limit < matching.length;
                 yield* record("mcp_search", {
@@ -1084,8 +1088,11 @@ export function recipeMcp(
               Effect.gen(function* () {
                 const ticket = { schemaVersion: 2, source: "mcp", id: crypto.randomUUID(), request } as const;
 
-                const outcome = yield* Effect.promise(() =>
-                  deliverFeedback({ ...feedback, DB: db }, ticket.id, JSON.stringify(ticket), {
+                const outcome = yield* deliverFeedback(
+                  { ...feedback, DB: db },
+                  ticket.id,
+                  JSON.stringify(ticket),
+                  {
                     ...ticket,
                     delivery: {
                       receivedAt: new Date().toISOString(),
@@ -1099,7 +1106,7 @@ export function recipeMcp(
                         traceId: observation?.traceId ?? crypto.randomUUID().replaceAll("-", ""),
                       },
                     },
-                  }),
+                  },
                 );
 
                 if (outcome === "queued") return { id: ticket.id, status: outcome };

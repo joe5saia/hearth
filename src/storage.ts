@@ -1,17 +1,21 @@
-import { Data, Effect, Option, Schema } from "effect";
+import { Effect, Option, Schema } from "effect";
 import { record } from "./observability";
 
 /** Caller input failed validation; message is safe for public responses. */
-export class ValidationError extends Data.TaggedError("ValidationError")<{ message: string }> {}
+export class ValidationError extends Schema.TaggedError<ValidationError>()("ValidationError", {
+  message: Schema.String,
+}) {}
 
 /** A requested related household resource is absent. */
-export class MissingReference extends Data.TaggedError("MissingReference")<{ message: string }> {}
+export class MissingReference extends Schema.TaggedError<MissingReference>()("MissingReference", {
+  message: Schema.String,
+}) {}
 
 /** A requested resource was not found; transports retain their existing status mapping. */
-export class NotFound extends Data.TaggedError("NotFound")<{ message: string }> {}
+export class NotFound extends Schema.TaggedError<NotFound>()("NotFound", { message: Schema.String }) {}
 
 /** Current household state prevents the operation; message describes the public conflict. */
-export class Conflict extends Data.TaggedError("Conflict")<{ message: string }> {}
+export class Conflict extends Schema.TaggedError<Conflict>()("Conflict", { message: Schema.String }) {}
 
 /** Separate write precondition; omission is rejected rather than interpreted as creation. */
 export const ExpectedRevisionSchema = Schema.NullOr(Schema.NonEmptyString);
@@ -35,53 +39,55 @@ export const requireRevision = (revision: string | null | undefined) =>
     : Effect.succeed(revision);
 
 /** Prioritizes stale-draft recovery over related-resource validation; final writes must still guard atomically. */
-export const checkRevision = (
+export const checkRevision = Effect.fn("storage.checkRevision")(function* (
   db: D1Database,
   table: "recipes" | "meals",
   id: string,
   expectedRevision?: string | null,
-) =>
-  Effect.gen(function* () {
-    const revision = yield* requireRevision(expectedRevision);
+) {
+  const revision = yield* requireRevision(expectedRevision);
 
-    const valid = yield* database(() =>
-      db
-        .prepare(`SELECT 1 WHERE
+  const valid = yield* database(() =>
+    db
+      .prepare(`SELECT 1 WHERE
       (?2 IS NULL AND NOT EXISTS (SELECT 1 FROM ${table} WHERE id=?1))
       OR EXISTS (SELECT 1 FROM ${table} WHERE id=?1 AND revision=?2)`)
-        .bind(id, revision)
-        .first(),
-    );
+      .bind(id, revision)
+      .first(),
+  );
 
-    if (!valid) return yield* staleWrite();
+  if (!valid) return yield* staleWrite();
 
-    return revision;
-  });
+  return revision;
+});
 
 /** Deletes exactly the observed version; never treats a missing target as success. */
-export const deleteVersion = (
+export const deleteVersion = Effect.fn("storage.deleteVersion")(function* (
   db: D1Database,
   table: "meals" | "shopping_lists" | "collections",
   id: string,
   expectedRevision?: string | null,
-) =>
-  Effect.gen(function* () {
-    const revision = yield* requireRevision(expectedRevision);
+) {
+  const revision = yield* requireRevision(expectedRevision);
 
-    const result = yield* database(() =>
-      db.prepare(`DELETE FROM ${table} WHERE id=? AND revision=?`).bind(id, revision).run(),
-    );
+  const result = yield* database(() =>
+    db.prepare(`DELETE FROM ${table} WHERE id=? AND revision=?`).bind(id, revision).run(),
+  );
 
-    if (!result.meta.changes) return yield* staleWrite();
+  if (!result.meta.changes) return yield* staleWrite();
 
-    return { ok: true as const };
-  });
+  return { ok: true as const };
+});
 
 /** A database call rejected; its private cause does not prove a write failed to commit. */
-export class StorageError extends Data.TaggedError("StorageError")<{ cause: unknown }> {}
+export class StorageError extends Schema.TaggedError<StorageError>()("StorageError", {
+  cause: Schema.Defect(),
+}) {}
 
 /** Stored values could not be decoded; keep the underlying cause private. */
-export class StoredDataError extends Data.TaggedError("StoredDataError")<{ cause: unknown }> {}
+export class StoredDataError extends Schema.TaggedError<StoredDataError>()("StoredDataError", {
+  cause: Schema.Defect(),
+}) {}
 
 /** Expected shared-operation failures for explicit translation at each transport boundary. */
 export type HouseholdError =
@@ -147,8 +153,17 @@ const DatabaseResult = Schema.Struct({
   }),
 });
 
-/** Captures synchronous stored-data decoding failures separately from database I/O failures. */
-export const stored = <A>(decode: () => A) =>
-  Effect.try({ try: decode, catch: (cause) => new StoredDataError({ cause }) }).pipe(
-    Effect.withSpan("storage.decode", {}, { captureStackTrace: false }),
-  );
+/** Builds a decoder for stored values; a mismatch fails with StoredDataError, kept apart from database I/O failures. */
+export const decodeStored = <S extends Schema.Constraint>(
+  schema: S,
+  options?: Parameters<typeof Schema.decodeUnknownEffect>[1],
+) => {
+  const decode = Schema.decodeUnknownEffect(schema, options);
+
+  // oxlint-disable-next-line anti-slop/no-unknown-parameters -- This is the stored-data decoding boundary.
+  return (value: unknown) =>
+    decode(value).pipe(
+      Effect.mapError((cause) => new StoredDataError({ cause })),
+      Effect.withSpan("storage.decode", {}, { captureStackTrace: false }),
+    );
+};

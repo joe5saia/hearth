@@ -1,10 +1,19 @@
-import { Effect, Option, Schema } from "effect";
+import { Effect, Option, Schema, Scope, Stream } from "effect";
+import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
 import { decodeHTML } from "entities";
 import ipaddr from "ipaddr.js";
 import type { Unit } from "./domain";
+import { privateHttp } from "./observability";
 
 /** An application-authored import failure whose message is safe for household members. */
-export class RecipeImportError extends Error {}
+export class RecipeImportError extends Schema.TaggedError<RecipeImportError>()("RecipeImportError", {
+  message: Schema.String,
+}) {}
+
+const unreadable = () =>
+  new RecipeImportError({
+    message: "The recipe page couldn’t be read. Try an unlocked share link or add the recipe manually.",
+  });
 
 interface RecipeStep {
   readonly text?: string;
@@ -181,7 +190,7 @@ export function recipeUrl(source: string): URL {
   try {
     url = new URL(source);
   } catch {
-    throw new RecipeImportError("Use an HTTPS recipe link from a public website.");
+    throw new RecipeImportError({ message: "Use an HTTPS recipe link from a public website." });
   }
 
   if (
@@ -192,7 +201,7 @@ export function recipeUrl(source: string): URL {
     !/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,63}$/.test(url.hostname) ||
     /(?:^|\.)(?:localhost|local|internal|home|lan|test|invalid|example|onion)$/.test(url.hostname)
   )
-    throw new RecipeImportError("Use an HTTPS recipe link from a public website.");
+    throw new RecipeImportError({ message: "Use an HTTPS recipe link from a public website." });
 
   return url;
 }
@@ -202,24 +211,24 @@ const DnsResponse = Schema.Struct({
   Answer: Schema.optional(Schema.Array(Schema.Struct({ type: Schema.Number, data: Schema.String }))),
 });
 
-async function publicHost(url: URL, signal: AbortSignal) {
-  // Check both address families, including CNAME answers, before every redirect hop.
-  // Workers' public fetch is the network boundary; do not attach a private-network/VPC binding here.
-  const answers = await Promise.all(
-    ["A", "AAAA"].map(async (type) => {
-      const dns = await fetch(
-        `https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(url.hostname)}&type=${type}`,
-        {
+// Checks both address families, including CNAME answers, before every redirect hop. Workers' public fetch
+// is the network boundary; do not attach a private-network/VPC binding here.
+const publicHost = Effect.fn("recipe.public_host")(function* (
+  client: HttpClient.HttpClient.With<HttpClientError.HttpClientError, Scope.Scope>,
+  url: URL,
+) {
+  const answers = yield* Effect.forEach(
+    ["A", "AAAA"],
+    (type) =>
+      client
+        .get(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(url.hostname)}&type=${type}`, {
           headers: { Accept: "application/dns-json" },
-          redirect: "manual",
-          signal,
-        },
-      );
-
-      if (!dns.ok) throw new Error("DNS unavailable");
-
-      return Schema.decodeUnknownSync(DnsResponse)(await dns.json()).Answer ?? [];
-    }),
+        })
+        .pipe(
+          Effect.flatMap(HttpClientResponse.schemaBodyJson(DnsResponse)),
+          Effect.map((dns) => dns.Answer ?? []),
+        ),
+    { concurrency: 2 },
   );
 
   const addresses = answers.flat().filter((answer) => answer.type === 1 || answer.type === 28);
@@ -228,8 +237,8 @@ async function publicHost(url: URL, signal: AbortSignal) {
     !addresses.length ||
     addresses.some(({ data }) => !ipaddr.isValid(data) || ipaddr.parse(data).range() !== "unicast")
   )
-    throw new Error("Non-public destination");
-}
+    return yield* unreadable();
+});
 
 function durationMinutes(value = "") {
   const duration = value.match(
@@ -248,7 +257,9 @@ function durationMinutes(value = "") {
 
 function instructionText(value: typeof Instructions.Type, depth = 0): string[] {
   if (depth > 10)
-    throw new RecipeImportError("This recipe has unsupported instruction nesting. Please add it manually.");
+    throw new RecipeImportError({
+      message: "This recipe has unsupported instruction nesting. Please add it manually.",
+    });
 
   if (Schema.is(Schema.String)(value)) return [plainText(value)].filter(Boolean);
 
@@ -752,78 +763,84 @@ export async function parseRecipeHtml(html: string, source: string) {
   const draft = await recipeDraft(await structuredHtml(html), source, items);
 
   if (draft) return draft;
-  throw new RecipeImportError(
-    "No supported recipe data was found. Use an individual recipe page, try an unlocked share link, or add the recipe manually.",
-  );
+  throw new RecipeImportError({
+    message:
+      "No supported recipe data was found. Use an individual recipe page, try an unlocked share link, or add the recipe manually.",
+  });
 }
 
 /** Fetches a public recipe page with at most three revalidated redirects, bounded to 20 seconds and 5 MB. */
-export async function importRecipe(source: string) {
-  let url = recipeUrl(source);
+export const importRecipe = Effect.fn("recipe.download")(function* (source: string) {
+  const parse = (href: string) => Effect.try({ try: () => recipeUrl(href), catch: () => unreadable() });
 
-  let response: Response;
+  const first = yield* Effect.try({
+    try: () => recipeUrl(source),
+    catch: () => new RecipeImportError({ message: "Use an HTTPS recipe link from a public website." }),
+  });
 
-  try {
-    const signal = AbortSignal.timeout(20000);
+  // The scope cancels every response body this import does not read, including redirect hops.
+  const client = (yield* HttpClient.HttpClient).pipe(HttpClient.filterStatusOk, HttpClient.withScope);
+  const pages = (yield* HttpClient.HttpClient).pipe(HttpClient.withScope);
+
+  const html = yield* Effect.gen(function* () {
+    let url = first;
 
     for (let redirects = 0; ; redirects++) {
-      await publicHost(url, signal);
-      response = await fetch(url, {
-        redirect: "manual",
-        signal,
-        headers: { Accept: "text/html" },
-      });
+      yield* publicHost(client, url);
+      const response = yield* pages.get(url, { headers: { Accept: "text/html" } });
 
-      if (![301, 302, 303, 307, 308].includes(response.status)) break;
-      const location = response.headers.get("Location");
-      await response.body?.cancel();
+      if ([301, 302, 303, 307, 308].includes(response.status)) {
+        const location = response.headers.location;
 
-      if (!location || redirects >= 3) throw new Error("Recipe redirect limit or missing destination.");
+        if (!location || redirects >= 3) return yield* unreadable();
+        url = yield* parse(new URL(location, url).href);
+        continue;
+      }
 
-      url = recipeUrl(new URL(location, url).href);
+      if (response.status < 200 || response.status >= 300) return yield* unreadable();
+
+      const decoder = new TextDecoder();
+      let text = "";
+      let size = 0;
+
+      yield* response.stream.pipe(
+        Stream.runForEach((chunk) => {
+          size += chunk.byteLength;
+
+          if (size > 5_000_000)
+            return Effect.fail(
+              new RecipeImportError({ message: "This recipe page is too large to import." }),
+            );
+          text += decoder.decode(chunk, { stream: true });
+
+          return Effect.void;
+        }),
+      );
+
+      if (!size)
+        return yield* new RecipeImportError({
+          message: "The recipe page was empty. Try another recipe link or add the recipe manually.",
+        });
+
+      return text + decoder.decode();
     }
-  } catch {
-    throw new RecipeImportError(
-      "The recipe page couldn’t be read. Try an unlocked share link or add the recipe manually.",
-    );
-  }
+  }).pipe(
+    Effect.catchTags({
+      HttpClientError: () => Effect.fail(unreadable()),
+      SchemaError: () => Effect.fail(unreadable()),
+    }),
+    Effect.timeoutOrElse({ duration: "20 seconds", orElse: () => Effect.fail(unreadable()) }),
+    Effect.scoped,
+  );
 
-  if (!response.ok)
-    throw new RecipeImportError(
-      "The recipe page couldn’t be read. Try an unlocked share link or add the recipe manually.",
-    );
-
-  if (!response.body)
-    throw new RecipeImportError(
-      "The recipe page was empty. Try another recipe link or add the recipe manually.",
-    );
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let html = "";
-  let size = 0;
-
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-
-      if (done) break;
-      size += value.byteLength;
-
-      if (size > 5_000_000) throw new RecipeImportError("This recipe page is too large to import.");
-      html += decoder.decode(value, { stream: true });
-    }
-
-    html += decoder.decode();
-  } catch {
-    if (size > 5_000_000) throw new RecipeImportError("This recipe page is too large to import.");
-
-    throw new RecipeImportError(
-      "The recipe page couldn’t be read. Try an unlocked share link or add the recipe manually.",
-    );
-  } finally {
-    // Cleanup failure must not replace the read result or its classified public failure.
-    await reader.cancel().catch(() => {});
-  }
-
-  return parseRecipeHtml(html, source);
-}
+  // The parser reports unsupported pages by throwing RecipeImportError; anything else is unexpected.
+  return yield* Effect.tryPromise({
+    try: () => parseRecipeHtml(html, source),
+    catch: (cause) =>
+      Schema.is(RecipeImportError)(cause)
+        ? cause
+        : new RecipeImportError({
+            message: "The recipe couldn’t be imported. Check the link or add the recipe manually.",
+          }),
+  });
+}, privateHttp);

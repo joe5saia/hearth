@@ -1,4 +1,7 @@
-import { Data, Schema } from "effect";
+import { Effect, Schema } from "effect";
+import { HttpClient, HttpClientRequest } from "effect/http";
+import { privateHttp } from "./observability";
+import { database, decodeStored } from "./storage";
 import { FeedbackInputSchema, FeedbackSchema, feedbackURL, type Feedback } from "./feedback-contract";
 
 /** Server-only delivery bindings; absent credentials leave drafts recoverable instead of faking acceptance. */
@@ -69,7 +72,9 @@ export async function submitFeedback(
     return reply("Enter a request of up to 4,000 characters with valid page context.", 400);
   }
 
-  const outcome = await deliverFeedback(env, ticket.id, JSON.stringify(ticket), { ...ticket, delivery });
+  const outcome = await Effect.runPromise(
+    deliverFeedback(env, ticket.id, JSON.stringify(ticket), { ...ticket, delivery }),
+  );
 
   if (outcome === "queued")
     return Response.json(
@@ -87,48 +92,46 @@ export async function submitFeedback(
 }
 
 /** A ticket was not confirmed as queued; message says whether resending is safe. */
-export class FeedbackUnavailable extends Data.TaggedError("FeedbackUnavailable")<{ message: string }> {}
+export class FeedbackUnavailable extends Schema.TaggedError<FeedbackUnavailable>()("FeedbackUnavailable", {
+  message: Schema.String,
+}) {}
 
 /** Why a ticket was not queued; every outcome except conflict leaves a same-ID retry safe. */
 export type FeedbackOutcome = "queued" | "unconnected" | "busy" | "conflict" | "rejected" | "uncertain";
 
-/** Persists the immutable ticket once, then signs and delivers its exact stored envelope to the Amp intake. */
-export async function deliverFeedback(
-  env: FeedbackEnv,
-  id: string,
-  body: string,
-  ticket: Feedback,
-): Promise<FeedbackOutcome> {
-  const { FEEDBACK_WEBHOOK_URL: webhook, FEEDBACK_SIGNING_KEY: secret } = env;
+/**
+ * Persists the immutable ticket once, then signs and delivers its exact stored envelope to the Amp intake.
+ * Never fails: a failure that may have reached the intake is reported as uncertain.
+ */
+export const deliverFeedback = Effect.fn("feedback.deliver")(
+  function* (env: FeedbackEnv, id: string, body: string, ticket: Feedback) {
+    const { FEEDBACK_WEBHOOK_URL: webhook, FEEDBACK_SIGNING_KEY: secret } = env;
 
-  if (!webhook || !secret) return "unconnected";
+    if (!webhook || !secret) return "unconnected" as const;
 
-  try {
     // Server identity and receipt/correlation data never come from client fields.
     // Persist once: retries retain the original receipt, identity and exact signed bytes.
-    const envelope = JSON.stringify(Schema.decodeUnknownSync(FeedbackSchema)(ticket));
+    const envelope = JSON.stringify(yield* Schema.decodeUnknownEffect(FeedbackSchema)(ticket));
     // Atomic quota plus insert. Reusing an ID must never replace the original ask.
-    await env.DB.prepare(`INSERT OR IGNORE INTO feedback(id,body,envelope,createdAt)
+    yield* database(() =>
+      env.DB.prepare(`INSERT OR IGNORE INTO feedback(id,body,envelope,createdAt)
       SELECT ?,?,?,? WHERE (SELECT COUNT(*) FROM feedback WHERE createdAt > ?) < 10`)
-      .bind(id, body, envelope, Date.now(), Date.now() - 600000)
-      .run();
+        .bind(id, body, envelope, Date.now(), Date.now() - 600000)
+        .run(),
+    );
 
-    const stored = await env.DB.prepare("SELECT body,envelope,queued FROM feedback WHERE id=?")
-      .bind(id)
-      .first<unknown>();
+    const row = yield* database(() =>
+      env.DB.prepare("SELECT body,envelope,queued FROM feedback WHERE id=?").bind(id).first(),
+    );
 
-    const saved =
-      stored === null
-        ? null
-        : Schema.decodeUnknownSync(
-            Schema.Struct({ body: Schema.String, envelope: Schema.String, queued: Schema.Literals([0, 1]) }),
-          )(stored);
+    if (row === null) return "busy" as const;
+    const saved = yield* decodeSaved(row);
 
-    if (!saved) return "busy";
+    if (saved.body !== body) return "conflict" as const;
 
-    if (saved.body !== body) return "conflict";
+    if (saved.queued) return "queued" as const;
 
-    if (!saved.queued) {
+    const signature = yield* Effect.tryPromise(async () => {
       const key = await crypto.subtle.importKey(
         "raw",
         new TextEncoder().encode(secret),
@@ -137,30 +140,41 @@ export async function deliverFeedback(
         ["sign"],
       );
 
-      const signature = Array.from(
+      return Array.from(
         new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(saved.envelope))),
         (value) => value.toString(16).padStart(2, "0"),
       ).join("");
+    });
 
-      const result = await fetch(webhook, {
-        method: "POST",
-        redirect: "manual",
-        headers: {
-          "Content-Type": "application/json",
-          "Idempotency-Key": id,
-          "X-Hearth-Signature": signature,
-        },
-        body: saved.envelope,
-        signal: AbortSignal.timeout(8000),
-      });
+    const client = (yield* HttpClient.HttpClient).pipe(HttpClient.filterStatusOk, HttpClient.withScope);
 
-      if (!result.ok) return "rejected";
-      await env.DB.prepare("UPDATE feedback SET queued=1 WHERE id=?").bind(id).run();
-    }
+    const accepted = yield* client
+      .execute(
+        HttpClientRequest.post(webhook).pipe(
+          HttpClientRequest.setHeaders({ "Idempotency-Key": id, "X-Hearth-Signature": signature }),
+          HttpClientRequest.bodyText(saved.envelope, "application/json"),
+        ),
+      )
+      .pipe(
+        Effect.as(true),
+        Effect.timeout("8 seconds"),
+        // A non-2xx status proves the intake refused the ticket; transport failures prove nothing.
+        Effect.catchTag("HttpClientError", (error) =>
+          error.reason._tag === "StatusCodeError" ? Effect.succeed(false) : Effect.fail(error),
+        ),
+        Effect.scoped,
+      );
 
-    return "queued";
-  } catch {
-    // Neither exceptions nor outbound response bodies are logged: they may contain capabilities.
-    return "uncertain";
-  }
-}
+    if (!accepted) return "rejected" as const;
+    yield* database(() => env.DB.prepare("UPDATE feedback SET queued=1 WHERE id=?").bind(id).run());
+
+    return "queued" as const;
+  },
+  // Neither errors nor outbound response bodies are logged: they may contain capabilities.
+  Effect.catch(() => Effect.succeed("uncertain" as const)),
+  privateHttp,
+);
+
+const decodeSaved = decodeStored(
+  Schema.Struct({ body: Schema.String, envelope: Schema.String, queued: Schema.Literals([0, 1]) }),
+);
