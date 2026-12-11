@@ -4,6 +4,7 @@
     ".alchemy/**",
     ".cloudflare/**",
     ".amp/**",
+    ".agents/skills/effect/**",
     "dist/**",
     "package-lock.json",
     "tests/fixtures/smitten-kitchen-fruit-galette.html"
