@@ -148,7 +148,7 @@ complete feature audit or permission to implement extra features in an unrelated
 - Planned meals currently have independent recipe snapshots and serving scales. Shopping
   uses dated lists (any date; several may share one) whose membership is chosen explicitly,
   selected once at the root of the Shopping tab; meal/recipe ingredient selection and
-  quantity review, Add an item, and Shop Mode all act on that selected list. Meal dates do not define list membership.
+  quantity review, Add an item, List Builder, and Shop Mode all act on that selected list. Meal dates do not define list membership.
 - Prep-ahead continuity and cooking multiple dishes are design requirements to evaluate.
   This guide does not promise a dedicated prep schedule, persistent cooking progress, or a
   simultaneous multi-recipe workspace.

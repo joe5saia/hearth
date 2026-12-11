@@ -17,6 +17,7 @@ export function TouchApp({ hearth }: { hearth: Hearth }) {
     data,
     error,
     followAppLink,
+    listBuilder,
     loadSampleWeek,
     loaded,
     modal,
@@ -34,7 +35,7 @@ export function TouchApp({ hearth }: { hearth: Hearth }) {
   return (
     <TouchShell
       page={page}
-      focused={page === "shopping" && shoppingMode}
+      focused={page === "shopping" && (shoppingMode || listBuilder)}
       recipeCount={loaded ? data.recipes.length : undefined}
       onClick={followAppLink}
       timerHost={setTimerHeaderHost}

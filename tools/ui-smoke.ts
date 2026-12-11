@@ -467,7 +467,6 @@ async function shoppingAndTimers(page: Page, touch: boolean, label: string, capt
   await check(label, page.context().browser()?.browserType().name() ?? "webkit", `${viewport.width}×${viewport.height}`, "Add an item, details/grips, membership persistence and route recovery", async () => {
     await page.goto(`${root}/${shoppingHash}`); await settle(page);
     assert.equal(await page.locator(".shopping-range").count(), 0);
-    assert.equal(await page.getByRole("button", { name: /List Builder/ }).count(), 0, "List Builder is retired");
     const existing = original.groceries[0];
     if (existing) {
       await page.getByLabel("New household item").fill(existing.name.toUpperCase());
@@ -530,6 +529,24 @@ async function shoppingAndTimers(page: Page, touch: boolean, label: string, capt
     assert.equal((await listEntries()).some((entry) => entry.groceryId === exact.id), false, "Removal persists on the selected list");
     await api(`groceries/${encodeURIComponent(exact.id)}`, "DELETE");
     tempExtraIds.delete(exact.id);
+    // List Builder shows every grocery, on the list or not, and toggles membership in place.
+    await page.reload(); await settle(page);
+    await activate(page.getByRole("button", { name: "List Builder", exact: true }), touch);
+    assert.equal(await page.locator(".purchase-row").count(), original.groceries.length, "Builder must always show every grocery");
+    const membership = page.locator(".purchase-row .membership-button").first();
+    if (await membership.count()) {
+      const was = await membership.getAttribute("aria-pressed");
+      const name = await page.locator(".purchase-row .item-info strong").first().textContent();
+      await activate(membership, touch);
+      await page.locator(".shopping-save-status").waitFor({ state: "detached" });
+      assert.equal(await page.locator(".purchase-row").count(), original.groceries.length, "Builder must always show every grocery");
+      assert.equal(await membership.getAttribute("aria-pressed"), was === "true" ? "false" : "true", "Membership toggles in place");
+      assert.equal((await listEntries()).some((entry) => original.groceries.find((grocery) => grocery.id === entry.groceryId)?.name === name), was !== "true", "Membership change persists on the selected list");
+      await activate(membership, touch);
+      await page.locator(".shopping-save-status").waitFor({ state: "detached" });
+      assert.equal(await membership.getAttribute("aria-pressed"), was);
+    }
+    await activate(page.getByRole("button", { name: "Exit List Builder" }), touch);
     const unlist = await listEveryGrocery();
     await page.reload(); await settle(page);
     await page.locator(".purchase-row").first().waitFor();
@@ -623,6 +640,7 @@ async function shoppingAndTimers(page: Page, touch: boolean, label: string, capt
     const unlist = await listEveryGrocery();
     await page.goto(`${root}/${shoppingHash}`); await settle(page);
     await page.reload(); await settle(page);
+    await page.locator(".purchase-group").first().waitFor();
     const before = await household();
     const groupIndex = await page.locator(".purchase-group").evaluateAll((groups: Element[]) => groups.findIndex(group => group.querySelectorAll(".route-drag:not(:disabled)").length >= 3));
     assert(groupIndex >= 0, "sample meals must contain three linked products in one aisle");
@@ -816,6 +834,8 @@ async function shoppingAndTimers(page: Page, touch: boolean, label: string, capt
     await page.reload(); await settle(page);
     // Chromium's touch emulation above leaves this context reporting a touch pointer, so the reload can
     // load the touch layout, whose aisle-only route editor shows no list until Done.
+    // The page title renders before the household loads, so wait for the editor or list before choosing.
+    await page.locator(".route-editor, .purchase-group").first().waitFor();
     if (await page.evaluate(() => document.documentElement.dataset.device === "touch"))
       await activate(page.getByRole("button", { name: "Done", exact: true }), touch);
     else if (await page.locator(".route-editor").count()) {

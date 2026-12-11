@@ -776,7 +776,7 @@
 .list-switcher-manage {
   color: var(--olive);
 }
-/* Plan rows use an explicit remove control instead of a checkbox. */
+/* Plan and List Builder rows use an explicit add/remove control instead of a checkbox. */
 .purchase-row .shopping-item:has(> .membership-button) {
   grid-template-columns: auto minmax(0, 1fr);
   padding-left: 8px;
@@ -791,6 +791,10 @@
   background: transparent;
   color: #8b9483;
   padding: 0;
+}
+.purchase-row.off-list .membership-button {
+  border-color: var(--line);
+  color: var(--olive);
 }
 .membership-button:hover:not(:disabled) {
   border-color: #b75c35;
@@ -958,6 +962,40 @@
   margin-left: auto;
 }
 /* The count sizes to its text so the Shop Mode basket sits right beside it. */
+.summary-row > [role="status"],
 .summary-row strong {
   min-width: 0;
+}
+/* Large text wraps the count rather than pushing it off screen. */
+.summary-row strong {
+  white-space: normal;
+}
+.membership-button.on-list {
+  background: var(--olive);
+  border-color: var(--olive);
+  color: #fff;
+}
+.membership-button.on-list:hover:not(:disabled) {
+  background: #b75c35;
+  border-color: #b75c35;
+  color: #fff;
+}
+.purchase-row.off-list .item-info strong {
+  color: var(--muted);
+  font-weight: 500;
+}
+.builder-toolbar {
+  max-width: 850px;
+  margin: 8px auto 16px;
+}
+.builder-hint {
+  margin: 0 0 12px;
+}
+.builder-toolbar .search-box {
+  width: 100%;
+}
+@media (max-width: 360px) {
+  .summary-row .builder-label {
+    display: none;
+  }
 }

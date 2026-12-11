@@ -1,5 +1,5 @@
 import { ListSwitcher } from "../ShoppingLists";
-import { ArrowRight, BookOpen, List, Plus, ShoppingBasket } from "lucide-react";
+import { ArrowRight, BookOpen, List, ListChecks, Plus, Search, ShoppingBasket } from "lucide-react";
 import { useEffect, useState } from "react";
 import { dateKey, newGrocery, type GroceryItem } from "../domain";
 import { ShoppingItems } from "../ShoppingItems";
@@ -12,7 +12,9 @@ const searchDelay = 200;
 export function ShoppingPage({ hearth }: { hearth: Hearth }) {
   const {
     addExistingGrocery,
+    addToList,
     arranging,
+    builderSearch,
     busy,
     catalog,
     createList,
@@ -23,6 +25,7 @@ export function ShoppingPage({ hearth }: { hearth: Hearth }) {
     extraInput,
     findExtraMatches,
     isChecked,
+    listBuilder,
     listEntries,
     navigate,
     removeFromList,
@@ -31,6 +34,7 @@ export function ShoppingPage({ hearth }: { hearth: Hearth }) {
     savePackages,
     setError,
     setModal,
+    setSearch,
     shoppingMode,
     shoppingPending,
     toggleChecked,
@@ -62,8 +66,8 @@ export function ShoppingPage({ hearth }: { hearth: Hearth }) {
 
   return (
     <>
-      {/* The tab root is the only place a list is chosen; Shop Mode, Add from meals and Add an item use it. */}
-      {currentList && !shoppingMode && (
+      {/* The tab root is the only place a list is chosen; Builder, Shop Mode, Add from meals and Add an item use it. */}
+      {currentList && !shoppingMode && !listBuilder && (
         <ListSwitcher
           lists={data.shoppingLists}
           items={data.shoppingItems}
@@ -83,7 +87,7 @@ export function ShoppingPage({ hearth }: { hearth: Hearth }) {
           {/* Arranging the route needs only the aisles; Done in the header returns to the list. */}
           {!arranging && (
             <div className="shopping-controls">
-              {!shoppingMode && (
+              {!listBuilder && !shoppingMode && (
                 <button
                   className="secondary"
                   aria-label="Add from meals"
@@ -101,21 +105,38 @@ export function ShoppingPage({ hearth }: { hearth: Hearth }) {
                   </span>
                 </button>
               )}
-              <button
-                className={shoppingMode ? "primary" : "secondary"}
-                aria-label={shoppingMode ? "Exit shopping mode" : "Shopping mode"}
-                aria-pressed={shoppingMode}
-                onClick={() => {
-                  updateRoute({ mode: shoppingMode ? "list" : "focus" });
-                }}
-              >
-                <ShoppingBasket size={16} />
-                {/* Entering is icon-only to save room; the way out keeps its word. */}
-                {shoppingMode && "Exit"}
-              </button>
+              {!shoppingMode && (
+                <button
+                  className={listBuilder ? "primary" : "secondary"}
+                  aria-label={listBuilder ? "Exit List Builder" : "List Builder"}
+                  aria-pressed={listBuilder}
+                  onClick={() => {
+                    // The URL keeps search only in the builder; clear the in-memory copy too so reopening starts unfiltered.
+                    updateRoute({ mode: listBuilder ? "list" : "builder", search: "" });
+                  }}
+                >
+                  <ListChecks size={16} />
+                  {/* Narrow phones keep only the icon until the builder is open, so the row fits. */}
+                  {listBuilder ? "Exit Builder" : <span className="builder-label">List Builder</span>}
+                </button>
+              )}
+              {!listBuilder && (
+                <button
+                  className={shoppingMode ? "primary" : "secondary"}
+                  aria-label={shoppingMode ? "Exit shopping mode" : "Shopping mode"}
+                  aria-pressed={shoppingMode}
+                  onClick={() => {
+                    updateRoute({ mode: shoppingMode ? "list" : "focus" });
+                  }}
+                >
+                  <ShoppingBasket size={16} />
+                  {/* Entering is icon-only to save room; the way out keeps its word. */}
+                  {shoppingMode && "Exit"}
+                </button>
+              )}
             </div>
           )}
-          <div role="status" className={shoppingMode ? "sr-only" : undefined}>
+          <div role="status" className={listBuilder || shoppingMode ? "sr-only" : undefined}>
             <strong className={shoppingPending > 0 ? "shopping-save-status" : undefined}>
               {shoppingPending > 0
                 ? "Saving…"
@@ -133,6 +154,24 @@ export function ShoppingPage({ hearth }: { hearth: Hearth }) {
               </span>
             )}
           </div>
+        </div>
+      )}
+      {currentList && listBuilder && (
+        <div className="builder-toolbar">
+          <p className="field-hint builder-hint" id="builder-hint">
+            Tap + to add a grocery to this list, or ✓ to take it off.
+          </p>
+          <label className="search-box">
+            <Search size={18} aria-hidden="true" />
+            <input
+              type="search"
+              aria-label="Search grocery items"
+              aria-describedby="builder-hint"
+              placeholder="Search grocery items"
+              value={builderSearch}
+              onChange={(event) => setSearch(event.target.value)}
+            />
+          </label>
         </div>
       )}
       {!currentList ? (
@@ -241,31 +280,41 @@ export function ShoppingPage({ hearth }: { hearth: Hearth }) {
               groceries={data.groceries}
               order={data.shoppingOrder}
               busy={busy || (arranging && shoppingPending > 0)}
-              shoppingMode={shoppingMode}
-              variant={shoppingMode ? "shop" : "plan"}
+              shoppingMode={shoppingMode || listBuilder}
+              variant={listBuilder ? "catalog" : shoppingMode ? "shop" : "plan"}
               arranging={arranging}
               checked={isChecked}
+              onList={(item) => !!item.entry}
               toggle={toggleChecked}
+              add={(item) => addToList(item.grocery)}
               remove={removeFromList}
               saveAmount={(item, packages) => savePackages(currentList, item, packages)}
               saveOrder={saveOrder}
               renameAisle={renameAisle}
               edit={(item) => setModal({ kind: "grocery", item })}
             />
-            {!arranging && visibleItems.length === 0 && (
+            {listBuilder && catalog.length > 0 && visibleItems.length === 0 && (
+              <div className="empty-state" role="status">
+                <Search size={32} />
+                <h2>No grocery items found</h2>
+                <p>Try another item name or clear your search.</p>
+              </div>
+            )}
+            {!arranging && visibleItems.length === 0 && !(listBuilder && catalog.length > 0) && (
               <div className="empty-state">
                 <ShoppingBasket size={32} />
                 <h2>Nothing on this list yet</h2>
                 <p>
                   {catalog.length
-                    ? "Add groceries from your meals, or add an item above."
+                    ? "Add groceries from your meals, open List Builder, or add an item above."
                     : "Add grocery items to build your shopping list."}
                 </p>
-                {!catalog.length && (
-                  <button className="text-button" onClick={() => navigate("groceries")}>
-                    Add grocery items <ArrowRight size={15} />
-                  </button>
-                )}
+                <button
+                  className="text-button"
+                  onClick={() => (catalog.length ? updateRoute({ mode: "builder" }) : navigate("groceries"))}
+                >
+                  {catalog.length ? "Open List Builder" : "Add grocery items"} <ArrowRight size={15} />
+                </button>
               </div>
             )}
           </section>

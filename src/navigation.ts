@@ -26,7 +26,7 @@ export type RecipeSort = (typeof recipeSorts)[number];
 export type Route = {
   page: Page;
   week: string;
-  mode: "list" | "focus" | "arrange";
+  mode: "list" | "focus" | "builder" | "arrange";
   collection: string;
   sort: RecipeSort;
   search: string;
@@ -69,7 +69,7 @@ export function readRoute(hash = location.hash): Route {
   return {
     page: pages.find((candidate) => candidate === page) ?? "plan",
     week: week && validDate(week) ? weekStart(week) : weekStart(),
-    mode: mode === "focus" || mode === "arrange" ? mode : "list",
+    mode: mode === "focus" || mode === "builder" || mode === "arrange" ? mode : "list",
     collection: params.get("collection") || "all",
     sort: recipeSorts.find((candidate) => candidate === sort) ?? "az",
     search: params.get("search") || "",
@@ -102,6 +102,9 @@ export function routeHash(route: Route): string {
   }
 
   if (route.page === "recipes" && route.sort !== "az") params.set("sort", route.sort);
+
+  if (route.page === "shopping" && route.mode === "builder" && route.search)
+    params.set("search", route.search);
 
   if (route.view) {
     params.set("view", route.view);

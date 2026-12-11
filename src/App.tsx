@@ -171,6 +171,7 @@ export function useHearth() {
   }, [week]);
 
   const shoppingMode = route.mode === "focus";
+  const listBuilder = route.mode === "builder";
   const arranging = route.mode === "arrange";
   const [mobileLayout, setMobileLayout] = useState(() => window.matchMedia(mobileViewport).matches);
   const [data, setData] = useState<Household>(emptyHousehold);
@@ -197,6 +198,8 @@ export function useHearth() {
   const routeLoaded = useRef(false);
   const [extra, setExtra] = useState("");
   const extraInput = useRef<HTMLInputElement>(null);
+  const builderSearch = search;
+  const [debouncedBuilderSearch, setDebouncedBuilderSearch] = useState("");
   const [shoppingPending, setShoppingPending] = useState(0);
   const shoppingEdits = useRef<ShoppingEdit[]>([]);
   const shoppingWrites = useRef<Promise<boolean | void>>(Promise.resolve());
@@ -803,6 +806,21 @@ export function useHearth() {
     return () => clearTimeout(timer);
   }, [undo]);
 
+  useEffect(() => {
+    if (!listBuilder || page !== "shopping") {
+      setDebouncedBuilderSearch("");
+
+      return;
+    }
+
+    const timeout = window.setTimeout(
+      () => setDebouncedBuilderSearch(builderSearch.trim().toLowerCase()),
+      300,
+    );
+
+    return () => window.clearTimeout(timeout);
+  }, [builderSearch, listBuilder, page]);
+
   const navigate = (next: Page) => {
     const patch: Partial<Route> = { ...baseView, page: next };
 
@@ -1011,7 +1029,9 @@ export function useHearth() {
   const listed = catalog.filter((item) => item.entry);
   const isChecked = (item: ShoppingItem) => item.entry?.checked === 1;
 
-  const visibleItems = listed;
+  const visibleItems = listBuilder
+    ? catalog.filter((item) => item.name.toLowerCase().includes(debouncedBuilderSearch))
+    : listed;
 
   const totalItems = listed.length;
   const totalCompleted = listed.filter(isChecked).length;
@@ -1177,7 +1197,7 @@ export function useHearth() {
             : page === "recipes"
               ? `Recipes${selectedCollection ? ` · ${selectedCollection.name}` : ""}`
               : page === "shopping"
-                ? `Shopping list${currentList ? ` ${currentList.date}` : ""} · ${shoppingMode ? "Shopping mode" : "My list"}`
+                ? `Shopping list${currentList ? ` ${currentList.date}` : ""} · ${listBuilder ? "Build list" : shoppingMode ? "Shopping mode" : "My list"}`
                 : page === "messages"
                   ? "Marcus"
                   : "Groceries"
@@ -1475,6 +1495,7 @@ export function useHearth() {
     addToList,
     aisles,
     arranging,
+    builderSearch,
     busy,
     carryOver,
     catalog,
@@ -1501,6 +1522,7 @@ export function useHearth() {
     isChecked,
     jumpToDate,
     linkGrocery,
+    listBuilder,
     listEntries,
     loadEarlierPlanWeek,
     loadLaterPlanWeek,

@@ -1,6 +1,16 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Schema } from "effect";
-import { ArrowDown, ArrowUp, Check, ChevronDown, ExternalLink, GripVertical, Pencil, X } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  ChevronDown,
+  ExternalLink,
+  GripVertical,
+  Pencil,
+  Plus,
+  X,
+} from "lucide-react";
 import {
   compareAisles,
   displayAmount,
@@ -49,7 +59,7 @@ function MoveButtons({
   );
 }
 
-/** Renders one list as plan (remove, amounts) or shop (check off in place) rows; callers own writes. */
+/** Renders one list as plan (remove, amounts), shop (check off in place) or catalog (add/remove) rows; callers own writes. */
 export function ShoppingItems({
   items,
   groceries,
@@ -59,7 +69,9 @@ export function ShoppingItems({
   variant,
   arranging,
   checked,
+  onList,
   toggle,
+  add,
   remove,
   saveAmount,
   saveOrder,
@@ -71,10 +83,12 @@ export function ShoppingItems({
   order: ShoppingOrder;
   busy: boolean;
   shoppingMode: boolean;
-  variant: "plan" | "shop";
+  variant: "plan" | "shop" | "catalog";
   arranging: boolean;
   checked: (item: ShoppingItem) => boolean;
+  onList: (item: ShoppingItem) => boolean;
   toggle: (item: ShoppingItem) => void;
+  add: (item: ShoppingItem) => void;
   remove: (item: ShoppingItem) => void;
   saveAmount: (item: ShoppingItem, packages: number) => Promise<boolean>;
   saveOrder: (order: ShoppingOrder) => Promise<boolean>;
@@ -434,6 +448,7 @@ export function ShoppingItems({
     const packages = item.entry?.packages ?? 1;
     // Picked-up state belongs to Shop Mode; the plan view treats every listed row alike.
     const isChecked = variant === "shop" && checked(item);
+    const included = onList(item);
 
     const isTarget =
       dragging !== null &&
@@ -445,7 +460,7 @@ export function ShoppingItems({
 
     return (
       <div
-        className={`purchase-row ${isChecked ? "checked" : ""}${details ? "" : " no-details"}${reorderable ? " has-drag" : ""}${isDragging ? " is-dragging" : ""}${isTarget ? " drop-target" : ""}`}
+        className={`purchase-row ${variant === "catalog" ? (included ? "" : "off-list") : isChecked ? "checked" : ""}${details ? "" : " no-details"}${reorderable ? " has-drag" : ""}${isDragging ? " is-dragging" : ""}${isTarget ? " drop-target" : ""}`}
         data-reorder-row={aisle === null ? undefined : true}
         key={item.key}
         style={aisle === null ? undefined : rowStyle(item.grocery.id, aisle, position)}
@@ -472,6 +487,17 @@ export function ShoppingItems({
                 <Check size={15} />
               </label>
             </>
+          ) : variant === "catalog" ? (
+            <button
+              type="button"
+              className={`membership-button${included ? " on-list" : ""}`}
+              aria-label={included ? `Remove ${item.name} from this list` : `Add ${item.name} to this list`}
+              aria-pressed={included}
+              disabled={busy}
+              onClick={() => (included ? remove(item) : add(item))}
+            >
+              {included ? <Check size={16} /> : <Plus size={16} />}
+            </button>
           ) : (
             <button
               type="button"
@@ -492,22 +518,26 @@ export function ShoppingItems({
               ) : (
                 <strong>{item.name}</strong>
               )}
-              <button
-                className="purchase-amount"
-                aria-label={`Edit amount for ${item.name}`}
-                aria-expanded={editingAmount?.key === item.key}
-                disabled={busy || isChecked || editingAmount !== null}
-                onClick={(event) => {
-                  amountTrigger.current = event.currentTarget;
-                  setEditingAmount({ key: item.key, value: String(packages) });
-                }}
-              >
-                {packages > 1 ? `${packages} × ` : ""}
-                {displayAmount(item.grocery)}
-                {!isChecked && <Pencil size={13} />}
-              </button>
+              {variant === "catalog" && !included ? (
+                <span className="purchase-amount">{displayAmount(item.grocery)}</span>
+              ) : (
+                <button
+                  className="purchase-amount"
+                  aria-label={`Edit amount for ${item.name}`}
+                  aria-expanded={editingAmount?.key === item.key}
+                  disabled={busy || isChecked || editingAmount !== null}
+                  onClick={(event) => {
+                    amountTrigger.current = event.currentTarget;
+                    setEditingAmount({ key: item.key, value: String(packages) });
+                  }}
+                >
+                  {packages > 1 ? `${packages} × ` : ""}
+                  {displayAmount(item.grocery)}
+                  {!isChecked && <Pencil size={13} />}
+                </button>
+              )}
             </span>
-            {item.entry?.sources.length ? (
+            {variant !== "catalog" && item.entry?.sources.length ? (
               <small className="purchase-sources">
                 {item.entry.sources.map((source) => source.title).join(" · ")}
               </small>
@@ -697,7 +727,11 @@ export function ShoppingItems({
                 <div className="aisle-heading">
                   <h3>{aisleName(aisle)}</h3>
                   <span>
-                    {variant === "plan" ? all.length : `${all.filter((item) => !checked(item)).length} left`}
+                    {variant === "plan"
+                      ? all.length
+                      : variant === "catalog"
+                        ? `${all.filter(onList).length} on list`
+                        : `${all.filter((item) => !checked(item)).length} left`}
                   </span>
                 </div>
                 {all.map((item, position) => row(item, aisle, position, aisleItems))}
