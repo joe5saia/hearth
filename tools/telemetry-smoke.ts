@@ -240,8 +240,11 @@ try {
   const removeMember = JSON.stringify(`[aria-label=${JSON.stringify(`Remove ${member} from this list`)}]`);
   const membership = async () => JSON.parse(await browser("eval", `!!document.querySelector(${removeMember})`));
   const addMember = async () => {
+    const use = `[aria-label=${JSON.stringify(`Use existing ${member}`)}]`;
     await browser("fill", ".extra-form input", member);
-    await browser("click", `[aria-label=${JSON.stringify(`Use existing ${member}`)}]`);
+    // Matches appear after the field's short search delay.
+    await browser("wait", use);
+    await browser("click", use);
   };
   await browser("wait", "--fn", "!document.querySelector('.shopping-save-status')");
   assert.equal(await membership(), true);

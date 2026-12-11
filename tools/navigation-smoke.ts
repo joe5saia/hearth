@@ -433,30 +433,44 @@ try {
           await shot("landscape-plan");
           await page.setViewportSize(options.viewport);
         }
-        await page.getByText("Jump to date", { exact: true }).click();
-        await expect(page.locator(".date-picker-weekday")).toHaveText(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]);
-        await page.getByRole("button", { name: "Next month", exact: true }).click();
-        await expect(page.locator(".date-picker-heading strong")).toHaveText("November 2026");
-        await expect(page.locator(".date-picker-grid button").first()).toHaveAttribute("aria-label", "Monday, October 26, 2026");
-        await shot("date-picker");
-        await page.getByRole("button", { name: "Tuesday, November 10, 2026", exact: true }).click();
-        await expect(page).toHaveURL(/week=2026-11-07/);
-        await expect(page.locator("#plan-2026-11-10")).toBeFocused();
-        await expect(page.locator(".date-picker[open]")).toHaveCount(0);
-        await page.getByText("Jump to date", { exact: true }).click();
-        await expect(page.getByRole("button", { name: "Tuesday, November 10, 2026", exact: true })).toHaveAttribute("aria-pressed", "true");
-        await page.getByRole("button", { name: "Wednesday, November 11, 2026", exact: true }).click();
-        await expect(page.locator("#plan-2026-11-11")).toBeFocused();
-        const selected = await page.locator("#plan-2026-11-11").boundingBox();
-        const viewport = page.viewportSize();
-        const header = await page.locator(".topbar").boundingBox();
-        assert(selected && viewport && header && selected.y >= header.y + header.height && selected.y < viewport.height, "The exact selected day must be scrolled below the sticky header, even within the same week");
-        await page.goBack();
-        await expect(page.getByRole("heading", { name: "Oct 31 – Nov 6, 2026" })).toBeVisible();
-        await page.goForward();
-        await expect(page.getByRole("heading", { name: "Nov 7 – Nov 13, 2026" })).toBeVisible();
-        await page.reload();
-        await expect(page.getByRole("heading", { name: "Nov 7 – Nov 13, 2026" })).toBeVisible();
+        if (profile === "desktop") {
+          await page.getByText("Jump to date", { exact: true }).click();
+          await expect(page.locator(".date-picker-weekday")).toHaveText(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]);
+          await page.getByRole("button", { name: "Next month", exact: true }).click();
+          await expect(page.locator(".date-picker-heading strong")).toHaveText("November 2026");
+          await expect(page.locator(".date-picker-grid button").first()).toHaveAttribute("aria-label", "Monday, October 26, 2026");
+          await shot("date-picker");
+          await page.getByRole("button", { name: "Tuesday, November 10, 2026", exact: true }).click();
+          await expect(page).toHaveURL(/week=2026-11-07/);
+          await expect(page.locator("#plan-2026-11-10")).toBeFocused();
+          await expect(page.locator(".date-picker[open]")).toHaveCount(0);
+          await page.getByText("Jump to date", { exact: true }).click();
+          await expect(page.getByRole("button", { name: "Tuesday, November 10, 2026", exact: true })).toHaveAttribute("aria-pressed", "true");
+          await page.getByRole("button", { name: "Wednesday, November 11, 2026", exact: true }).click();
+          await expect(page.locator("#plan-2026-11-11")).toBeFocused();
+          const selected = await page.locator("#plan-2026-11-11").boundingBox();
+          const viewport = page.viewportSize();
+          const header = await page.locator(".topbar").boundingBox();
+          assert(selected && viewport && header && selected.y >= header.y + header.height && selected.y < viewport.height, "The exact selected day must be scrolled below the sticky header, even within the same week");
+          await page.goBack();
+          await expect(page.getByRole("heading", { name: "Oct 31 – Nov 6, 2026" })).toBeVisible();
+          await page.goForward();
+          await expect(page.getByRole("heading", { name: "Nov 7 – Nov 13, 2026" })).toBeVisible();
+          await page.reload();
+          await expect(page.getByRole("heading", { name: "Nov 7 – Nov 13, 2026" })).toBeVisible();
+        } else {
+          // iPhone and iPad replace the date picker with one Today button that pushes the current week.
+          await page.getByRole("button", { name: "Go to today", exact: true }).click();
+          await expect(page.locator(".day.is-today")).toBeVisible();
+          await expect(page).not.toHaveURL(/week=2026-10-31/);
+          const todayURL = page.url();
+          await page.goBack();
+          await expect(page.getByRole("heading", { name: "Oct 31 – Nov 6, 2026" })).toBeVisible();
+          await page.goForward();
+          await expect(page).toHaveURL(todayURL);
+          await page.reload();
+          await expect(page.locator(".day.is-today")).toBeVisible();
+        }
         await shot("plan");
       });
       await check("meal plan scrolls through successive weeks without moving existing days", async () => {
@@ -476,11 +490,16 @@ try {
         await expect(dialog().getByLabel("Date", { exact: true })).toHaveValue("2026-11-22");
         await dialog().getByRole("button", { name: "Close dialog", exact: true }).click();
         await page.evaluate(() => scrollTo(0, 0));
-        await page.getByText("Jump to date", { exact: true }).click();
-        await page.getByRole("button", { name: "Next month", exact: true }).click();
-        await page.getByRole("button", { name: "Tuesday, November 10, 2026", exact: true }).click();
-        await expect(page.locator("#plan-2026-11-10")).toBeFocused();
-        await expect(page.locator("#plan-2026-11-22")).toHaveCount(0);
+        if (profile === "desktop") {
+          await page.getByText("Jump to date", { exact: true }).click();
+          await page.getByRole("button", { name: "Next month", exact: true }).click();
+          await page.getByRole("button", { name: "Tuesday, November 10, 2026", exact: true }).click();
+          await expect(page.locator("#plan-2026-11-10")).toBeFocused();
+          await expect(page.locator("#plan-2026-11-22")).toHaveCount(0);
+        } else {
+          await page.getByRole("button", { name: "Go to today", exact: true }).click();
+          await expect(page.locator(".day.is-today")).toBeVisible();
+        }
         await open("#plan?week=2026-12-26");
         await page.locator("#plan-2027-01-01").evaluate(element => element.scrollIntoView({ block: "center" }));
         await expect(page.getByRole("heading", { name: "Jan 2 – Jan 8, 2027" })).toBeVisible();
@@ -505,16 +524,24 @@ try {
         await expect(dialog().getByLabel("Date", { exact: true })).toHaveValue("2026-10-11");
         await dialog().getByRole("button", { name: "Close dialog", exact: true }).click();
         await expect(page).toHaveURL(/week=2026-10-31$/);
-        const jump = page.getByText("Jump to date", { exact: true });
-        const box = await jump.boundingBox();
-        const toolbar = await page.locator(".topbar").boundingBox();
-        assert(box && toolbar && box.y >= toolbar.y + toolbar.height && box.y < 160, "Date navigation must remain on screen while scrolling backwards");
-        await jump.click();
-        await page.getByRole("button", { name: "Saturday, October 31, 2026", exact: true }).click();
-        await expect(page.locator("#plan-2026-10-31")).toBeFocused();
-        const selected = await page.locator("#plan-2026-10-31").boundingBox();
-        const controls = await page.locator(".plan-toolbar").boundingBox();
-        assert(selected && controls && selected.y >= controls.y + controls.height, "A jumped day must not be hidden behind sticky date controls");
+        if (profile === "desktop") {
+          const jump = page.getByText("Jump to date", { exact: true });
+          const box = await jump.boundingBox();
+          const toolbar = await page.locator(".topbar").boundingBox();
+          assert(box && toolbar && box.y >= toolbar.y + toolbar.height && box.y < 160, "Date navigation must remain on screen while scrolling backwards");
+          await jump.click();
+          await page.getByRole("button", { name: "Saturday, October 31, 2026", exact: true }).click();
+          await expect(page.locator("#plan-2026-10-31")).toBeFocused();
+          const selected = await page.locator("#plan-2026-10-31").boundingBox();
+          const controls = await page.locator(".plan-toolbar").boundingBox();
+          assert(selected && controls && selected.y >= controls.y + controls.height, "A jumped day must not be hidden behind sticky date controls");
+        } else {
+          // The Today button lives in the sticky header, so it stays reachable after scrolling back.
+          const today = page.getByRole("button", { name: "Go to today", exact: true });
+          await expect(today).toBeInViewport();
+          await today.click();
+          await expect(page.locator(".day.is-today")).toBeInViewport();
+        }
         await open("#plan?week=2027-01-02");
         await expect(page.getByRole("heading", { name: "Dec 26, 2026 – Jan 1, 2027" })).toBeVisible();
         await page.locator("#plan-2026-12-26").evaluate(element => element.scrollIntoView({ block: "center" }));
@@ -606,7 +633,8 @@ try {
         ]) {
           await open(hash);
           await expect(dialog()).toHaveAttribute("aria-label", title);
-          await expect(dialog().getByRole("button", { name: "Share link" })).toBeVisible();
+          // A new recipe starts from a link to import, so its header keeps only Close.
+          await expect(dialog().getByRole("button", { name: "Share link" })).toHaveCount(title === "Add a recipe" ? 0 : 1);
         }
       });
       await check("nested meal draft survives preview Back, never leaks into URL/history or reload", async () => {
@@ -985,7 +1013,13 @@ try {
       await check("share affordance delivers exact recipe, plan and shopping links without credentials", async () => {
         // Exercise the UI-to-platform boundary on both engines; real native sheet needs an Apple device.
         await page.evaluate(() => Object.defineProperty(navigator, "share", { configurable: true, value: async (payload: ShareData) => { window.shared = payload; } }));
-        for (const hash of [`#recipes?view=recipe&id=${recipe.id}`, "#plan?week=2026-10-31", "#shopping?mode=arrange"]) {
+        // iPhone and iPad drop the page-level Share on the meal plan to give the week more room.
+        if (profile !== "desktop") {
+          await open("#plan?week=2026-10-31");
+          await expect(page.getByRole("button", { name: "Share link", exact: true })).toHaveCount(0);
+        }
+        const shared = [`#recipes?view=recipe&id=${recipe.id}`, ...(profile === "desktop" ? ["#plan?week=2026-10-31"] : []), "#shopping?mode=arrange"];
+        for (const hash of shared) {
           await open(hash);
           await page.evaluate(() => Object.defineProperty(navigator, "share", { configurable: true, value: async (payload: ShareData) => { window.shared = payload; } }));
           await page.getByRole("button", { name: "Share link", exact: true }).last().click();
