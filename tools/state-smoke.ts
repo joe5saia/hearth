@@ -3,6 +3,7 @@ import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { Schema } from "effect";
 import { HouseholdSchema, type Household } from "../src/domain.ts";
+import { smokeArgs } from "./smoke-args.ts";
 
 // Supplied by task ui:setup, outside the production dependency graph.
 // @ts-ignore External browser declarations.
@@ -10,7 +11,8 @@ import type * as Playwright from "/tmp/hearth-ui/node_modules/@playwright/test/i
 // @ts-expect-error External browser runtime.
 const { chromium, webkit, devices, expect }: typeof Playwright = await import("/tmp/hearth-ui/node_modules/@playwright/test/index.mjs");
 
-const root = new URL(process.argv[2] ?? "http://localhost:5173").origin;
+const { url, only, selected } = smokeArgs();
+const root = new URL(url).origin;
 assert(["localhost", "127.0.0.1"].includes(new URL(root).hostname), "Disposable local fixtures only");
 const artifacts = resolve(".amp/in/artifacts");
 await mkdir(artifacts, { recursive: true });
@@ -79,6 +81,7 @@ try {
       if (status === 409) await expect(page.getByRole("button", { name: "Load latest", exact: true })).toBeVisible();
     };
     const check = async (name: string, run: () => Promise<void>) => {
+      if (!selected(`${profile}: ${name}`)) return;
       await run(); count++; console.log(`PASS ${profile}: ${name}`);
     };
     try {
@@ -241,4 +244,5 @@ try {
   await clean();
   assert.deepEqual(content(await household()), content(original), "All household content restored; only revision metadata may rotate");
 }
+assert(!only || count > 0, `--only ${only} matched no checks`);
 console.log(`PASS ${count} state-safety browser scenarios; original household content preserved`);

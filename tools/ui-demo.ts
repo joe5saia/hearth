@@ -142,14 +142,11 @@ try {
     });
     await page.screenshot({ path: join(output, `${name}.png`) });
   }
-  async function chooseDate(date: string) {
-    await click(page.getByText("Jump to date", { exact: true }));
-    const shown = new Date(`1 ${await page.locator(".date-picker-heading strong").textContent()}`);
-    const target = new Date(`${date}T12:00:00`);
-    const months = (target.getFullYear() - shown.getFullYear()) * 12 + target.getMonth() - shown.getMonth();
-    for (let index = 0; index < Math.abs(months); index++)
-      await click(page.getByRole("button", { name: months > 0 ? "Next month" : "Previous month", exact: true }));
-    await click(page.getByRole("button", { name: target.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric" }), exact: true }));
+  // iPhone and iPad have no date picker: Go to today, then scroll the timeline to the day like a person would.
+  async function showDate(date: string) {
+    await click(page.getByRole("button", { name: "Go to today", exact: true }));
+    await page.locator(`[id="plan-${date}"]`).scrollIntoViewIfNeeded();
+    await pause(450);
   }
   async function saveVisible(name: string) {
     const button = dialog().getByRole("button", { name, exact: true });
@@ -171,12 +168,12 @@ try {
     assert(await page.evaluate(() => matchMedia("(pointer: coarse)").matches));
     await chapter(
       "01 · Content-first navigation",
-      "A real local app, with sample data. Compact headers and four labeled tabs leave room for meals, recipes and shopping.",
+      "A real local app, with sample data. Compact headers and the bottom tabs leave room for meals, recipes and shopping.",
     );
     await capture("mobile-plan");
-    await chooseDate("2026-10-07");
-    await click(page.getByText("Jump to date", { exact: true }));
-    await click(page.getByRole("button", { name: "Today", exact: true }));
+    await page.locator(".plan-week").last().scrollIntoViewIfNeeded();
+    await pause(450);
+    await click(page.getByRole("button", { name: "Go to today", exact: true }));
     await nav("recipes");
     await capture("mobile-recipes");
     await nav("shopping");
@@ -325,7 +322,7 @@ try {
     assert(meal, "Saved demo meal must exist");
     assert.equal(meal.scale, 1.5);
     await nav("plan");
-    await chooseDate(date);
+    await showDate(date);
     await click(page.getByRole("button", { name: `Actions for meal ${recipeName}`, exact: true }));
     await click(page.getByRole("button", { name: "Edit meal", exact: true }));
     await dialog()
@@ -333,7 +330,8 @@ try {
       .fill(`${note} — save leftovers`);
     await click(dialog().getByRole("button", { name: "Save meal", exact: true }));
     await persisted((h) => h.meals.find((m) => m.id === meal.id)?.note.endsWith("save leftovers") === true);
-    await click(page.getByRole("button", { name: "Add a meal", exact: true }));
+    // iPhone and iPad add meals from each day's + button.
+    await click(page.locator(`[id="plan-${date}"]`).getByRole("button", { name: /^Add meal for / }));
     await dialog().getByLabel("Plan type").selectOption("note");
     await dialog().getByLabel("Date", { exact: true }).fill(date);
     await dialog().getByLabel("Meal").selectOption("Lunch");
@@ -348,7 +346,7 @@ try {
       "06 · Build a shopping list",
       "Start a dated list, then type in Add an item to find a saved grocery and add it in one tap. In Shop Mode, picked-up items stay checked in their aisle, with a short Undo. Arrange the store route with keyboard-accessible arrows. Recipes do not automatically populate a list.",
     );
-    await click(page.getByRole("button", { name: "Shopping list", exact: true }));
+    await nav("shopping");
     const switcher = page.locator(".list-switcher > summary");
     if (await switcher.isVisible()) {
       await click(switcher);
@@ -502,7 +500,7 @@ try {
       "Remove the demo meal, delete its collection (the recipe stays Uncollected), delete the recipe and now-unused grocery product, then delete the demo list. Original sample data is restored after recording.",
     );
     await nav("plan");
-    await chooseDate(date);
+    await showDate(date);
     await click(page.getByRole("button", { name: `Actions for meal ${recipeName}`, exact: true }));
     await click(page.getByRole("button", { name: "Edit meal", exact: true }));
     await click(dialog().getByRole("button", { name: "Remove meal", exact: true }));

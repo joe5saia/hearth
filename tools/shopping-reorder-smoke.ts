@@ -256,12 +256,15 @@ try {
     });
     await input(cancel ? "cancel" : "end", point.end);
   };
+  // A sample list can fit in one screen; extra page space lets the swipe prove the handle scrolls.
+  await evaluate(() => { document.body.style.paddingBottom = "100vh"; });
   for (const gesture of ["tap", "drift", "swipe"] as const) {
     await drag(true, false, gesture);
     assert.deepEqual(await names(), before);
     assert.deepEqual((await household()).shoppingOrder, original.shoppingOrder);
     assert.equal(await evaluate((w) => w.writeHistory.length), 0, "Scrolling and short touches must not issue order writes.");
   }
+  await evaluate(() => { document.body.style.paddingBottom = ""; });
   console.log("PASS native handle swipe scrolls; short tap and pre-hold movement cancel activation without saving");
   await drag(false);
   if (process.argv.includes("--fail-during-save")) throw new Error("Intentional cleanup regression: delayed save is pending");
@@ -409,7 +412,10 @@ try {
     w.originalAnimate = animate;
   });
   // Mouse-drags the second row down one place, or the third row up one place, by its grip.
+  // Rows drawn mid-animation would aim the drag at stale positions, so earlier moves settle first;
+  // the re-grab check covers input during settling.
   const rowMove = async (direction: "down" | "up") => {
+    await evaluate(() => { for (const animation of document.getAnimations()) animation.finish(); });
     const point = Schema.decodeUnknownSync(Schema.Struct({ x: Schema.Number, y: Schema.Number, end: Schema.Number }))(await evaluateExpression(`(() => {
       window.smokeGroup.scrollIntoView({ block: "center" });
       const rows = [...window.smokeGroup.querySelectorAll('[data-reorder-row]')];

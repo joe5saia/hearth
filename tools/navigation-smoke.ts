@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { Schema } from "effect";
 import { HouseholdSchema, RecipeId } from "../src/domain.ts";
 import { shoppingContent } from "./shopping-fixtures.ts";
+import { smokeArgs } from "./smoke-args.ts";
 
 // Supplied by ui:setup alongside the browser runtime below.
 // @ts-ignore Browser declarations exist only after task ui:setup, outside the checkout.
@@ -20,7 +21,8 @@ declare global {
 // Supplied by the repository's ui:setup task, not a project dependency.
 // @ts-expect-error External browser runtime.
 const { chromium, webkit, devices, expect }: typeof Playwright = await import("/tmp/hearth-ui/node_modules/@playwright/test/index.mjs");
-const root = new URL(process.argv[2] ?? "http://localhost:5173").origin;
+const { url, only, selected } = smokeArgs();
+const root = new URL(url).origin;
 assert(["localhost", "127.0.0.1"].includes(new URL(root).hostname), "Disposable local data only");
 const artifacts = resolve(".amp/in/artifacts");
 await mkdir(artifacts, { recursive: true });
@@ -87,10 +89,7 @@ try {
     });
     try {
       const check = async (name: string, run: () => Promise<void>) => {
-        if (process.argv.includes("--plan-only") && !/meal.plan/.test(name)) return;
-        if (process.argv.includes("--meals-only") && !/meal|nested editors/.test(name)) return;
-        if (process.argv.includes("--substitutions-only") && !/same-source meals/.test(name)) return;
-        if (process.argv.includes("--grocery-links-only") && !/meal grocery link counts/.test(name)) return;
+        if (!selected(`${profile}: ${name}`)) return;
         scenario = name;
         await run(); count++; console.log(`PASS ${profile}: ${name}`);
       };
@@ -1054,4 +1053,5 @@ try {
 }
 const after = Schema.decodeUnknownSync(HouseholdSchema)(await (await fetch(`${root}/api/household`)).json());
 assert.deepEqual(householdContent(after), householdContent(original), "Fixture cleanup must preserve original household");
+assert(!only || count > 0, `--only ${only} matched no checks`);
 console.log(`PASS ${count} navigation scenarios across desktop/native-touch Chromium and touch iPhone/iPad WebKit; household unchanged.`);

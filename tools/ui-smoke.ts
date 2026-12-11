@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { Schema } from "effect";
 import { HouseholdSchema } from "../src/domain.ts";
 import { restoreShoppingLists, shoppingContent } from "./shopping-fixtures.ts";
+import { smokeArgs } from "./smoke-args.ts";
 // @ts-ignore Browser declarations exist only after task ui:setup, outside the checkout.
 import type { Browser, BrowserContext, ConsoleMessage, Locator, Page } from "/tmp/hearth-ui/node_modules/playwright/index.d.ts";
 
@@ -26,7 +27,7 @@ declare global {
 // @ts-expect-error The parent task installs this exact external runtime.
 const { chromium, webkit, devices }: typeof import("/tmp/hearth-ui/node_modules/playwright/index.d.ts") = await import("/tmp/hearth-ui/node_modules/playwright/index.mjs");
 
-const baseURL = process.argv[2] ?? "http://localhost:5173";
+const { url: baseURL, only, selected } = smokeArgs();
 const parsed = new URL(baseURL);
 assert(["localhost", "127.0.0.1"].includes(parsed.hostname), "UI smoke refuses non-local URLs");
 assert(["http:", "https:"].includes(parsed.protocol), "UI smoke requires HTTP(S)");
@@ -100,6 +101,7 @@ function record(caseName: string, engine: string, viewport: string, check: strin
 }
 
 async function check(caseName: string, engine: string, viewport: string, name: string, action: () => unknown | Promise<unknown>) {
+  if (!selected(`${caseName}: ${name}`)) return;
   try {
     await action();
     record(caseName, engine, viewport, name);
@@ -914,8 +916,9 @@ try {
     await commonNavigation(phone.page, true, "webkit-phone-portrait", true);
     await shoppingAndTimers(phone.page, true, "webkit-phone-portrait", true);
     await phone.page.setViewportSize({ width: 852, height: 393 });
-    await auditLayout(phone.page, true); await screenshot(phone.page, "webkit-phone-landscape");
-    record("webkit-phone-landscape", "webkit", "852×393 DPR2", "same-context rotation with open page state and layout audit");
+    await check("webkit-phone-landscape", "webkit", "852×393 DPR2", "same-context rotation with open page state and layout audit", async () => {
+      await auditLayout(phone.page, true); await screenshot(phone.page, "webkit-phone-landscape");
+    });
     await commonNavigation(phone.page, true, "webkit-phone-landscape", true);
     await shoppingAndTimers(phone.page, true, "webkit-phone-landscape", true);
     await closeContext(phone.context);
@@ -931,60 +934,68 @@ try {
     const tablet = await makeContext(wk, { width: 820, height: 1180 }, true, true);
     await commonNavigation(tablet.page, true, "webkit-ipad-portrait", true);
     await shoppingAndTimers(tablet.page, true, "webkit-ipad-portrait", true);
-    await tablet.page.goto(`${root}/#recipes`); await settle(tablet.page);
-    const first = tablet.page.locator(".recipe-row-main").first(); if (await first.count()) await first.tap();
-    await auditLayout(tablet.page, true); await screenshot(tablet.page, "webkit-ipad-portrait-detail");
+    await check("webkit-ipad-rotation", "webkit", "820×1180 → 1180×820 DPR2", "same-context rotation while details remain open", async () => {
+      await tablet.page.goto(`${root}/#recipes`); await settle(tablet.page);
+      const first = tablet.page.locator(".recipe-row-main").first(); if (await first.count()) await first.tap();
+      await auditLayout(tablet.page, true); await screenshot(tablet.page, "webkit-ipad-portrait-detail");
+      await tablet.page.setViewportSize({ width: 1180, height: 820 });
+      await auditLayout(tablet.page, true); await screenshot(tablet.page, "webkit-ipad-landscape-detail");
+      if (await tablet.page.locator("dialog[open]").count()) await cancelDialog(tablet.page);
+    });
     await tablet.page.setViewportSize({ width: 1180, height: 820 });
-    await auditLayout(tablet.page, true); await screenshot(tablet.page, "webkit-ipad-landscape-detail");
-    record("webkit-ipad-rotation", "webkit", "820×1180 → 1180×820 DPR2", "same-context rotation while details remain open");
-    if (await tablet.page.locator("dialog[open]").count()) await cancelDialog(tablet.page);
     await commonNavigation(tablet.page, true, "webkit-ipad-landscape", true);
     await shoppingAndTimers(tablet.page, true, "webkit-ipad-landscape", true);
     await closeContext(tablet.context);
 
-    const enlarged = await makeContext(wk, { width: 320, height: 568 }, true, true);
-    const zoom = enlarged.page;
-    await zoom.goto(`${root}/#recipes`); await settle(zoom);
-    await activate(zoom.locator(".timer-toggle"), true);
-    await zoom.locator('[name="timerName"]').fill("Large text timer");
-    await zoom.locator('[name="timerMinutes"]').fill("2");
-    await activate(zoom.getByRole("button", { name: "Start timer", exact: true }), true);
-    await activate(zoom.getByRole("button", { name: "Collapse timers" }), true);
-    await zoom.locator(".recipe-row-main").first().tap();
-    await check("webkit-active-modal-320", "webkit", "320×568 DPR2", "active countdown, quick controls, title and Close do not overlap", async () => {
-      await zoom.locator(".recipe-detail").waitFor();
-      await auditLayout(zoom, true);
-      const heading = await zoom.locator(".modal-heading").boundingBox();
-      const timer = await zoom.locator(".timer-header").boundingBox();
-      const close = await zoom.getByRole("button", { name: "Close dialog" }).boundingBox();
-      assert(heading && timer && close, "Timer and dialog header controls must have visible boxes");
-      assert(timer.y >= close.y + close.height, "active timer must use its own header row");
-      assert(timer.y + timer.height <= heading.y + heading.height, "timer must stay inside the dialog header");
-      for (const button of await zoom.locator(".timer-header-actions button").all()) {
-        const bounds = await button.boundingBox();
-        assert(bounds, "Timer button must have a visible box");
-        assert(bounds.width >= 44 && bounds.height >= 44);
-      }
-      await screenshot(zoom, "active-modal-320");
-    });
-    await cancelDialog(zoom);
-    await zoom.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
-    for (const route of ["plan", "recipes", "shopping", "groceries"]) {
-      await check(`webkit-text200-${route}`, "webkit", "320×568 DPR2 200% text", "no horizontal overflow; labeled tabs and active countdown remain contained", async () => {
-        await zoom.locator(`nav a[href="#${route}"]`).tap();
-        await settle(zoom);
-        assert.equal(await zoom.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
-        for (const label of await zoom.locator(".nav-label").all()) {
-          const bounds = await label.boundingBox();
-          const parent = await label.locator("..").boundingBox();
-          assert(bounds && parent, "Navigation label and target must have visible boxes");
-          assert(bounds.x >= parent.x && bounds.x + bounds.width <= parent.x + parent.width + 1, "tab text must wrap within its target");
+    const modalCheck = "active countdown, quick controls, title and Close do not overlap";
+    const textCheck = "no horizontal overflow; labeled tabs and active countdown remain contained";
+    const textRoutes = ["plan", "recipes", "shopping", "groceries"];
+    // The large-text checks share one context with a running timer, so set it up only when one is selected.
+    if (selected(`webkit-active-modal-320: ${modalCheck}`) || textRoutes.some((route) => selected(`webkit-text200-${route}: ${textCheck}`))) {
+      const enlarged = await makeContext(wk, { width: 320, height: 568 }, true, true);
+      const zoom = enlarged.page;
+      await zoom.goto(`${root}/#recipes`); await settle(zoom);
+      await activate(zoom.locator(".timer-toggle"), true);
+      await zoom.locator('[name="timerName"]').fill("Large text timer");
+      await zoom.locator('[name="timerMinutes"]').fill("2");
+      await activate(zoom.getByRole("button", { name: "Start timer", exact: true }), true);
+      await activate(zoom.getByRole("button", { name: "Collapse timers" }), true);
+      await zoom.locator(".recipe-row-main").first().tap();
+      await check("webkit-active-modal-320", "webkit", "320×568 DPR2", modalCheck, async () => {
+        await zoom.locator(".recipe-detail").waitFor();
+        await auditLayout(zoom, true);
+        const heading = await zoom.locator(".modal-heading").boundingBox();
+        const timer = await zoom.locator(".timer-header").boundingBox();
+        const close = await zoom.getByRole("button", { name: "Close dialog" }).boundingBox();
+        assert(heading && timer && close, "Timer and dialog header controls must have visible boxes");
+        assert(timer.y >= close.y + close.height, "active timer must use its own header row");
+        assert(timer.y + timer.height <= heading.y + heading.height, "timer must stay inside the dialog header");
+        for (const button of await zoom.locator(".timer-header-actions button").all()) {
+          const bounds = await button.boundingBox();
+          assert(bounds, "Timer button must have a visible box");
+          assert(bounds.width >= 44 && bounds.height >= 44);
         }
-        assert(await zoom.locator(".timer-toggle strong").evaluate((element: HTMLElement) => element.scrollWidth <= element.clientWidth), "countdown must not clip");
-        await screenshot(zoom, `text200-${route}`);
+        await screenshot(zoom, "active-modal-320");
       });
+      await cancelDialog(zoom);
+      await zoom.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+      for (const route of textRoutes) {
+        await check(`webkit-text200-${route}`, "webkit", "320×568 DPR2 200% text", textCheck, async () => {
+          await zoom.locator(`nav a[href="#${route}"]`).tap();
+          await settle(zoom);
+          assert.equal(await zoom.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
+          for (const label of await zoom.locator(".nav-label").all()) {
+            const bounds = await label.boundingBox();
+            const parent = await label.locator("..").boundingBox();
+            assert(bounds && parent, "Navigation label and target must have visible boxes");
+            assert(bounds.x >= parent.x && bounds.x + bounds.width <= parent.x + parent.width + 1, "tab text must wrap within its target");
+          }
+          assert(await zoom.locator(".timer-toggle strong").evaluate((element: HTMLElement) => element.scrollWidth <= element.clientWidth), "countdown must not clip");
+          await screenshot(zoom, `text200-${route}`);
+        });
+      }
+      await closeContext(enlarged.context);
     }
-    await closeContext(enlarged.context);
   } finally {
     await Promise.allSettled(contexts.map(closeContext));
     await Promise.allSettled([chrome.close(), wk.close()]);
@@ -1011,6 +1022,7 @@ try {
   }
 }
 
+if (only && !results.some((entry) => entry.case !== "cleanup")) failures.push(`--only ${only} matched no checks`);
 if (consoleErrors.length) failures.push(`Browser console/page errors:\n${[...new Set(consoleErrors)].join("\n")}`);
 else record("all", "all", "all", "no page console errors");
 const report = { generatedAt: new Date().toISOString(), baseURL, note: "WebKit browser profiles on Linux; not physical iOS/iPadOS or Safari.", results, consoleErrors, failures };

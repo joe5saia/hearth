@@ -201,6 +201,8 @@ try {
     await browser("eval", "[...document.querySelectorAll('.grocery-form button')].find(button => button.textContent?.trim() === 'Cancel')?.click(); true");
     await browser("wait", "--fn", "!document.querySelector('.grocery-form')");
     await browser("fill", ".extra-form input", name);
+    // Filling scrolls only to the viewport edge, where the narrow layout's fixed tab bar can cover the button.
+    await browser("eval", "document.querySelector('.extra-form').scrollIntoView({ block: 'center' }); true");
     // No saved grocery has this exact name, so adding opens the grocery editor, which saves it onto the list.
     await browser("click", '[aria-label="Add household item"]');
     await browser("wait", ".grocery-form");
