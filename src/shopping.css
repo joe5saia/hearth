@@ -994,8 +994,3 @@
 .builder-toolbar .search-box {
   width: 100%;
 }
-@media (max-width: 360px) {
-  .summary-row .builder-label {
-    display: none;
-  }
-}

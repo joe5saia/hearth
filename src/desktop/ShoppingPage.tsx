@@ -139,8 +139,8 @@ export function ShoppingPage({ hearth }: { hearth: Hearth }) {
                     updateRoute({ mode: listBuilder ? "list" : "builder", search: "" });
                   }}
                 >
+                  {/* Icon-only; the filled, pressed state shows the builder is open. */}
                   <ListChecks size={16} />
-                  {listBuilder ? "Exit Builder" : "List Builder"}
                 </button>
               )}
             </div>

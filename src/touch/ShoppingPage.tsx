@@ -115,9 +115,8 @@ export function ShoppingPage({ hearth }: { hearth: Hearth }) {
                     updateRoute({ mode: listBuilder ? "list" : "builder", search: "" });
                   }}
                 >
+                  {/* Icon-only; the filled, pressed state shows the builder is open. */}
                   <ListChecks size={16} />
-                  {/* Narrow phones keep only the icon until the builder is open, so the row fits. */}
-                  {listBuilder ? "Exit Builder" : <span className="builder-label">List Builder</span>}
                 </button>
               )}
               {!listBuilder && (
