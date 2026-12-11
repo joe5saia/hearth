@@ -193,9 +193,19 @@ try {
   assert(sampleRows.length >= 2, "Demo seeds a sample list with groceries");
   const member = fixture.groceries.find(item => item.id === sampleRows[0]?.groceryId)?.name;
   assert(member, "The sample list's first row must name a fixture grocery");
-  await browser("open", `${url}/#shopping?list=sample-list`);
+  await browser("open", "about:blank");
   await browser("set", "viewport", "1280", "900", "2");
+  await browser("open", `${url}/#shopping?list=sample-list`);
   await browser("wait", ".purchase-row");
+  await browser("eval", `document.querySelector('.purchase-row').scrollIntoView({block:'center',behavior:'instant'}); true`);
+  await browser("eval", `new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
+    document.querySelector('.purchase-row').style.cssText = 'position: relative; top: 120px';
+    const start = performance.now(); while (performance.now() - start < 100) {}
+    resolve(true);
+  })))`);
+  await waitFor(() => events.some(event => event.event === "browser_frames" && event.page === "shopping" && event.surface === "list" && event.phase === "initial" && event.shiftSupported && (event.maxGapMs ?? 0) >= 50 && (event.slowFrames ?? 0) > 0), "initial deep-linked shopping frame stall exported");
+  await waitFor(() => events.some(event => event.event === "browser_shift" && event.page === "shopping" && event.region === "shopping" && event.recentInput === false && (event.value ?? 0) > 0), "visible shopping shift exported without recent input");
+  await browser("eval", "document.querySelector('.purchase-row').style.cssText = ''; true");
   const submitExtra = async (name: string) => {
     // A rejected save leaves its grocery editor open; close it before typing the next item.
     await browser("eval", "[...document.querySelectorAll('.grocery-form button')].find(button => button.textContent?.trim() === 'Cancel')?.click(); true");
@@ -267,6 +277,12 @@ try {
   assert.equal(await membership(), true);
   await browser("eval", "window.dispatchEvent(new ErrorEvent('error', {message:'PRIVATE-ERROR-NEVER-EXPORT', filename:'https://private.example/path'})); window.dispatchEvent(new PromiseRejectionEvent('unhandledrejection', {promise:Promise.resolve(),reason:new Error('PRIVATE-REJECTION-NEVER-EXPORT')})); const start=performance.now();while(performance.now()-start<100){}; true");
   await browser("click", 'aside nav a[href="#recipes"]');
+  await waitFor(() => events.some(event => event.event === "browser_frames" && event.page === "recipes" && event.phase === "navigation"), "recipe browsing attributed to the new page");
+  await browser("open", `${url}/#plan`);
+  await browser("wait", ".meal-photo");
+  await browser("find", "first", ".meal-photo", "click");
+  await browser("wait", "dialog[open]");
+  await waitFor(() => events.some(event => event.event === "browser_frames" && event.page === "plan" && event.surface === "recipe"), "planned recipe frame window attributed to the cooking view");
   await waitFor(() => events.some(event => event.event === "browser_error" && event.reason === "script_error") && events.some(event => event.event === "browser_error" && event.reason === "unhandled_rejection") && events.some(event => event.event === "browser_long_task"), "classified errors and real long-task observer delivered");
   await waitFor(() => events.some(event => event.event === "browser_vital" && event.metric === "FCP") && events.some(event => event.event === "browser_vital" && event.metric === "TTFB"), "real Web Vitals delivered");
   await browser("tab", "new", "--label", "background", "about:blank");

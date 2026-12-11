@@ -6,7 +6,7 @@ import { device } from "./device";
 import { DesktopApp } from "./desktop/DesktopApp";
 import { TouchApp } from "./touch/TouchApp";
 import { feedbackURL, type FeedbackInput } from "./feedback-contract";
-import { browserEvent, browserOperation, browserResponse } from "./browser-observability";
+import { browserEvent, browserOperation, browserResponse, measureCommit } from "./browser-observability";
 import { GrocerySearch } from "./ingredient-matching";
 import {
   MatchReportSchema,
@@ -185,6 +185,24 @@ export function useHearth() {
   );
 
   const [loaded, setLoaded] = useState(false);
+  const previous = useRef({ loaded, recipes: data.recipes, items: data.shoppingItems });
+  const { view, mode, list } = route;
+  useLayoutEffect(() => {
+    const prior = previous.current;
+    previous.current = { loaded, recipes: data.recipes, items: data.shoppingItems };
+    measureCommit(
+      { page, view, mode },
+      !loaded
+        ? "loading"
+        : !prior.loaded
+          ? "initial"
+          : prior.recipes !== data.recipes
+            ? "refresh"
+            : prior.items !== data.shoppingItems
+              ? "shopping-edit"
+              : "navigation",
+    );
+  }, [loaded, page, view, mode, list, week, data.recipes, data.shoppingItems]);
   const [error, setError] = useState("");
   const [toast, setToast] = useState("");
   const [undo, setUndo] = useState<{ message: string; run: () => void } | null>(null);

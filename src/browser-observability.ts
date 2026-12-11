@@ -1,4 +1,6 @@
 import { onCLS, onFCP, onINP, onLCP, onTTFB, type Metric } from "web-vitals";
+import { device } from "./device";
+import { readRoute, type Route } from "./navigation";
 import { apiOperation, type BrowserEvent, type BrowserMeasurement } from "./telemetry-contract";
 
 let enabled: boolean | undefined;
@@ -6,6 +8,104 @@ let enabled: boolean | undefined;
 const queue: BrowserEvent[] = [];
 
 let sending = false;
+
+type Destination = Pick<Route, "page" | "view" | "mode">;
+
+function destination({ page, view, mode }: Destination) {
+  return { page, surface: view ?? (page === "shopping" ? mode : "page") } as const;
+}
+
+let screen = destination(readRoute());
+
+let phase: BrowserEvent["phase"] = "loading";
+
+let shifts: PerformanceObserver | undefined;
+
+let finishFrames: (() => void) | undefined;
+
+let shiftBudget = 5;
+
+function shiftedRegion(node: Node | null) {
+  const element = node instanceof Element ? node : node?.parentElement;
+
+  if (element?.closest("dialog")) return "dialog";
+
+  if (element?.closest(".plan-week")) return "plan";
+
+  if (element?.closest(".recipe-list, .recipe-toolbar")) return "recipes";
+
+  if (element?.closest(".shopping-panel, .shopping-side, .shopping-summary")) return "shopping";
+
+  if (element?.closest(".grocery-catalog")) return "catalog";
+
+  if (element?.closest("header, nav")) return "header";
+
+  return "other";
+}
+
+function recordShifts(entries: PerformanceEntry[]) {
+  for (const entry of entries) {
+    if (!shiftBudget || enabled === false) return;
+
+    if (entry.entryType !== "layout-shift") continue;
+    // SAFETY: only the layout-shift observer supplies entries here. The DOM callback loses
+    // web-vitals' LayoutShift subtype; telemetry:smoke moves real content in Chromium.
+    const shift = entry as LayoutShift;
+
+    if (shift.value < 0.001) continue;
+    shiftBudget--;
+    browserEvent("browser_shift", {
+      phase,
+      value: shift.value,
+      recentInput: shift.hadRecentInput,
+      region: shiftedRegion(shift.sources?.[0]?.node ?? null),
+    });
+  }
+}
+
+/** Samples up to one visible second after a commit, closing the previous window before changing labels. */
+export function measureCommit(route: Destination, next: NonNullable<BrowserEvent["phase"]>) {
+  recordShifts(shifts?.takeRecords() ?? []);
+  finishFrames?.();
+  screen = destination(route);
+  phase = document.hidden && next !== "loading" ? "idle" : next;
+
+  if (enabled === false || document.hidden) return;
+
+  const start = performance.now();
+  let last = start;
+  let maxGapMs = 0;
+  let slowFrames = 0;
+  let frame = requestAnimationFrame(sample);
+
+  finishFrames = () => {
+    cancelAnimationFrame(frame);
+    finishFrames = undefined;
+
+    if (last > start)
+      browserEvent("browser_frames", {
+        phase,
+        durationMs: last - start,
+        maxGapMs,
+        slowFrames,
+        shiftSupported: !!shifts,
+      });
+
+    if (phase !== "loading") phase = "idle";
+  };
+
+  function sample() {
+    const now = performance.now();
+    const gap = now - last;
+    last = now;
+    maxGapMs = Math.max(maxGapMs, gap);
+
+    if (gap >= 50) slowFrames++;
+
+    if (now - start >= 1000 || enabled === false) finishFrames?.();
+    else frame = requestAnimationFrame(sample);
+  }
+}
 
 /** Classifies an API-relative path without retaining URLs or resource identifiers. */
 export function browserOperation(path: string) {
@@ -18,16 +118,7 @@ export function browserOperation(path: string) {
 export function browserEvent(event: BrowserEvent["event"], fields: BrowserMeasurement = {}) {
   if (enabled === false || queue.length >= 80) return;
 
-  const page =
-    location.hash === "#recipes"
-      ? "recipes"
-      : location.hash === "#shopping"
-        ? "shopping"
-        : location.hash === "#groceries"
-          ? "groceries"
-          : "plan";
-
-  queue.push({ event, page, device: innerWidth < 768 ? "narrow" : "wide", ...fields });
+  queue.push({ event, ...screen, ui: device, device: innerWidth < 768 ? "narrow" : "wide", ...fields });
 }
 
 /** Applies server telemetry opt-in and returns validated response correlation for a generated operation ID. */
@@ -104,10 +195,23 @@ export function initializeBrowserTelemetry() {
     }).observe({ type: "longtask", buffered: true });
   }
 
-  setInterval(() => void flush(), 5000);
+  if (PerformanceObserver.supportedEntryTypes.includes("layout-shift")) {
+    shifts = new PerformanceObserver((list) => recordShifts(list.getEntries()));
+
+    if (!document.hidden) shifts.observe({ type: "layout-shift" });
+  }
+
+  setInterval(() => {
+    shiftBudget = 5;
+    void flush();
+  }, 5000);
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") {
+      recordShifts(shifts?.takeRecords() ?? []);
+      shifts?.disconnect();
+      finishFrames?.();
+
       for (let batch = 0; batch < 4 && queue.length; batch++) void flush(true);
-    }
+    } else shifts?.observe({ type: "layout-shift" });
   });
 }
