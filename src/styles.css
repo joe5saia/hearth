@@ -1422,7 +1422,7 @@ main {
   outline: 2px solid #a27455;
   outline-offset: -2px;
 }
-.modal::backdrop {
+.modal:not(.fullscreen)::backdrop {
   background: #343e325c;
   backdrop-filter: blur(4px);
 }

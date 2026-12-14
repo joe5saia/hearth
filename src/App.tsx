@@ -1005,30 +1005,31 @@ export function useHearth() {
 
   const selectedCollection = data.collections.find((collection) => collection.id === collectionFilter);
 
-  const addedOrder = useMemo(
-    () => new Map(data.recipesAdded.map((id, index) => [id, index])),
-    [data.recipesAdded],
-  );
+  const matchingRecipes = useMemo(() => {
+    if (page !== "recipes") return [];
+    const addedOrder = new Map(data.recipesAdded.map((id, index) => [id, index]));
+    const titles = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
 
-  const matchingRecipes = data.recipes
-    .filter(
-      (recipe) =>
-        matchesRecipeSearch(recipe, search) &&
-        (collectionFilter === "uncollected"
-          ? !recipe.category
-          : !selectedCollection || recipe.category === selectedCollection.name),
-    )
-    .sort((a, b) => {
-      const byTitle = a.title.localeCompare(b.title, undefined, { sensitivity: "base", numeric: true });
+    return data.recipes
+      .filter(
+        (recipe) =>
+          matchesRecipeSearch(recipe, search) &&
+          (collectionFilter === "uncollected"
+            ? !recipe.category
+            : !selectedCollection || recipe.category === selectedCollection.name),
+      )
+      .sort((a, b) => {
+        const byTitle = titles.compare(a.title, b.title);
 
-      if (recipeSort === "az") return byTitle;
+        if (recipeSort === "az") return byTitle;
 
-      if (recipeSort === "za") return -byTitle;
+        if (recipeSort === "za") return -byTitle;
 
-      const added = (addedOrder.get(a.id) ?? addedOrder.size) - (addedOrder.get(b.id) ?? addedOrder.size);
+        const added = (addedOrder.get(a.id) ?? addedOrder.size) - (addedOrder.get(b.id) ?? addedOrder.size);
 
-      return (recipeSort === "newest" ? -added : added) || byTitle;
-    });
+        return (recipeSort === "newest" ? -added : added) || byTitle;
+      });
+  }, [page, data.recipes, data.recipesAdded, search, collectionFilter, selectedCollection, recipeSort]);
 
   // A deleted or unknown list in the URL falls back to the list for today rather than an empty page.
   const currentList =
