@@ -6,7 +6,14 @@ if [[ "$(node --version)" != "v${node_version}" ]]; then
   echo "Installing Node ${node_version}"
   # The orb image's preinstalled node is a plain binary npm did not install, so
   # replacing it with the pinned version requires --force (otherwise EEXIST).
-  time npm install --global --prefix /usr/local --force --prefer-offline --no-audit --no-fund "node@${node_version}"
+  # Once npm has installed node, /usr/local/bin/node links into the package
+  # npm replaces, and the new package's preinstall script runs `node` before
+  # its binary exists. Run npm on a copy of the current binary instead.
+  bootstrap_node="$(mktemp -d)"
+  cp "$(readlink -f "$(command -v node)")" "${bootstrap_node}/node"
+  time PATH="${bootstrap_node}:${PATH}" npm install --global --prefix /usr/local --force --prefer-offline --no-audit --no-fund "node@${node_version}"
+  rm -rf "${bootstrap_node}"
+  hash -r
 fi
 
 # npm ci spends ~34s rebuilding even a warm, unchanged dependency tree.

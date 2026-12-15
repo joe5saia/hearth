@@ -181,7 +181,7 @@ tasks:
     env:
       UV_USE_IO_URING: "0"
     cmds:
-      - npm install --prefix /tmp/hearth-ui --no-save --package-lock=false playwright@1.58.2 @playwright/test@1.58.2 node@22.16.0
+      - npm install --prefix /tmp/hearth-ui --no-save --package-lock=false playwright@1.66.0 @playwright/test@1.66.0 node@22.24.0
       - /tmp/hearth-ui/node_modules/node/bin/node /tmp/hearth-ui/node_modules/playwright/cli.js install --with-deps chromium webkit
   ui:smoke:
     desc: Desktop and emulated iPhone/iPad usability E2E (run ui:setup first; requires local sample meals; optional -- local URL --only <regex>)
