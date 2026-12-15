@@ -1,0 +1,98 @@
+conversations #messages
+- complementary:
+  - navigation "Main navigation":
+    - link "Meal plan":
+      - /url: "#plan"
+    - link "Recipes":
+      - /url: "#recipes"
+    - link "Shopping list":
+      - /url: "#shopping"
+    - link "Groceries":
+      - /url: "#groceries"
+    - link "Marcus":
+      - /url: "#messages"
+- main:
+  - link "Hearth meal plan":
+    - /url: "#plan"
+    - img "Hearth"
+  - heading "Marcus" [level=1]
+  - button "Kitchen timers Set a timer"
+  - status
+  - button "Share link"
+  - group
+  - complementary "Conversations":
+    - button "New message" [pressed]
+    - list:
+      - listitem:
+        - button "Can we make the pasta ahead? Waiting on you You · Sep 27, 9:01 AM":
+          - strong: Can we make the pasta ahead?
+          - text: Waiting on you You · Sep 27, 9:01 AM
+
+compose #messages
+- complementary:
+  - navigation "Main navigation":
+    - link "Meal plan":
+      - /url: "#plan"
+    - link "Recipes":
+      - /url: "#recipes"
+    - link "Shopping list":
+      - /url: "#shopping"
+    - link "Groceries":
+      - /url: "#groceries"
+    - link "Marcus":
+      - /url: "#messages"
+- main:
+  - link "Hearth meal plan":
+    - /url: "#plan"
+    - img "Hearth"
+  - heading "Marcus" [level=1]
+  - button "Kitchen timers Set a timer"
+  - status
+  - button "Share link"
+  - group
+  - region "New message":
+    - button "Conversations"
+    - heading "Ask Marcus" [level=2]
+    - paragraph: Ask for a change to a recipe, your meal plan or the shopping list. Marcus replies here.
+    - textbox "Message to Marcus":
+      - /placeholder: What should Marcus do?
+      - text: Plan a vegetarian lunch
+    - button "Send"
+
+thread #messages
+- complementary:
+  - navigation "Main navigation":
+    - link "Meal plan":
+      - /url: "#plan"
+    - link "Recipes":
+      - /url: "#recipes"
+    - link "Shopping list":
+      - /url: "#shopping"
+    - link "Groceries":
+      - /url: "#groceries"
+    - link "Marcus":
+      - /url: "#messages"
+- main:
+  - link "Hearth meal plan":
+    - /url: "#plan"
+    - img "Hearth"
+  - heading "Marcus" [level=1]
+  - button "Kitchen timers Set a timer"
+  - status
+  - button "Share link"
+  - group
+  - region "Can we make the pasta ahead?":
+    - button "Conversations"
+    - heading "Can we make the pasta ahead?" [level=2]
+    - text: Waiting on you
+    - list:
+      - listitem:
+        - text: You · Sep 27, 9:00 AM
+        - paragraph: Can we make the pasta ahead?
+      - listitem:
+        - text: Marcus · Sep 27, 9:01 AM
+        - paragraph: Roast the tomatoes first. Should I add a prep note?
+    - textbox "Message to Marcus":
+      - /placeholder: Reply to Marcus
+      - text: Yes, please.
+    - button "Send"

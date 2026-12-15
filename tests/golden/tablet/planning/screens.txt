@@ -1,0 +1,771 @@
+recipes #recipes
+- complementary:
+  - navigation "Main navigation":
+    - link "Meal plan":
+      - /url: "#plan"
+    - link "Recipes":
+      - /url: "#recipes"
+    - link "Shopping list":
+      - /url: "#shopping"
+    - link "Groceries":
+      - /url: "#groceries"
+    - link "Marcus":
+      - /url: "#messages"
+- main:
+  - link "Hearth meal plan":
+    - /url: "#plan"
+    - img "Hearth"
+  - heading "Recipes" [level=1]
+  - button "Kitchen timers Set a timer"
+  - status
+  - button "Add a recipe": Add recipe
+  - group
+  - textbox "Search recipes"
+  - text: Collection
+  - combobox "Filter by collection":
+    - option "All recipes" [selected]
+    - option "Uncollected"
+    - option "Comfort food"
+    - option "Something special"
+    - option "Vegetarian"
+    - option "Weeknight favorites"
+  - text: Sort
+  - combobox "Sort recipes":
+    - option "A–Z" [selected]
+    - option "Z–A"
+    - option "Newest"
+    - option "Oldest"
+  - paragraph: 7 recipes
+  - article:
+    - button "Creamy roasted tomato soup Comfort food Creamy roasted tomato soup 40 min 4 servings":
+      - img "Creamy roasted tomato soup"
+      - text: Comfort food
+      - heading "Creamy roasted tomato soup" [level=2]
+      - text: 40 min 4 servings
+    - button "Add to plan"
+  - article:
+    - button "Green goddess grain bowl Vegetarian Green goddess grain bowl 25 min 2 servings":
+      - img "Green goddess grain bowl"
+      - text: Vegetarian
+      - heading "Green goddess grain bowl" [level=2]
+      - text: 25 min 2 servings
+    - button "Add to plan"
+  - article:
+    - button "Honey garlic salmon Weeknight favorites Honey garlic salmon 25 min 4 servings":
+      - img "Honey garlic salmon"
+      - text: Weeknight favorites
+      - heading "Honey garlic salmon" [level=2]
+      - text: 25 min 4 servings
+    - button "Add to plan"
+  - article:
+    - button "Lemon & herb chicken Weeknight favorites Lemon & herb chicken 45 min 4 servings":
+      - img "Lemon & herb chicken"
+      - text: Weeknight favorites
+      - heading "Lemon & herb chicken" [level=2]
+      - text: 45 min 4 servings
+    - button "Add to plan"
+  - article:
+    - button "Roasted tomato pasta Vegetarian Roasted tomato pasta 35 min 4 servings":
+      - img "Roasted tomato pasta"
+      - text: Vegetarian
+      - heading "Roasted tomato pasta" [level=2]
+      - text: 35 min 4 servings
+    - button "Add to plan"
+  - article:
+    - button "Smoky sweet potato tacos Vegetarian Smoky sweet potato tacos 35 min 4 servings":
+      - img "Smoky sweet potato tacos"
+      - text: Vegetarian
+      - heading "Smoky sweet potato tacos" [level=2]
+      - text: 35 min 4 servings
+    - button "Add to plan"
+  - article:
+    - button "Uncollected Tomato & white bean salad with torn herbs 10 min 2 servings":
+      - text: Uncollected
+      - heading "Tomato & white bean salad with torn herbs" [level=2]
+      - text: 10 min 2 servings
+    - button "Add to plan"
+
+no-results #recipes?search=marzipan
+- complementary:
+  - navigation "Main navigation":
+    - link "Meal plan":
+      - /url: "#plan"
+    - link "Recipes":
+      - /url: "#recipes"
+    - link "Shopping list":
+      - /url: "#shopping"
+    - link "Groceries":
+      - /url: "#groceries"
+    - link "Marcus":
+      - /url: "#messages"
+- main:
+  - link "Hearth meal plan":
+    - /url: "#plan"
+    - img "Hearth"
+  - heading "Recipes" [level=1]
+  - button "Kitchen timers Set a timer"
+  - status
+  - button "Add a recipe": Add recipe
+  - group
+  - textbox "Search recipes": marzipan
+  - text: Collection
+  - combobox "Filter by collection":
+    - option "All recipes" [selected]
+    - option "Uncollected"
+    - option "Comfort food"
+    - option "Something special"
+    - option "Vegetarian"
+    - option "Weeknight favorites"
+  - text: Sort
+  - combobox "Sort recipes":
+    - option "A–Z" [selected]
+    - option "Z–A"
+    - option "Newest"
+    - option "Oldest"
+  - paragraph: 0 recipes
+  - heading "No recipes found" [level=2]
+  - paragraph: Try another name or ingredient.
+
+filtered #recipes?collection=weeknight&search=garlic&sort=za
+- complementary:
+  - navigation "Main navigation":
+    - link "Meal plan":
+      - /url: "#plan"
+    - link "Recipes":
+      - /url: "#recipes"
+    - link "Shopping list":
+      - /url: "#shopping"
+    - link "Groceries":
+      - /url: "#groceries"
+    - link "Marcus":
+      - /url: "#messages"
+- main:
+  - link "Hearth meal plan":
+    - /url: "#plan"
+    - img "Hearth"
+  - heading "Recipes" [level=1]
+  - button "Kitchen timers Set a timer"
+  - status
+  - button "Add a recipe": Add recipe
+  - group
+  - textbox "Search recipes": garlic
+  - text: Collection
+  - combobox "Filter by collection":
+    - option "All recipes"
+    - option "Uncollected"
+    - option "Comfort food"
+    - option "Something special"
+    - option "Vegetarian"
+    - option "Weeknight favorites" [selected]
+  - text: Sort
+  - combobox "Sort recipes":
+    - option "A–Z"
+    - option "Z–A" [selected]
+    - option "Newest"
+    - option "Oldest"
+  - paragraph: 2 recipes · Weeknight favorites
+  - article:
+    - button "Lemon & herb chicken Weeknight favorites Lemon & herb chicken 45 min 4 servings":
+      - img "Lemon & herb chicken"
+      - text: Weeknight favorites
+      - heading "Lemon & herb chicken" [level=2]
+      - text: 45 min 4 servings
+    - button "Add to plan"
+  - article:
+    - button "Honey garlic salmon Weeknight favorites Honey garlic salmon 25 min 4 servings":
+      - img "Honey garlic salmon"
+      - text: Weeknight favorites
+      - heading "Honey garlic salmon" [level=2]
+      - text: 25 min 4 servings
+    - button "Add to plan"
+
+recipe #recipes?collection=weeknight&search=garlic&sort=za&view=recipe&id=salmon&scale=0.5
+- dialog "Recipe details":
+  - heading "Recipe details" [level=2]
+  - button "Kitchen timers Set a timer"
+  - status
+  - button "Share link"
+  - button "Close dialog"
+  - region "Honey garlic salmon recipe":
+    - heading "Honey garlic salmon" [level=1]
+    - text: 25 min 2 servings
+    - button "Edit recipe"
+    - link "Steps":
+      - /url: "#recipe-steps"
+    - link "Meal history (1)":
+      - /url: "#meal-history"
+    - button "Add to meal plan"
+    - heading "Ingredients" [level=2]
+    - combobox "Preview recipe scale":
+      - option "0.5×" [selected]
+      - option "1×"
+      - option "1.5×"
+      - option "2×"
+      - option "3×"
+    - list:
+      - listitem:
+        - text: Salmon No grocery item linked
+        - strong: 300 g
+      - listitem:
+        - text: Honey No grocery item linked
+        - strong: 1 tbsp
+      - listitem:
+        - text: Soy sauce No grocery item linked
+        - strong: 1 tbsp
+      - listitem:
+        - text: Garlic No grocery item linked
+        - strong: 1.5 clove
+      - listitem:
+        - text: Rice Long-grain rice
+        - strong: 150 g
+      - listitem:
+        - text: Broccoli No grocery item linked
+        - strong: 200 g
+    - heading "Let’s make it" [level=2]
+    - list:
+      - listitem:
+        - text: "1"
+        - paragraph: Cook the rice according to its packet instructions. Cut broccoli into florets and steam until tender.
+      - listitem:
+        - text: "2"
+        - paragraph: Mix honey, soy sauce, and crushed garlic.
+      - listitem:
+        - text: "3"
+        - paragraph: Place salmon in a baking dish, spoon over the glaze, and bake at 200°C / 400°F for 12–15 minutes, until the center reaches 63°C / 145°F.
+      - listitem:
+        - text: "4"
+        - paragraph: Serve over rice with broccoli and the remaining cooked glaze.
+    - paragraph: Instruction text is kept as written; use the scaled ingredient amounts.
+    - heading "Meal history 1" [level=2]
+    - button "Sep 29 Honey garlic salmon Dinner · 2026 Tuesday":
+      - time:
+        - text: Sep
+        - strong: "29"
+      - strong: Honey garlic salmon
+      - text: Dinner · 2026 Tuesday
+    - group: About this recipe
+    - link "Recipe source":
+      - /url: https://www.bbcgoodfood.com/recipes/collection/salmon-recipes
+
+steps #recipes?collection=weeknight&search=garlic&sort=za&view=recipe&id=salmon&scale=0.5
+- dialog "Recipe details":
+  - heading "Recipe details" [level=2]
+  - button "Kitchen timers Set a timer"
+  - status
+  - button "Share link"
+  - button "Close dialog"
+  - region "Honey garlic salmon recipe":
+    - heading "Honey garlic salmon" [level=1]
+    - text: 25 min 2 servings
+    - button "Edit recipe"
+    - link "Steps":
+      - /url: "#recipe-steps"
+    - link "Meal history (1)":
+      - /url: "#meal-history"
+    - button "Add to meal plan"
+    - heading "Ingredients" [level=2]
+    - combobox "Preview recipe scale":
+      - option "0.5×" [selected]
+      - option "1×"
+      - option "1.5×"
+      - option "2×"
+      - option "3×"
+    - list:
+      - listitem:
+        - text: Salmon No grocery item linked
+        - strong: 300 g
+      - listitem:
+        - text: Honey No grocery item linked
+        - strong: 1 tbsp
+      - listitem:
+        - text: Soy sauce No grocery item linked
+        - strong: 1 tbsp
+      - listitem:
+        - text: Garlic No grocery item linked
+        - strong: 1.5 clove
+      - listitem:
+        - text: Rice Long-grain rice
+        - strong: 150 g
+      - listitem:
+        - text: Broccoli No grocery item linked
+        - strong: 200 g
+    - heading "Let’s make it" [level=2]
+    - list:
+      - listitem:
+        - text: "1"
+        - paragraph: Cook the rice according to its packet instructions. Cut broccoli into florets and steam until tender.
+      - listitem:
+        - text: "2"
+        - paragraph: Mix honey, soy sauce, and crushed garlic.
+      - listitem:
+        - text: "3"
+        - paragraph: Place salmon in a baking dish, spoon over the glaze, and bake at 200°C / 400°F for 12–15 minutes, until the center reaches 63°C / 145°F.
+      - listitem:
+        - text: "4"
+        - paragraph: Serve over rice with broccoli and the remaining cooked glaze.
+    - paragraph: Instruction text is kept as written; use the scaled ingredient amounts.
+    - heading "Meal history 1" [level=2]
+    - button "Sep 29 Honey garlic salmon Dinner · 2026 Tuesday":
+      - time:
+        - text: Sep
+        - strong: "29"
+      - strong: Honey garlic salmon
+      - text: Dinner · 2026 Tuesday
+    - group: About this recipe
+    - link "Recipe source":
+      - /url: https://www.bbcgoodfood.com/recipes/collection/salmon-recipes
+
+schedule #recipes?collection=weeknight&search=garlic&sort=za&view=meal&recipe=salmon&date=2026-09-28
+- dialog "Add a meal":
+  - heading "Add a meal" [level=2]
+  - button "Share link"
+  - button "Close dialog"
+  - text: Plan type
+  - combobox "Plan type":
+    - option "Recipe" [selected]
+    - option "Note only"
+  - text: Recipe
+  - searchbox "Recipe"
+  - button "Honey garlic salmon Honey garlic salmon 25 minutes · View recipe":
+    - img "Honey garlic salmon"
+    - strong: Honey garlic salmon
+    - text: 25 minutes · View recipe
+  - button "Change recipe"
+  - text: Date
+  - textbox "Date": 2026-09-30
+  - text: Meal
+  - combobox "Meal":
+    - option "Breakfast"
+    - option "Lunch" [selected]
+    - option "Dinner"
+  - text: Recipe scale
+  - paragraph: 6 servings · original recipe serves 4
+  - combobox "Recipe scale":
+    - option "0.25×"
+    - option "0.5×"
+    - option "0.75×"
+    - option "1×"
+    - option "1.25×"
+    - option "1.5×" [selected]
+    - option "1.75×"
+    - option "2×"
+    - option "2.25×"
+    - option "2.5×"
+    - option "2.75×"
+    - option "3×"
+    - option "3.25×"
+    - option "3.5×"
+    - option "3.75×"
+    - option "4×"
+    - option "4.25×"
+    - option "4.5×"
+    - option "4.75×"
+    - option "5×"
+    - option "5.25×"
+    - option "5.5×"
+    - option "5.75×"
+    - option "6×"
+    - option "6.25×"
+    - option "6.5×"
+    - option "6.75×"
+    - option "7×"
+    - option "7.25×"
+    - option "7.5×"
+    - option "7.75×"
+    - option "8×"
+    - option "8.25×"
+    - option "8.5×"
+    - option "8.75×"
+    - option "9×"
+    - option "9.25×"
+    - option "9.5×"
+    - option "9.75×"
+    - option "10×"
+    - option "10.25×"
+    - option "10.5×"
+    - option "10.75×"
+    - option "11×"
+    - option "11.25×"
+    - option "11.5×"
+    - option "11.75×"
+    - option "12×"
+    - option "12.25×"
+    - option "12.5×"
+    - option "12.75×"
+    - option "13×"
+    - option "13.25×"
+    - option "13.5×"
+    - option "13.75×"
+    - option "14×"
+    - option "14.25×"
+    - option "14.5×"
+    - option "14.75×"
+    - option "15×"
+    - option "15.25×"
+    - option "15.5×"
+    - option "15.75×"
+    - option "16×"
+    - option "16.25×"
+    - option "16.5×"
+    - option "16.75×"
+    - option "17×"
+    - option "17.25×"
+    - option "17.5×"
+    - option "17.75×"
+    - option "18×"
+    - option "18.25×"
+    - option "18.5×"
+    - option "18.75×"
+    - option "19×"
+    - option "19.25×"
+    - option "19.5×"
+    - option "19.75×"
+    - option "20×"
+    - option "20.25×"
+    - option "20.5×"
+    - option "20.75×"
+    - option "21×"
+    - option "21.25×"
+    - option "21.5×"
+    - option "21.75×"
+    - option "22×"
+    - option "22.25×"
+    - option "22.5×"
+    - option "22.75×"
+    - option "23×"
+    - option "23.25×"
+    - option "23.5×"
+    - option "23.75×"
+    - option "24×"
+    - option "24.25×"
+    - option "24.5×"
+    - option "24.75×"
+    - option "25×"
+    - option "25.25×"
+    - option "25.5×"
+    - option "25.75×"
+    - option "26×"
+    - option "26.25×"
+    - option "26.5×"
+    - option "26.75×"
+    - option "27×"
+    - option "27.25×"
+    - option "27.5×"
+    - option "27.75×"
+    - option "28×"
+    - option "28.25×"
+    - option "28.5×"
+    - option "28.75×"
+    - option "29×"
+    - option "29.25×"
+    - option "29.5×"
+    - option "29.75×"
+    - option "30×"
+    - option "30.25×"
+    - option "30.5×"
+    - option "30.75×"
+    - option "31×"
+    - option "31.25×"
+    - option "31.5×"
+    - option "31.75×"
+    - option "32×"
+    - option "32.25×"
+    - option "32.5×"
+    - option "32.75×"
+    - option "33×"
+    - option "33.25×"
+    - option "33.5×"
+    - option "33.75×"
+    - option "34×"
+    - option "34.25×"
+    - option "34.5×"
+    - option "34.75×"
+    - option "35×"
+    - option "35.25×"
+    - option "35.5×"
+    - option "35.75×"
+    - option "36×"
+    - option "36.25×"
+    - option "36.5×"
+    - option "36.75×"
+    - option "37×"
+    - option "37.25×"
+    - option "37.5×"
+    - option "37.75×"
+    - option "38×"
+    - option "38.25×"
+    - option "38.5×"
+    - option "38.75×"
+    - option "39×"
+    - option "39.25×"
+    - option "39.5×"
+    - option "39.75×"
+    - option "40×"
+    - option "40.25×"
+    - option "40.5×"
+    - option "40.75×"
+    - option "41×"
+    - option "41.25×"
+    - option "41.5×"
+    - option "41.75×"
+    - option "42×"
+    - option "42.25×"
+    - option "42.5×"
+    - option "42.75×"
+    - option "43×"
+    - option "43.25×"
+    - option "43.5×"
+    - option "43.75×"
+    - option "44×"
+    - option "44.25×"
+    - option "44.5×"
+    - option "44.75×"
+    - option "45×"
+    - option "45.25×"
+    - option "45.5×"
+    - option "45.75×"
+    - option "46×"
+    - option "46.25×"
+    - option "46.5×"
+    - option "46.75×"
+    - option "47×"
+    - option "47.25×"
+    - option "47.5×"
+    - option "47.75×"
+    - option "48×"
+    - option "48.25×"
+    - option "48.5×"
+    - option "48.75×"
+    - option "49×"
+    - option "49.25×"
+    - option "49.5×"
+    - option "49.75×"
+    - option "50×"
+    - option "50.25×"
+    - option "50.5×"
+    - option "50.75×"
+    - option "51×"
+    - option "51.25×"
+    - option "51.5×"
+    - option "51.75×"
+    - option "52×"
+    - option "52.25×"
+    - option "52.5×"
+    - option "52.75×"
+    - option "53×"
+    - option "53.25×"
+    - option "53.5×"
+    - option "53.75×"
+    - option "54×"
+    - option "54.25×"
+    - option "54.5×"
+    - option "54.75×"
+    - option "55×"
+    - option "55.25×"
+    - option "55.5×"
+    - option "55.75×"
+    - option "56×"
+    - option "56.25×"
+    - option "56.5×"
+    - option "56.75×"
+    - option "57×"
+    - option "57.25×"
+    - option "57.5×"
+    - option "57.75×"
+    - option "58×"
+    - option "58.25×"
+    - option "58.5×"
+    - option "58.75×"
+    - option "59×"
+    - option "59.25×"
+    - option "59.5×"
+    - option "59.75×"
+    - option "60×"
+    - option "60.25×"
+    - option "60.5×"
+    - option "60.75×"
+    - option "61×"
+    - option "61.25×"
+    - option "61.5×"
+    - option "61.75×"
+    - option "62×"
+    - option "62.25×"
+    - option "62.5×"
+    - option "62.75×"
+    - option "63×"
+    - option "63.25×"
+    - option "63.5×"
+    - option "63.75×"
+    - option "64×"
+    - option "64.25×"
+    - option "64.5×"
+    - option "64.75×"
+    - option "65×"
+    - option "65.25×"
+    - option "65.5×"
+    - option "65.75×"
+    - option "66×"
+    - option "66.25×"
+    - option "66.5×"
+    - option "66.75×"
+    - option "67×"
+    - option "67.25×"
+    - option "67.5×"
+    - option "67.75×"
+    - option "68×"
+    - option "68.25×"
+    - option "68.5×"
+    - option "68.75×"
+    - option "69×"
+    - option "69.25×"
+    - option "69.5×"
+    - option "69.75×"
+    - option "70×"
+    - option "70.25×"
+    - option "70.5×"
+    - option "70.75×"
+    - option "71×"
+    - option "71.25×"
+    - option "71.5×"
+    - option "71.75×"
+    - option "72×"
+    - option "72.25×"
+    - option "72.5×"
+    - option "72.75×"
+    - option "73×"
+    - option "73.25×"
+    - option "73.5×"
+    - option "73.75×"
+    - option "74×"
+    - option "74.25×"
+    - option "74.5×"
+    - option "74.75×"
+    - option "75×"
+    - option "75.25×"
+    - option "75.5×"
+    - option "75.75×"
+    - option "76×"
+    - option "76.25×"
+    - option "76.5×"
+    - option "76.75×"
+    - option "77×"
+    - option "77.25×"
+    - option "77.5×"
+    - option "77.75×"
+    - option "78×"
+    - option "78.25×"
+    - option "78.5×"
+    - option "78.75×"
+    - option "79×"
+    - option "79.25×"
+    - option "79.5×"
+    - option "79.75×"
+    - option "80×"
+    - option "80.25×"
+    - option "80.5×"
+    - option "80.75×"
+    - option "81×"
+    - option "81.25×"
+    - option "81.5×"
+    - option "81.75×"
+    - option "82×"
+    - option "82.25×"
+    - option "82.5×"
+    - option "82.75×"
+    - option "83×"
+    - option "83.25×"
+    - option "83.5×"
+    - option "83.75×"
+    - option "84×"
+    - option "84.25×"
+    - option "84.5×"
+    - option "84.75×"
+    - option "85×"
+    - option "85.25×"
+    - option "85.5×"
+    - option "85.75×"
+    - option "86×"
+    - option "86.25×"
+    - option "86.5×"
+    - option "86.75×"
+    - option "87×"
+    - option "87.25×"
+    - option "87.5×"
+    - option "87.75×"
+    - option "88×"
+    - option "88.25×"
+    - option "88.5×"
+    - option "88.75×"
+    - option "89×"
+    - option "89.25×"
+    - option "89.5×"
+    - option "89.75×"
+    - option "90×"
+    - option "90.25×"
+    - option "90.5×"
+    - option "90.75×"
+    - option "91×"
+    - option "91.25×"
+    - option "91.5×"
+    - option "91.75×"
+    - option "92×"
+    - option "92.25×"
+    - option "92.5×"
+    - option "92.75×"
+    - option "93×"
+    - option "93.25×"
+    - option "93.5×"
+    - option "93.75×"
+    - option "94×"
+    - option "94.25×"
+    - option "94.5×"
+    - option "94.75×"
+    - option "95×"
+    - option "95.25×"
+    - option "95.5×"
+    - option "95.75×"
+    - option "96×"
+    - option "96.25×"
+    - option "96.5×"
+    - option "96.75×"
+    - option "97×"
+    - option "97.25×"
+    - option "97.5×"
+    - option "97.75×"
+    - option "98×"
+    - option "98.25×"
+    - option "98.5×"
+    - option "98.75×"
+    - option "99×"
+    - option "99.25×"
+    - option "99.5×"
+    - option "99.75×"
+    - option "100×"
+  - text: A note for this meal (optional)
+  - textbox "A note for this meal (optional)":
+    - /placeholder: Add chicken, save some for lunch, dinner with friends…
+    - text: Pack the glaze separately
+  - button "Save"
+
+note-only #plan?week=2026-09-26&view=meal&id=lunch
+- dialog "Edit meal":
+  - heading "Edit meal" [level=2]
+  - button "Share link"
+  - button "Close dialog"
+  - text: Plan type
+  - combobox "Plan type":
+    - option "Recipe"
+    - option "Note only" [selected]
+  - text: Date
+  - textbox "Date": 2026-09-27
+  - text: Meal
+  - combobox "Meal":
+    - option "Breakfast"
+    - option "Lunch" [selected]
+    - option "Dinner"
+  - text: What’s the plan?
+  - textbox "What’s the plan?":
+    - /placeholder: Pizza, leftovers, dinner out…
+    - text: Leftovers with Sam
+  - button "Remove meal"
+  - button "Save"

@@ -517,6 +517,45 @@ npx task build
 
 We do not use unit tests. Every change must be validated with smoke tests or end-to-end testing of the affected behavior; static checks and builds alone are not sufficient.
 
+### Compare a UI change with the React baseline
+
+```sh
+npx task ui:golden:setup  # Once per orb, also included in ui:setup
+npx task ui:golden        # Build this checkout and compare all three layouts
+npx task ui:golden -- --project=phone -g shopping  # One journey while iterating
+```
+
+Keep [the React references](tests/golden) unchanged during the migration. Run the same command on the
+candidate checkout. No running dev server, credentials or household export are needed. Use a Debian 13
+x64 Amp orb for matching fonts and the pinned Playwright 1.58.2 Chromium renderer. Each full run uses
+desktop (1440×900), phone (390×844) and tablet (820×1180) at 2× density. Phone and tablet use touch
+emulation. These checks do not cover Safari or physical devices.
+
+The [journeys](tools/golden/journeys.spec.ts) cover all five pages and ten dialog routes. Each starts a
+private Worker with migrated D1, a new browser context and a fixed browser clock. Fixtures cover empty
+and offline recovery, two scaled dishes and a timer, planning and importing, list building and shopping,
+a conflicting grocery edit, collections, Marcus conversations, ChatGPT setup and failed feedback delivery.
+The importer reads an archived publisher page. Nothing reaches a live publisher, agent or ticket queue.
+
+Open `.amp/in/golden/report/index.html` after a run. Look under `tests/golden/<layout>/<journey>/` for:
+
+- Named viewport PNGs. The report shows expected, actual and diff images on failure. Comparison allows
+  color rounding (threshold 0.01) and up to ten differing pixels per image for rasterization noise.
+- `screens.txt` with the route and accessible page or active dialog at each checkpoint.
+- `api.json` with ordered browser requests and responses, including JSON bodies and status or network
+  failure. Local origins, generated IDs, revision tokens and server timestamps are normalized. Repeated
+  IDs keep their identity. Shopping membership rows are sorted to break timestamp ties. Request order and
+  store route order stay intact. The report and `.amp/in/golden/results/` retain the original JSON.
+  Fixture writes and independent household checks are outside the browser transcript.
+- `flow.webm` for motion review. Compare it with the new recording in the report. Encoding and frame
+  timing vary, so the suite checks screenshots, actions, persisted results and transcripts automatically,
+  and leaves motion to human review.
+
+Only use `npx task ui:golden:record` to deliberately replace **all** references. It stages a full run
+before replacing the directory. Review the changes and run `npx task ui:golden` again before committing.
+
+### Other browser checks
+
 With an **empty disposable local household**, running local services, and `agent-browser`, use `npx task groceries:smoke` to exercise recipe-side product creation, draft preservation, central coverage, Add an item's Use existing path, manual membership across reloads and meal edits, Shop Mode filtering, mouse and native Chromium touch dragging within aisles, drag cancellation, saved route ordering, product disclosures, and narrow layouts. It creates and removes its own fixtures and restores the previous route; it refuses remote hosts and nonempty households. Review screenshots are written to `.amp/in/artifacts/`. Chromium narrow-layout and emulated-touch checks are not a physical-device or Safari test.
 
 With **sample meals loaded** locally, use `npx task shopping:smoke` to check smooth list and route-editor reordering with native mouse/touch input, consecutive reorders and rapid check/uncheck during delayed Worker saves, ordered persistence, independent failed-write rollback, stale-refresh protection, cancellation, failed-save rollback after scrolling/disclosure, acknowledged-write/failed-refresh recovery, reduced motion, keyboard controls, pending-exit warning semantics, and reload persistence. Animated-row re-grab and repeated-keyboard checks slow animation playback to deterministically overlap real saves. It restores the existing order and membership, and saves a review recording and screenshot in `.amp/in/artifacts/`. Use `npx task shopping:smoke -- --no-record` to run all assertions without video encoding. `npx task shopping:smoke -- --cleanup-check` intentionally fails during a delayed save, then verifies the exact household remains restored after the delayed write would have completed. Do not run concurrent household edits during these checks.

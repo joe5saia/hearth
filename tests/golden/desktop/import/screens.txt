@@ -1,0 +1,613 @@
+import #recipes?view=import
+- dialog "Import a recipe":
+  - heading "Import a recipe" [level=2]
+  - button "Kitchen timers Set a timer"
+  - status
+  - button "Share link"
+  - button "Close dialog"
+  - paragraph: Paste a recipe link. We’ll try to fill in a draft for you to review and save.
+  - text: Recipe URL
+  - textbox "Recipe URL":
+    - /placeholder: https://example.com/recipe/…
+    - text: https://example.com/unavailable
+  - paragraph: Works with sites that share structured recipe data. Some sites block imports. NYT unlocked share links are supported, and your original link is kept.
+  - button "Import and review"
+
+unavailable #recipes?view=import
+- dialog "Import a recipe":
+  - heading "Import a recipe" [level=2]
+  - button "Kitchen timers Set a timer"
+  - status
+  - button "Share link"
+  - button "Close dialog"
+  - paragraph: Paste a recipe link. We’ll try to fill in a draft for you to review and save.
+  - text: Recipe URL
+  - textbox "Recipe URL":
+    - /placeholder: https://example.com/recipe/…
+    - text: https://example.com/unavailable
+  - paragraph: Works with sites that share structured recipe data. Some sites block imports. NYT unlocked share links are supported, and your original link is kept.
+  - alert: The recipe page couldn’t be read. Try an unlocked share link or add the recipe manually.
+  - button "Import and review"
+
+new-recipe #recipes?view=editor
+- dialog "Add a recipe":
+  - heading "Add a recipe" [level=2]
+  - button "Close dialog"
+  - group:
+    - text: Paste a recipe link and press Enter to import it
+    - textbox "Paste a recipe link and press Enter to import it":
+      - /placeholder: https://
+    - text: Recipe name
+    - textbox "Recipe name":
+      - /placeholder: Grandma’s Sunday pasta
+    - text: Servings
+    - spinbutton "Servings": "4"
+    - text: servings Time (minutes)
+    - spinbutton "Time (minutes)": "30"
+    - text: min Collection
+    - combobox "Collection":
+      - option "Uncollected" [selected]
+      - option "Comfort food"
+      - option "Something special"
+      - option "Vegetarian"
+      - option "Weeknight favorites"
+    - paragraph: Select any field to edit. Save recipe to keep your changes. Amounts are for one batch.
+    - heading "Ingredients" [level=2]
+    - button "Start Grocery Linking"
+    - textbox "Ingredient 1 name":
+      - /placeholder: Ingredient
+    - spinbutton "Ingredient 1 quantity": "1"
+    - combobox "Ingredient 1 unit":
+      - option "g"
+      - option "kg"
+      - option "ml"
+      - option "l"
+      - option "tsp"
+      - option "tbsp"
+      - option "cup"
+      - option "oz"
+      - option "lb"
+      - option "each" [selected]
+      - option "clove"
+      - option "bunch"
+      - option "can"
+      - option "pinch"
+      - option "slice"
+    - button "Remove ingredient 1" [disabled]
+    - group: No grocery item linked
+    - button "Add ingredient"
+    - button "Add section"
+    - heading "Let’s make it" [level=2]
+    - text: "1"
+    - textbox "Step 1":
+      - /placeholder: What happens next?
+    - button "Remove step 1" [disabled]
+    - button "Add step"
+    - group: About this recipe
+  - button "Save recipe"
+
+review #recipes?view=editor
+- dialog "Add a recipe":
+  - heading "Add a recipe" [level=2]
+  - button "Close dialog"
+  - group:
+    - text: Paste a recipe link and press Enter to import it
+    - textbox "Paste a recipe link and press Enter to import it":
+      - /placeholder: https://
+      - text: https://www.ambitiouskitchen.com/sheet-pan-sesame-chicken/
+    - status:
+      - text: Review the imported recipe, quantities, and collection before saving. Timing follows the source; marinating or resting may be additional.
+      - paragraph: "Review ingredient 6: “1 to 2 tablespoons sambal olek, depending on your heat tolerance”. Its original wording is preserved; set the quantity and unit before saving."
+    - text: Recipe name
+    - textbox "Recipe name":
+      - /placeholder: Grandma’s Sunday pasta
+      - text: Sheet Pan Sesame Chicken and Vegetables
+    - text: Servings
+    - spinbutton "Servings": "4"
+    - text: servings Time (minutes)
+    - spinbutton "Time (minutes)": "60"
+    - text: min Collection
+    - combobox "Collection":
+      - option "Uncollected" [selected]
+      - option "Comfort food"
+      - option "Something special"
+      - option "Vegetarian"
+      - option "Weeknight favorites"
+    - paragraph: Select any field to edit. Save recipe to keep your changes. Amounts are for one batch.
+    - heading "Ingredients" [level=2]
+    - button "Start Grocery Linking"
+    - textbox "Section 1 name":
+      - /placeholder: Section name, such as Sauce
+      - text: For the sauce
+    - button "Remove section 1 heading and keep its ingredients"
+    - textbox "Ingredient 1 name":
+      - /placeholder: Ingredient
+      - text: low-sodium soy sauce
+    - spinbutton "Ingredient 1 quantity": "0.25"
+    - combobox "Ingredient 1 unit":
+      - option "g"
+      - option "kg"
+      - option "ml"
+      - option "l"
+      - option "tsp"
+      - option "tbsp"
+      - option "cup" [selected]
+      - option "oz"
+      - option "lb"
+      - option "each"
+      - option "clove"
+      - option "bunch"
+      - option "can"
+      - option "pinch"
+      - option "slice"
+    - button "Remove ingredient 1"
+    - group: No grocery item linked
+    - textbox "Ingredient 2 name":
+      - /placeholder: Ingredient
+      - text: honey
+    - spinbutton "Ingredient 2 quantity": "3"
+    - combobox "Ingredient 2 unit":
+      - option "g"
+      - option "kg"
+      - option "ml"
+      - option "l"
+      - option "tsp"
+      - option "tbsp" [selected]
+      - option "cup"
+      - option "oz"
+      - option "lb"
+      - option "each"
+      - option "clove"
+      - option "bunch"
+      - option "can"
+      - option "pinch"
+      - option "slice"
+    - button "Remove ingredient 2"
+    - group: No grocery item linked
+    - textbox "Ingredient 3 name":
+      - /placeholder: Ingredient
+      - text: rice vinegar
+    - spinbutton "Ingredient 3 quantity": "2"
+    - combobox "Ingredient 3 unit":
+      - option "g"
+      - option "kg"
+      - option "ml"
+      - option "l"
+      - option "tsp"
+      - option "tbsp" [selected]
+      - option "cup"
+      - option "oz"
+      - option "lb"
+      - option "each"
+      - option "clove"
+      - option "bunch"
+      - option "can"
+      - option "pinch"
+      - option "slice"
+    - button "Remove ingredient 3"
+    - group: No grocery item linked
+    - textbox "Ingredient 4 name":
+      - /placeholder: Ingredient
+      - text: toasted sesame oil
+    - spinbutton "Ingredient 4 quantity": "2"
+    - combobox "Ingredient 4 unit":
+      - option "g"
+      - option "kg"
+      - option "ml"
+      - option "l"
+      - option "tsp"
+      - option "tbsp" [selected]
+      - option "cup"
+      - option "oz"
+      - option "lb"
+      - option "each"
+      - option "clove"
+      - option "bunch"
+      - option "can"
+      - option "pinch"
+      - option "slice"
+    - button "Remove ingredient 4"
+    - group: No grocery item linked
+    - textbox "Ingredient 5 name":
+      - /placeholder: Ingredient
+      - text: extra-virgin olive oil or avocado oil
+    - spinbutton "Ingredient 5 quantity": "1"
+    - combobox "Ingredient 5 unit":
+      - option "g"
+      - option "kg"
+      - option "ml"
+      - option "l"
+      - option "tsp"
+      - option "tbsp" [selected]
+      - option "cup"
+      - option "oz"
+      - option "lb"
+      - option "each"
+      - option "clove"
+      - option "bunch"
+      - option "can"
+      - option "pinch"
+      - option "slice"
+    - button "Remove ingredient 5"
+    - group: No grocery item linked
+    - textbox "Ingredient 6 name":
+      - /placeholder: Ingredient
+      - text: 1 to 2 tablespoons sambal olek, depending on your heat tolerance
+    - spinbutton "Ingredient 6 quantity": "1"
+    - combobox "Ingredient 6 unit":
+      - option "g"
+      - option "kg"
+      - option "ml"
+      - option "l"
+      - option "tsp"
+      - option "tbsp"
+      - option "cup"
+      - option "oz"
+      - option "lb"
+      - option "each" [selected]
+      - option "clove"
+      - option "bunch"
+      - option "can"
+      - option "pinch"
+      - option "slice"
+    - button "Remove ingredient 6"
+    - group: No grocery item linked
+    - textbox "Ingredient 7 name":
+      - /placeholder: Ingredient
+      - text: grated fresh ginger
+    - spinbutton "Ingredient 7 quantity": "1"
+    - combobox "Ingredient 7 unit":
+      - option "g"
+      - option "kg"
+      - option "ml"
+      - option "l"
+      - option "tsp"
+      - option "tbsp" [selected]
+      - option "cup"
+      - option "oz"
+      - option "lb"
+      - option "each"
+      - option "clove"
+      - option "bunch"
+      - option "can"
+      - option "pinch"
+      - option "slice"
+    - button "Remove ingredient 7"
+    - group: No grocery item linked
+    - textbox "Ingredient 8 name":
+      - /placeholder: Ingredient
+      - text: garlic, minced or grated
+    - spinbutton "Ingredient 8 quantity": "2"
+    - combobox "Ingredient 8 unit":
+      - option "g"
+      - option "kg"
+      - option "ml"
+      - option "l"
+      - option "tsp"
+      - option "tbsp"
+      - option "cup"
+      - option "oz"
+      - option "lb"
+      - option "each"
+      - option "clove" [selected]
+      - option "bunch"
+      - option "can"
+      - option "pinch"
+      - option "slice"
+    - button "Remove ingredient 8"
+    - group: No grocery item linked
+    - button "Add ingredient to For the sauce": Add ingredient
+    - textbox "Section 2 name":
+      - /placeholder: Section name, such as Sauce
+      - text: For the chicken and veggies
+    - button "Remove section 2 heading and keep its ingredients"
+    - textbox "Ingredient 9 name":
+      - /placeholder: Ingredient
+      - text: boneless skinless chicken thighs
+    - spinbutton "Ingredient 9 quantity": "1.5"
+    - combobox "Ingredient 9 unit":
+      - option "g"
+      - option "kg"
+      - option "ml"
+      - option "l"
+      - option "tsp"
+      - option "tbsp"
+      - option "cup"
+      - option "oz"
+      - option "lb" [selected]
+      - option "each"
+      - option "clove"
+      - option "bunch"
+      - option "can"
+      - option "pinch"
+      - option "slice"
+    - button "Remove ingredient 9"
+    - group: No grocery item linked
+    - textbox "Ingredient 10 name":
+      - /placeholder: Ingredient
+      - text: of asparagus, ends trimmed
+    - spinbutton "Ingredient 10 quantity": "1"
+    - combobox "Ingredient 10 unit":
+      - option "g"
+      - option "kg"
+      - option "ml"
+      - option "l"
+      - option "tsp"
+      - option "tbsp"
+      - option "cup"
+      - option "oz"
+      - option "lb"
+      - option "each"
+      - option "clove"
+      - option "bunch" [selected]
+      - option "can"
+      - option "pinch"
+      - option "slice"
+    - button "Remove ingredient 10"
+    - group: No grocery item linked
+    - textbox "Ingredient 11 name":
+      - /placeholder: Ingredient
+      - text: red bell pepper, cut into 1-inch chunks
+    - spinbutton "Ingredient 11 quantity": "1"
+    - combobox "Ingredient 11 unit":
+      - option "g"
+      - option "kg"
+      - option "ml"
+      - option "l"
+      - option "tsp"
+      - option "tbsp"
+      - option "cup"
+      - option "oz"
+      - option "lb"
+      - option "each" [selected]
+      - option "clove"
+      - option "bunch"
+      - option "can"
+      - option "pinch"
+      - option "slice"
+    - button "Remove ingredient 11"
+    - group: No grocery item linked
+    - textbox "Ingredient 12 name":
+      - /placeholder: Ingredient
+      - text: red onion, cut into 1-inch chunks or sliced
+    - spinbutton "Ingredient 12 quantity": "1"
+    - combobox "Ingredient 12 unit":
+      - option "g"
+      - option "kg"
+      - option "ml"
+      - option "l"
+      - option "tsp"
+      - option "tbsp"
+      - option "cup"
+      - option "oz"
+      - option "lb"
+      - option "each" [selected]
+      - option "clove"
+      - option "bunch"
+      - option "can"
+      - option "pinch"
+      - option "slice"
+    - button "Remove ingredient 12"
+    - group: No grocery item linked
+    - textbox "Ingredient 13 name":
+      - /placeholder: Ingredient
+      - text: raw cashews
+    - spinbutton "Ingredient 13 quantity": "0.5"
+    - combobox "Ingredient 13 unit":
+      - option "g"
+      - option "kg"
+      - option "ml"
+      - option "l"
+      - option "tsp"
+      - option "tbsp"
+      - option "cup" [selected]
+      - option "oz"
+      - option "lb"
+      - option "each"
+      - option "clove"
+      - option "bunch"
+      - option "can"
+      - option "pinch"
+      - option "slice"
+    - button "Remove ingredient 13"
+    - group: No grocery item linked
+    - button "Add ingredient to For the chicken and veggies": Add ingredient
+    - textbox "Section 3 name":
+      - /placeholder: Section name, such as Sauce
+      - text: Garnish and serving
+    - button "Remove section 3 heading and keep its ingredients"
+    - textbox "Ingredient 14 name":
+      - /placeholder: Ingredient
+      - text: fresh torn leafy herbs (mix of cilantro, basil and mint)
+    - spinbutton "Ingredient 14 quantity": "0.25"
+    - combobox "Ingredient 14 unit":
+      - option "g"
+      - option "kg"
+      - option "ml"
+      - option "l"
+      - option "tsp"
+      - option "tbsp"
+      - option "cup" [selected]
+      - option "oz"
+      - option "lb"
+      - option "each"
+      - option "clove"
+      - option "bunch"
+      - option "can"
+      - option "pinch"
+      - option "slice"
+    - button "Remove ingredient 14"
+    - group: No grocery item linked
+    - textbox "Ingredient 15 name":
+      - /placeholder: Ingredient
+      - text: scallions, thinly sliced
+    - spinbutton "Ingredient 15 quantity": "2"
+    - combobox "Ingredient 15 unit":
+      - option "g"
+      - option "kg"
+      - option "ml"
+      - option "l"
+      - option "tsp"
+      - option "tbsp"
+      - option "cup"
+      - option "oz"
+      - option "lb"
+      - option "each" [selected]
+      - option "clove"
+      - option "bunch"
+      - option "can"
+      - option "pinch"
+      - option "slice"
+    - button "Remove ingredient 15"
+    - group: No grocery item linked
+    - textbox "Ingredient 16 name":
+      - /placeholder: Ingredient
+      - text: toasted sesame seeds (i love a mix of white and black!)
+    - spinbutton "Ingredient 16 quantity": "1"
+    - combobox "Ingredient 16 unit":
+      - option "g"
+      - option "kg"
+      - option "ml"
+      - option "l"
+      - option "tsp"
+      - option "tbsp" [selected]
+      - option "cup"
+      - option "oz"
+      - option "lb"
+      - option "each"
+      - option "clove"
+      - option "bunch"
+      - option "can"
+      - option "pinch"
+      - option "slice"
+    - button "Remove ingredient 16"
+    - group: No grocery item linked
+    - button "Add ingredient to Garnish and serving": Add ingredient
+    - button "Add section"
+    - heading "Let’s make it" [level=2]
+    - text: "1"
+    - textbox "Step 1":
+      - /placeholder: What happens next?
+      - text: Preheat the oven to 425 degrees F. Line a large baking sheet with parchment paper and set aside.
+    - button "Remove step 1"
+    - text: "2"
+    - textbox "Step 2":
+      - /placeholder: What happens next?
+      - text: "Make the sesame sauce: In a medium bowl, whisk together the soy sauce, honey, rice vinegar, sesame oil, olive oil, sambal oleek, ginger and garlic."
+    - button "Remove step 2"
+    - text: "3"
+    - textbox "Step 3":
+      - /placeholder: What happens next?
+      - text: In an extra large bowl, add the chicken and veggies and pour HALF of the sesame ginger sauce all over the chicken and gently toss to coat the chicken with the sauce. (Reserve the remaining half of the sauce for later.) Allow the sauce and chicken to marinate while the oven preheats.
+    - button "Remove step 3"
+    - text: "4"
+    - textbox "Step 4":
+      - /placeholder: What happens next?
+      - text: Use tongs to remove ONLY the chicken from the bowl and transfer to the prepared pan and bake for 15 minutes. After 15 minutes remove the pan and transfer the vegetables to the pan in between the chicken, making sure everything is in a single layer. Sprinkle cashews over and bake for an additional 12 to 15 minutes until chicken is cooked through, vegetables are tender with a slight bite, and cashews are roasted and golden brown.
+    - button "Remove step 4"
+    - text: "5"
+    - textbox "Step 5":
+      - /placeholder: What happens next?
+      - text: "To serve: Place a scoop of rice in a bowl and top with chicken and veggies. Add a spoonful or two of the reserved sauce on top. Garnish with fresh torn mint, basil, cilantro, scallions and toasted sesame seeds. Enjoy!"
+    - button "Remove step 5"
+    - button "Add step"
+    - group: About this recipe
+  - button "Save recipe"
+
+imported-dinner #plan?week=2026-09-26&view=recipe&id=<uuid:32>&meal=<uuid:36>
+- dialog "Meal details":
+  - heading "Meal details" [level=2]
+  - button "Kitchen timers Set a timer"
+  - status
+  - button "Share link"
+  - button "Close dialog"
+  - region "Sheet Pan Sesame Chicken and Vegetables meal":
+    - heading "Sheet Pan Sesame Chicken and Vegetables" [level=1]
+    - text: Wed, Sep 30, 2026 Dinner 60 min 4 servings
+    - button "Edit meal"
+    - link "Steps":
+      - /url: "#recipe-steps"
+    - button "View recipe"
+    - button "Add meal note": Add a note
+    - heading "Ingredients" [level=2]
+    - combobox "Preview recipe scale":
+      - option "0.5×"
+      - option "1×" [selected]
+      - option "1.5×"
+      - option "2×"
+      - option "3×"
+    - heading "For the sauce" [level=3]
+    - list:
+      - listitem:
+        - text: low-sodium soy sauce No grocery item linked
+        - strong: 0.25 cup
+      - listitem:
+        - text: honey No grocery item linked
+        - strong: 3 tbsp
+      - listitem:
+        - text: rice vinegar No grocery item linked
+        - strong: 2 tbsp
+      - listitem:
+        - text: toasted sesame oil No grocery item linked
+        - strong: 2 tbsp
+      - listitem:
+        - text: extra-virgin olive oil or avocado oil No grocery item linked
+        - strong: 1 tbsp
+      - listitem:
+        - text: 1 to 2 tablespoons sambal olek, depending on your heat tolerance No grocery item linked
+        - strong: "1"
+      - listitem:
+        - text: grated fresh ginger No grocery item linked
+        - strong: 1 tbsp
+      - listitem:
+        - text: garlic, minced or grated No grocery item linked
+        - strong: 2 clove
+    - heading "For the chicken and veggies" [level=3]
+    - list:
+      - listitem:
+        - text: boneless skinless chicken thighs No grocery item linked
+        - strong: 1.5 lb
+      - listitem:
+        - text: of asparagus, ends trimmed No grocery item linked
+        - strong: 1 bunch
+      - listitem:
+        - text: red bell pepper, cut into 1-inch chunks No grocery item linked
+        - strong: "1"
+      - listitem:
+        - text: red onion, cut into 1-inch chunks or sliced No grocery item linked
+        - strong: "1"
+      - listitem:
+        - text: raw cashews No grocery item linked
+        - strong: 0.5 cup
+    - heading "Garnish and serving" [level=3]
+    - list:
+      - listitem:
+        - text: fresh torn leafy herbs (mix of cilantro, basil and mint) No grocery item linked
+        - strong: 0.25 cup
+      - listitem:
+        - text: scallions, thinly sliced No grocery item linked
+        - strong: "2"
+      - listitem:
+        - text: toasted sesame seeds (i love a mix of white and black!) No grocery item linked
+        - strong: 1 tbsp
+    - heading "Let’s make it" [level=2]
+    - list:
+      - listitem:
+        - text: "1"
+        - paragraph: Preheat the oven to 425 degrees F. Line a large baking sheet with parchment paper and set aside.
+      - listitem:
+        - text: "2"
+        - paragraph: "Make the sesame sauce: In a medium bowl, whisk together the soy sauce, honey, rice vinegar, sesame oil, olive oil, sambal oleek, ginger and garlic."
+      - listitem:
+        - text: "3"
+        - paragraph: In an extra large bowl, add the chicken and veggies and pour HALF of the sesame ginger sauce all over the chicken and gently toss to coat the chicken with the sauce. (Reserve the remaining half of the sauce for later.) Allow the sauce and chicken to marinate while the oven preheats.
+      - listitem:
+        - text: "4"
+        - paragraph: Use tongs to remove ONLY the chicken from the bowl and transfer to the prepared pan and bake for 15 minutes. After 15 minutes remove the pan and transfer the vegetables to the pan in between the chicken, making sure everything is in a single layer. Sprinkle cashews over and bake for an additional 12 to 15 minutes until chicken is cooked through, vegetables are tender with a slight bite, and cashews are roasted and golden brown.
+      - listitem:
+        - text: "5"
+        - paragraph: "To serve: Place a scoop of rice in a bowl and top with chicken and veggies. Add a spoonful or two of the reserved sauce on top. Garnish with fresh torn mint, basil, cilantro, scallions and toasted sesame seeds. Enjoy!"
+    - paragraph: Instruction text is kept as written; use the scaled ingredient amounts.
+    - group: About this meal
+    - link "Recipe source":
+      - /url: https://www.ambitiouskitchen.com/sheet-pan-sesame-chicken/

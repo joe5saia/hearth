@@ -1,0 +1,639 @@
+past-list #shopping
+- complementary:
+  - navigation "Main navigation":
+    - link "Meal plan":
+      - /url: "#plan"
+    - link "Recipes":
+      - /url: "#recipes"
+    - link "Shopping list":
+      - /url: "#shopping"
+    - link "Groceries":
+      - /url: "#groceries"
+    - link "Marcus":
+      - /url: "#messages"
+- main:
+  - link "Hearth meal plan":
+    - /url: "#plan"
+    - img "Hearth"
+  - heading "Shopping list" [level=1]
+  - button "Kitchen timers Set a timer"
+  - status
+  - button "Share link"
+  - group
+  - group:
+    - strong: Sat, Sep 26
+    - text: 2 items
+  - button "Add from meals"
+  - button "List Builder"
+  - button "Shopping mode"
+  - status:
+    - strong: 2 items
+  - complementary:
+    - heading "Add an item" [level=2]
+    - searchbox "New household item"
+    - button "Add household item" [disabled]
+  - region "Grocery shopping list":
+    - region "Aisle 5":
+      - heading "Aisle 5" [level=3]
+      - text: "1"
+      - button "Remove Canned black beans from this list"
+      - strong: Canned black beans
+      - button "Edit amount for Canned black beans": 1 can
+      - group
+    - region "Aisle Produce":
+      - heading "Aisle Produce" [level=3]
+      - text: "1"
+      - button "Remove Baby spinach from this list"
+      - strong: Baby spinach
+      - button "Edit amount for Baby spinach": 200 g
+      - group
+
+switcher #shopping
+- complementary:
+  - navigation "Main navigation":
+    - link "Meal plan":
+      - /url: "#plan"
+    - link "Recipes":
+      - /url: "#recipes"
+    - link "Shopping list":
+      - /url: "#shopping"
+    - link "Groceries":
+      - /url: "#groceries"
+    - link "Marcus":
+      - /url: "#messages"
+- main:
+  - link "Hearth meal plan":
+    - /url: "#plan"
+    - img "Hearth"
+  - heading "Shopping list" [level=1]
+  - button "Kitchen timers Set a timer"
+  - status
+  - button "Share link"
+  - group
+  - group:
+    - strong: Sat, Sep 26
+    - text: 2 items
+    - list "Shopping lists":
+      - listitem:
+        - button "Sat, Sep 26 2"
+    - text: New list date
+    - textbox "New list date": 2026-09-27
+    - button "New list"
+    - button "All lists…"
+  - button "Add from meals"
+  - button "List Builder"
+  - button "Shopping mode"
+  - status:
+    - strong: 2 items
+  - complementary:
+    - heading "Add an item" [level=2]
+    - searchbox "New household item"
+    - button "Add household item" [disabled]
+  - region "Grocery shopping list":
+    - region "Aisle 5":
+      - heading "Aisle 5" [level=3]
+      - text: "1"
+      - button "Remove Canned black beans from this list"
+      - strong: Canned black beans
+      - button "Edit amount for Canned black beans": 1 can
+      - group
+    - region "Aisle Produce":
+      - heading "Aisle Produce" [level=3]
+      - text: "1"
+      - button "Remove Baby spinach from this list"
+      - strong: Baby spinach
+      - button "Edit amount for Baby spinach": 200 g
+      - group
+
+dated-lists #shopping?view=shopping-lists
+- dialog "Shopping lists":
+  - heading "Shopping lists" [level=2]
+  - button "Share link"
+  - button "Close dialog"
+  - region "New list":
+    - heading "New list" [level=3]
+    - text: Date
+    - textbox "Date": 2026-09-27
+    - text: Label (optional)
+    - textbox "Label (optional)":
+      - /placeholder: e.g. Top-up
+      - text: Market
+    - button "Create list"
+  - region "Earlier":
+    - heading "Earlier" [level=3]
+    - list:
+      - listitem:
+        - button "Sat, Sep 26 2 items · 1 checked":
+          - strong: Sat, Sep 26
+          - text: 2 items · 1 checked
+        - button "Edit Sat, Sep 26": Edit
+
+selection #shopping?list=<uuid:31>&view=shopping-recipes
+- dialog "Add from meals":
+  - heading "Add from meals" [level=2]
+  - button "Share link"
+  - button "Close dialog"
+  - heading "Choose recipes" [level=3]
+  - button "Unselect all"
+  - group "Recipes to shop for":
+    - region "Saturday, September 26 – Friday, October 2, 2026":
+      - heading "Saturday, September 26 – Friday, October 2, 2026" [level=4]
+      - checkbox "Smoky sweet potato tacos 2026-10-01 · Dinner · 1× 3 of 7 ingredients linked"
+      - strong: Smoky sweet potato tacos
+      - text: 2026-10-01 · Dinner · 1× 3 of 7 ingredients linked
+      - checkbox "Honey garlic salmon 2026-09-29 · Dinner · 1× 1 of 6 ingredients linked"
+      - strong: Honey garlic salmon
+      - text: 2026-09-29 · Dinner · 1× 1 of 6 ingredients linked
+      - checkbox "Green goddess grain bowl 2026-09-28 · Lunch · 2× 3 of 6 ingredients linked"
+      - strong: Green goddess grain bowl
+      - text: 2026-09-28 · Lunch · 2× 3 of 6 ingredients linked
+      - checkbox "Roasted tomato pasta 2026-09-27 · Dinner · 1.5× 3 of 6 ingredients linked" [checked]
+      - strong: Roasted tomato pasta
+      - text: 2026-09-27 · Dinner · 1.5× 3 of 6 ingredients linked
+      - checkbox "Tomato & white bean salad with torn herbs 2026-09-27 · Dinner · 2× 2 of 3 ingredients linked" [checked]
+      - strong: Tomato & white bean salad with torn herbs
+      - text: 2026-09-27 · Dinner · 2× 2 of 3 ingredients linked
+      - checkbox "Lemon & herb chicken 2026-09-26 · Dinner · 1× 2 of 5 ingredients linked"
+      - strong: Lemon & herb chicken
+      - text: 2026-09-26 · Dinner · 1× 2 of 5 ingredients linked
+    - region "Not yet planned":
+      - heading "Not yet planned" [level=4]
+      - checkbox "Creamy roasted tomato soup 2 of 7 ingredients linked"
+      - strong: Creamy roasted tomato soup
+      - text: 2 of 7 ingredients linked
+  - strong: 2 selected · 3 linked groceries
+  - paragraph: 4 unlinked ingredients will be skipped. Open Edit meal to link these ingredients.
+  - button "Cancel"
+  - button "Review items"
+
+review #shopping?list=<uuid:31>&view=shopping-recipes
+- dialog "Add from meals":
+  - heading "Add from meals" [level=2]
+  - button "Share link"
+  - button "Close dialog"
+  - heading "Review items" [level=3]
+  - button "Unselect all"
+  - paragraph: Adding to Sun, Sep 27 · Market
+  - group "Items to add":
+    - checkbox "Cherry tomatoes Recipes need 1.4 kg 500 g per package" [checked]
+    - strong: Cherry tomatoes
+    - text: Recipes need 1.4 kg 500 g per package Packages to buy
+    - spinbutton "Packages to buy for Cherry tomatoes": "3"
+    - checkbox "Extra virgin olive oil Recipes need 59.15 ml 500 ml per package" [checked]
+    - strong: Extra virgin olive oil
+    - text: Recipes need 59.15 ml 500 ml per package Packages to buy
+    - spinbutton "Packages to buy for Extra virgin olive oil": "1"
+    - checkbox "Penne pasta Recipes need 600 g 500 g per package" [checked]
+    - strong: Penne pasta
+    - text: Recipes need 600 g 500 g per package Packages to buy
+    - spinbutton "Packages to buy for Penne pasta": "2"
+  - strong: 3 items to add
+  - paragraph: 4 unlinked ingredients will be skipped. Open Edit meal to link these ingredients.
+  - button "Cancel"
+  - button "Back"
+  - button "Add 3 items"
+
+prepared #shopping?list=<uuid:31>
+- complementary:
+  - navigation "Main navigation":
+    - link "Meal plan":
+      - /url: "#plan"
+    - link "Recipes":
+      - /url: "#recipes"
+    - link "Shopping list":
+      - /url: "#shopping"
+    - link "Groceries":
+      - /url: "#groceries"
+    - link "Marcus":
+      - /url: "#messages"
+- main:
+  - link "Hearth meal plan":
+    - /url: "#plan"
+    - img "Hearth"
+  - heading "Shopping list" [level=1]
+  - button "Kitchen timers Set a timer"
+  - status
+  - button "Share link"
+  - group
+  - group:
+    - strong: Sun, Sep 27 · Market
+    - text: 3 items
+  - button "Add from meals"
+  - button "List Builder"
+  - button "Shopping mode"
+  - status:
+    - strong: 3 items
+  - complementary:
+    - heading "Add an item" [level=2]
+    - searchbox "New household item"
+    - button "Add household item" [disabled]
+  - region "Grocery shopping list":
+    - region "Aisle 4":
+      - heading "Aisle 4" [level=3]
+      - text: "1"
+      - button "Remove Penne pasta from this list"
+      - strong: Penne pasta
+      - button "Edit amount for Penne pasta": 2 × 500 g
+      - text: Roasted tomato pasta
+      - group
+    - region "Aisle Produce":
+      - heading "Aisle Produce" [level=3]
+      - text: "1"
+      - button "Remove Cherry tomatoes from this list"
+      - strong: Cherry tomatoes
+      - button "Edit amount for Cherry tomatoes": 2 × 500 g
+      - text: Roasted tomato pasta · Tomato & white bean salad with torn herbs
+      - group
+    - region "No aisle assigned":
+      - heading "No aisle assigned" [level=3]
+      - text: "1"
+      - button "Remove Dish soap from this list"
+      - strong: Dish soap
+      - button "Edit amount for Dish soap": "1"
+      - group
+
+sources #shopping?list=<uuid:31>
+- complementary:
+  - navigation "Main navigation":
+    - link "Meal plan":
+      - /url: "#plan"
+    - link "Recipes":
+      - /url: "#recipes"
+    - link "Shopping list":
+      - /url: "#shopping"
+    - link "Groceries":
+      - /url: "#groceries"
+    - link "Marcus":
+      - /url: "#messages"
+- main:
+  - link "Hearth meal plan":
+    - /url: "#plan"
+    - img "Hearth"
+  - heading "Shopping list" [level=1]
+  - button "Kitchen timers Set a timer"
+  - status
+  - button "Share link"
+  - group
+  - group:
+    - strong: Sun, Sep 27 · Market
+    - text: 3 items
+  - button "Add from meals"
+  - button "List Builder"
+  - button "Shopping mode"
+  - status:
+    - strong: 3 items
+  - complementary:
+    - heading "Add an item" [level=2]
+    - searchbox "New household item"
+    - button "Add household item" [disabled]
+  - region "Grocery shopping list":
+    - region "Aisle 4":
+      - heading "Aisle 4" [level=3]
+      - text: "1"
+      - button "Remove Penne pasta from this list"
+      - strong: Penne pasta
+      - button "Edit amount for Penne pasta": 2 × 500 g
+      - text: Roasted tomato pasta
+      - group
+    - region "Aisle Produce":
+      - heading "Aisle Produce" [level=3]
+      - text: "1"
+      - button "Remove Cherry tomatoes from this list"
+      - strong: Cherry tomatoes
+      - button "Edit amount for Cherry tomatoes": 2 × 500 g
+      - text: Roasted tomato pasta · Tomato & white bean salad with torn herbs
+      - group:
+        - link "Store product":
+          - /url: https://example.com/groceries/tomatoes
+        - button "Edit product"
+    - region "No aisle assigned":
+      - heading "No aisle assigned" [level=3]
+      - text: "1"
+      - button "Remove Dish soap from this list"
+      - strong: Dish soap
+      - button "Edit amount for Dish soap": "1"
+      - group
+
+builder #shopping?list=<uuid:31>&mode=builder
+- main:
+  - button "Exit List Builder" [pressed]
+  - status:
+    - strong: 3 items
+  - paragraph: Tap + to add a grocery to this list, or ✓ to take it off.
+  - searchbox "Search grocery items"
+  - complementary:
+    - heading "Add an item" [level=2]
+    - searchbox "New household item"
+    - button "Add household item" [disabled]
+  - region "Grocery shopping list":
+    - region "Aisle 4":
+      - heading "Aisle 4" [level=3]
+      - text: 1 on list
+      - button "Drag Long-grain rice within Aisle 4"
+      - button "Add Long-grain rice to this list"
+      - strong: Long-grain rice
+      - text: 500 g
+      - group
+      - button "Drag Penne pasta within Aisle 4"
+      - button "Remove Penne pasta from this list" [pressed]
+      - strong: Penne pasta
+      - button "Edit amount for Penne pasta": 2 × 500 g
+      - group
+    - region "Aisle 5":
+      - heading "Aisle 5" [level=3]
+      - text: 0 on list
+      - button "Add Canned black beans to this list"
+      - strong: Canned black beans
+      - text: 1 can
+      - group
+    - region "Aisle 6":
+      - heading "Aisle 6" [level=3]
+      - text: 0 on list
+      - button "Add Extra virgin olive oil to this list"
+      - strong: Extra virgin olive oil
+      - text: 500 ml
+      - group
+    - region "Aisle Meat":
+      - heading "Aisle Meat" [level=3]
+      - text: 0 on list
+      - button "Add Boneless chicken thighs to this list"
+      - strong: Boneless chicken thighs
+      - text: 500 g
+      - group
+    - region "Aisle Produce":
+      - heading "Aisle Produce" [level=3]
+      - text: 1 on list
+      - button "Drag Baby spinach within Aisle Produce"
+      - button "Add Baby spinach to this list"
+      - strong: Baby spinach
+      - text: 200 g
+      - group
+      - button "Drag Cherry tomatoes within Aisle Produce"
+      - button "Remove Cherry tomatoes from this list" [pressed]
+      - strong: Cherry tomatoes
+      - button "Edit amount for Cherry tomatoes": 2 × 500 g
+      - group:
+        - link "Store product":
+          - /url: https://example.com/groceries/tomatoes
+        - button "Edit product"
+      - button "Drag Fresh avocados within Aisle Produce"
+      - button "Add Fresh avocados to this list"
+      - strong: Fresh avocados
+      - text: "1"
+      - group
+    - region "No aisle assigned":
+      - heading "No aisle assigned" [level=3]
+      - text: 1 on list
+      - button "Remove Dish soap from this list" [pressed]
+      - strong: Dish soap
+      - button "Edit amount for Dish soap": "1"
+      - group
+
+arrange #shopping?list=<uuid:31>&mode=arrange
+- complementary:
+  - navigation "Main navigation":
+    - link "Meal plan":
+      - /url: "#plan"
+    - link "Recipes":
+      - /url: "#recipes"
+    - link "Shopping list":
+      - /url: "#shopping"
+    - link "Groceries":
+      - /url: "#groceries"
+    - link "Marcus":
+      - /url: "#messages"
+- main:
+  - link "Hearth meal plan":
+    - /url: "#plan"
+    - img "Hearth"
+  - heading "Shopping list" [level=1]
+  - button "Kitchen timers Set a timer"
+  - status
+  - button "Share link"
+  - button "Done"
+  - group
+  - group:
+    - strong: Sun, Sep 27 · Market
+    - text: 3 items
+  - status:
+    - strong: 3 items
+  - region "Grocery shopping list":
+    - region "Arrange Aisle 4":
+      - heading "Aisle 4" [level=3]
+      - button "Drag Aisle 4"
+      - button "Rename Aisle 4"
+      - button "Move Aisle 4 up" [disabled]
+      - button "Move Aisle 4 down"
+    - region "Arrange Aisle 5":
+      - heading "Aisle 5" [level=3]
+      - button "Drag Aisle 5"
+      - button "Rename Aisle 5"
+      - button "Move Aisle 5 up"
+      - button "Move Aisle 5 down"
+    - region "Arrange Aisle 6":
+      - heading "Aisle 6" [level=3]
+      - button "Drag Aisle 6"
+      - button "Rename Aisle 6"
+      - button "Move Aisle 6 up"
+      - button "Move Aisle 6 down"
+    - region "Arrange Aisle Meat":
+      - heading "Aisle Meat" [level=3]
+      - button "Drag Aisle Meat"
+      - button "Rename Aisle Meat"
+      - button "Move Aisle Meat up"
+      - button "Move Aisle Meat down"
+    - region "Arrange Aisle Produce":
+      - heading "Aisle Produce" [level=3]
+      - button "Drag Aisle Produce"
+      - button "Rename Aisle Produce"
+      - button "Move Aisle Produce up"
+      - button "Move Aisle Produce down"
+    - region "Arrange No aisle assigned":
+      - heading "No aisle assigned" [level=3]
+      - button "Drag No aisle assigned"
+      - button "Rename No aisle assigned"
+      - button "Move No aisle assigned up"
+      - button "Move No aisle assigned down" [disabled]
+
+checked #shopping?list=<uuid:31>&mode=focus
+- main:
+  - button "Exit shopping mode" [pressed]: Exit
+  - status:
+    - strong: 2 left
+  - region "Grocery shopping list":
+    - region "Aisle 4":
+      - heading "Aisle 4" [level=3]
+      - text: 1 left
+      - checkbox "Picked up Penne pasta"
+      - strong: Penne pasta
+      - button "Edit amount for Penne pasta": 2 × 500 g
+      - text: Roasted tomato pasta
+    - region "Aisle Produce":
+      - heading "Aisle Produce" [level=3]
+      - text: 0 left
+      - checkbox "Picked up Cherry tomatoes" [checked]
+      - strong: Cherry tomatoes
+      - button "Edit amount for Cherry tomatoes" [disabled]: 2 × 500 g
+      - text: Roasted tomato pasta · Tomato & white bean salad with torn herbs
+    - region "No aisle assigned":
+      - heading "No aisle assigned" [level=3]
+      - text: 1 left
+      - checkbox "Picked up Dish soap"
+      - strong: Dish soap
+      - button "Edit amount for Dish soap": "1"
+- status:
+  - text: Picked up Cherry tomatoes
+  - button "Undo"
+
+resumed #shopping?list=<uuid:31>&mode=focus
+- main:
+  - button "Exit shopping mode" [pressed]: Exit
+  - status:
+    - strong: 1 left
+  - region "Grocery shopping list":
+    - region "Aisle 4":
+      - heading "Aisle 4" [level=3]
+      - text: 1 left
+      - checkbox "Picked up Penne pasta"
+      - strong: Penne pasta
+      - button "Edit amount for Penne pasta": 2 × 500 g
+      - text: Roasted tomato pasta
+    - region "Aisle Produce":
+      - heading "Aisle Produce" [level=3]
+      - text: 0 left
+      - checkbox "Picked up Cherry tomatoes" [checked]
+      - strong: Cherry tomatoes
+      - button "Edit amount for Cherry tomatoes" [disabled]: 2 × 500 g
+      - text: Roasted tomato pasta · Tomato & white bean salad with torn herbs
+    - region "No aisle assigned":
+      - heading "No aisle assigned" [level=3]
+      - text: 0 left
+      - checkbox "Picked up Dish soap" [checked]
+      - strong: Dish soap
+      - button "Edit amount for Dish soap" [disabled]: "1"
+
+meal-actions #plan?week=2026-09-26
+- complementary:
+  - navigation "Main navigation":
+    - link "Meal plan":
+      - /url: "#plan"
+    - link "Recipes":
+      - /url: "#recipes"
+    - link "Shopping list":
+      - /url: "#shopping"
+    - link "Groceries":
+      - /url: "#groceries"
+    - link "Marcus":
+      - /url: "#messages"
+- main:
+  - link "Hearth meal plan":
+    - /url: "#plan"
+    - img "Hearth"
+  - heading "Meal plan" [level=1]
+  - button "Kitchen timers Set a timer"
+  - status
+  - button "Go to today"
+  - group
+  - button "Show earlier weeks"
+  - region "Week of September 19":
+    - heading "Sep 19 – Sep 25, 2026" [level=2]
+    - region "Saturday, September 19":
+      - text: Sat 19
+      - button "Add meal for September 19"
+      - paragraph: No meals planned
+    - region "Sunday, September 20":
+      - text: Sun 20
+      - button "Add meal for September 20"
+      - paragraph: No meals planned
+    - region "Monday, September 21":
+      - text: Mon 21
+      - button "Add meal for September 21"
+      - paragraph: No meals planned
+    - region "Tuesday, September 22":
+      - text: Tue 22
+      - button "Add meal for September 22"
+      - paragraph: No meals planned
+    - region "Wednesday, September 23":
+      - text: Wed 23
+      - button "Add meal for September 23"
+      - paragraph: No meals planned
+    - region "Thursday, September 24":
+      - text: Thu 24
+      - button "Add meal for September 24"
+      - paragraph: No meals planned
+    - region "Friday, September 25":
+      - text: Fri 25
+      - button "Add meal for September 25"
+      - paragraph: No meals planned
+  - region "Week of September 26":
+    - heading "Sep 26 – Oct 2, 2026" [level=2]
+    - region "Saturday, September 26":
+      - text: Sat 26
+      - button "Add meal for September 26"
+      - button "Lemon & herb chicken Dinner Lemon & herb chicken 4 servings With a big green salad":
+        - img "Lemon & herb chicken"
+        - text: Dinner
+        - heading "Lemon & herb chicken" [level=3]
+        - text: 4 servings
+        - paragraph: With a big green salad
+      - button "Actions for meal Lemon & herb chicken"
+    - region "Sunday, September 27":
+      - text: Sun 27 Today
+      - button "Add meal for September 27"
+      - button "Lunch · Note Leftovers with Sam":
+        - paragraph: Lunch · Note
+        - heading "Leftovers with Sam" [level=3]
+      - button "Actions for meal Leftovers with Sam"
+      - button "Roasted tomato pasta Dinner Roasted tomato pasta 6 servings 1.5× Extra for tomorrow’s lunch":
+        - img "Roasted tomato pasta"
+        - text: Dinner
+        - heading "Roasted tomato pasta" [level=3]
+        - text: 6 servings 1.5×
+        - paragraph: Extra for tomorrow’s lunch
+      - button "Actions for meal Roasted tomato pasta" [expanded]
+      - button "Edit meal"
+      - button "Delete meal"
+      - button "Dinner Tomato & white bean salad with torn herbs 4 servings 2× Prep the beans early. Keep the dressing separate until dinner.":
+        - text: Dinner
+        - heading "Tomato & white bean salad with torn herbs" [level=3]
+        - text: 4 servings 2×
+        - paragraph: Prep the beans early. Keep the dressing separate until dinner.
+      - button "Actions for meal Tomato & white bean salad with torn herbs"
+    - region "Monday, September 28":
+      - text: Mon 28
+      - button "Add meal for September 28"
+      - button "Green goddess grain bowl Lunch Green goddess grain bowl 4 servings 2× Add chicken to Alex’s bowl":
+        - img "Green goddess grain bowl"
+        - text: Lunch
+        - heading "Green goddess grain bowl" [level=3]
+        - text: 4 servings 2×
+        - paragraph: Add chicken to Alex’s bowl
+      - button "Actions for meal Green goddess grain bowl"
+    - region "Tuesday, September 29":
+      - text: Tue 29
+      - button "Add meal for September 29"
+      - button "Honey garlic salmon Dinner Honey garlic salmon 4 servings":
+        - img "Honey garlic salmon"
+        - text: Dinner
+        - heading "Honey garlic salmon" [level=3]
+        - text: 4 servings
+      - button "Actions for meal Honey garlic salmon"
+    - region "Wednesday, September 30":
+      - text: Wed 30
+      - button "Add meal for September 30"
+      - paragraph: No meals planned
+    - region "Thursday, October 1":
+      - text: Thu 1
+      - button "Add meal for October 1"
+      - button "Smoky sweet potato tacos Dinner Smoky sweet potato tacos 4 servings Taco night!":
+        - img "Smoky sweet potato tacos"
+        - text: Dinner
+        - heading "Smoky sweet potato tacos" [level=3]
+        - text: 4 servings
+        - paragraph: Taco night!
+      - button "Actions for meal Smoky sweet potato tacos"
+    - region "Friday, October 2":
+      - text: Fri 2
+      - button "Add meal for October 2"
+      - paragraph: No meals planned
+  - button "Show more weeks"
