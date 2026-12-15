@@ -28,7 +28,7 @@
   },
   "devDependencies": {
     "@alchemy.run/cloudflare": "2.0.0-beta.88",
-    "@ampcode/plugin": "0.0.0-20261211001523-g44e46ed",
+    "@ampcode/plugin": "0.0.0-20261212001311-gbfee907",
     "@cloudflare/vite-plugin": "2.0.3",
     "@cloudflare/workers-types": "5.20261209.1",
     "@effect/platform-node": "4.2.1",
