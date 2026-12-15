@@ -7,6 +7,9 @@ const draftKey = "hearth-feedback-draft";
 
 const attemptKey = "hearth-feedback-attempt";
 
+// MIGRATION(effect-ui/state): `init` must be pure, so the `sessionStorage` reads that seed `ticket` and
+// `attempted` move to a props Effect or a Command that runs before the form shows, and each write becomes a
+// Command. Storage stays optional: a failed read or write is ignored, as in private browsing today.
 /** Preserves one immutable attempted ticket across reloads; Enter sends, and acknowledgement never ships it. */
 export function FeedbackForm({ context, close }: { context: FeedbackDraft["context"]; close: () => void }) {
   const [ticket, setTicket] = useState<FeedbackDraft>(() => {

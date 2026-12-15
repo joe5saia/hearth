@@ -130,6 +130,18 @@ Use durable domain vocabulary, not ticket names or migration planning language.
 For framework default configuration objects, document the exported composition/config
 and public callbacks where they define a runtime contract.
 
+The move of the website from React to Effect UI is the one exception to the rule against
+migration planning language. A `// MIGRATION(effect-ui/<topic>): <what must hold>. <strategy>.`
+comment, placed above the declaration's JSDoc, records the behavior the Effect UI version must
+keep and the agreed way to keep it. List them with `rg 'MIGRATION\(effect-ui/'`, and remove a
+marker in the change that migrates its code. Topics: `routing` (links become `#/plan?…` under
+Effect UI's hash router; old links still open), `state` (`useHearth` becomes a root provider),
+`shopping-queue` (ordered writes and stale-read guards), `dom-timing` (measuring and scrolling
+move to mounts), `drag` (hand-written gestures stay), `dialog` (plain modal `<dialog>`, no
+portal), `user-gesture` (sound, sharing, storage), `controlled-dom` (menus, selection, form
+fields), `markup` (identical tags and classes, same lucide icons), and `cutover` (built beside
+React behind `?ui=effect`, then React is removed).
+
 ## Shared mutable state
 
 Full-record saves and deletes must compare the caller's original revision atomically with

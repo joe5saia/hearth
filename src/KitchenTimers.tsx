@@ -91,6 +91,15 @@ function chime(audio: AudioContext) {
   }
 }
 
+// MIGRATION(effect-ui/dialog): Effect UI has no portal. Move timer state to the root provider and render the
+// same panel view inside whichever slot is active (the page header, or the open dialog's heading so it sits
+// in the top layer). The panel still measures the header's bottom edge with a `ResizeObserver`, now in a
+// mount.
+// MIGRATION(effect-ui/user-gesture): `enableSound` resumes the `AudioContext` inside the click. A view
+// handler only returns a message, so the resume runs in a Command; confirm on iOS Safari that a timer started
+// that way still chimes, since no screenshot shows silence. `localStorage` reads and writes and the `storage`
+// event become Commands and a Subscription with the same fallback message when storage is unavailable. `npx
+// task timers:smoke` is the gate.
 /** Owns browser-local timers and audio, rendering controls into the supplied header host. */
 export function KitchenTimers({
   host,

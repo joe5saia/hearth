@@ -1,6 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { MoreHorizontal, Pencil, Trash2 } from "lucide-react";
 
+// MIGRATION(effect-ui/drag): The swipe and hold gesture and the actions menu stay hand-written. The gesture
+// becomes a `Mount.makeStream` on the card; the menu keeps `showPopover()`, its clamped position measured
+// from the toggle, and closing only when a scroll actually moves the toggle. `tools/navigation-smoke.ts`
+// covers the scrolled iPhone case.
 /** Touch gestures and ordinary activation act on this meal, never its source recipe. */
 export function MealCard({
   title,

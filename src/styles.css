@@ -1,3 +1,9 @@
+/*
+ * MIGRATION(effect-ui/markup): The stylesheets do not change during the move to Effect UI. Views are ported
+ * to the same tags and class names so every rule here keeps matching; a rule that stops matching is a porting
+ * bug, not a CSS change.
+ */
+
 :root {
   font-family: "DM Sans Variable", sans-serif;
   color: #252e23;

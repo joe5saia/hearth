@@ -25,6 +25,8 @@ let finishFrames: (() => void) | undefined;
 
 let shiftBudget = 5;
 
+// MIGRATION(effect-ui/markup): These selectors name layout-shift regions by class, so the ported views must
+// keep these class names.
 function shiftedRegion(node: Node | null) {
   const element = node instanceof Element ? node : node?.parentElement;
 
@@ -63,6 +65,9 @@ function recordShifts(entries: PerformanceEntry[]) {
   }
 }
 
+// MIGRATION(effect-ui/cutover): `useHearth` calls this from a layout effect after every commit with the phase
+// it derives (`loading`, `initial`, `refresh`, `shopping-edit`, `navigation`). Call it from a root mount at
+// each commit with the same derivation so frame and layout-shift telemetry stay comparable across the switch.
 /** Samples up to one visible second after a commit, closing the previous window before changing labels. */
 export function measureCommit(route: Destination, next: NonNullable<BrowserEvent["phase"]>) {
   recordShifts(shifts?.takeRecords() ?? []);

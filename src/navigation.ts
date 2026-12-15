@@ -22,6 +22,11 @@ export const recipeSorts = ["az", "za", "newest", "oldest"] as const;
 /** Recipe list order: by title, or by when the recipe was added. */
 export type RecipeSort = (typeof recipeSorts)[number];
 
+// MIGRATION(effect-ui/routing): Links change only from `#plan?…` to `#/plan?…`. Every field below, its
+// default, and the rule in `routeHash` for when it is omitted must survive. Replace `Route`, `readRoute` and
+// `routeHash` with one `Route.union` (one route per page, these fields as Schema-typed search params with
+// defaults) under `BrowserRouter.layerHash`. Its parser already accepts the old `#plan?…` form, so shared
+// links keep working; keep a navigation smoke case that opens one.
 /** Saved navigation state only; unsaved household drafts do not belong in routes. */
 export type Route = {
   page: Page;
@@ -126,6 +131,9 @@ export function shareURL(): string {
   return `${location.origin}/${routeHash(readRoute())}`;
 }
 
+// MIGRATION(effect-ui/user-gesture): `navigator.share` and the clipboard need the click's user activation.
+// Make this one `Command.Service` issued by the click's message and confirm on iOS Safari that the share
+// sheet still opens.
 /** Uses native sharing, falling back to clipboard except on cancellation; clipboard failures reject. */
 export async function shareLocation(): Promise<"shared" | "copied" | "cancelled"> {
   const url = shareURL();

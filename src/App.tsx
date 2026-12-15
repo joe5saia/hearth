@@ -52,6 +52,9 @@ type ShoppingState = Pick<Household, "shoppingOrder" | "shoppingItems">;
 const mergeSources = (a: ShoppingListItem["sources"], b: ShoppingListItem["sources"]) =>
   [...new Map([...a, ...b].map((source) => [JSON.stringify(source), source])).values()].slice(0, 50);
 
+// MIGRATION(effect-ui/shopping-queue): Keep `applyShoppingEdit` and `mergeSources` as they are: pure
+// functions the provider's `update` calls. Do not replace them with `Query` optimistic patches during the
+// port.
 // Mirrors the server's list writes so optimistic rows match what the refresh will return.
 function applyShoppingEdit(state: ShoppingState, edit: ShoppingEdit): ShoppingState {
   if (edit.kind === "order") return { ...state, shoppingOrder: edit.order };
@@ -144,6 +147,13 @@ const emptyHousehold: Household = {
   shoppingOrder: { aisles: [], items: [] },
 };
 
+// MIGRATION(effect-ui/state): This hook becomes one `Hearth` provider component hosted on the root with
+// `Component.provide`; both UI families read it with `reads` and act with `$.send`. Every `useState` and
+// every `useRef` that holds data (`shoppingEdits`, `shoppingRevision`, `mutationEpoch`, `refreshSequence`,
+// `confirmedShopping`, `mealDrafts`) becomes a Model field; each returned action becomes a past-tense
+// message. Refs to DOM nodes (`planStart`, `planEnd`, `planToolbar`, `pageOptions`, `extraInput`) become
+// mounts or `HtmlCommand.focus` targets. Port it whole first and split it into feature components only after
+// the golden suite passes.
 /**
  * Owns household browser state, queued shopping writes, API synchronization, and hash navigation
  * for every UI family. Returns the state and actions the desktop and touch views render.
@@ -232,6 +242,14 @@ export function useHearth() {
   const refreshSequence = useRef(0);
   const mutationEpoch = useRef(0);
 
+  // MIGRATION(effect-ui/routing): `updateRoute`, `setModal`, `finishEditing` and the `popstate` effect below
+  // define when a change pushes, replaces, or goes Back, and they build a Back destination for a texted deep
+  // link. `BrowserRouter` takes over `history.state`, so re-express `history.state.hearth` (`key`, `parent`,
+  // `parentHash`) with the Router's location index and entry state, using `Router.push` for page changes and
+  // `Router.patchSearch` (quiet, with `history: "push"` for dialogs) for everything else. Build the Router
+  // with `scroll`, `focus` and `announce` off: today only a page change scrolls to the top, and nothing is
+  // announced or refocused. Unverified: that closing a dialog can still choose Back or replace from the
+  // Router's location alone.
   const updateRoute = (patch: Partial<Route>, replace = false) => {
     lastHistoryEvent.current = "";
     const next = { ...routeRef.current, ...patch };
@@ -455,6 +473,14 @@ export function useHearth() {
     [data],
   );
 
+  // MIGRATION(effect-ui/shopping-queue): `refresh`, `saveShoppingEdit` and `mutate` hold the write contract
+  // in docs/coding-standards.md ("Shared mutable state"): one write at a time in order, pending edits
+  // replayed over the last confirmed state, a read dropped when a newer read or write started after it, and a
+  // 409 or 404 that keeps the draft for explicit recovery. Issue each write as a Command with `mode: "queue"`
+  // whose result message carries the sequence, epoch and revision it started with, and let `update` discard
+  // stale results. Keep the household in the Model; moving it into a `Query` is a separate later change.
+  // Cover `update` with `Story.explore` over every order of edits, acknowledgements, failures and refreshes;
+  // `tools/state-smoke.ts` stays the two-device check.
   const refresh = useCallback(async (operationId = crypto.randomUUID()) => {
     const started = performance.now();
     const revision = shoppingRevision.current;
@@ -626,6 +652,10 @@ export function useHearth() {
       ),
     );
   }, [refresh]);
+  // MIGRATION(effect-ui/state): Window and document listeners become Subscriptions keyed on the Model:
+  // `HtmlSubscription.onVisibility`, `onConnectivity` and `onWindow` for resume refresh, `onMediaQuery` for
+  // `mobileLayout`, and timers for the toast (3.5 s), undo (6 s) and List Builder search debounce (300 ms).
+  // Keep the exact conditions: refresh only when visible, online, and no resume refresh is already running.
   useEffect(() => {
     let pending: Promise<void> | undefined;
 
@@ -740,6 +770,12 @@ export function useHearth() {
 
     return () => document.removeEventListener("pointerdown", dismiss);
   }, []);
+  // MIGRATION(effect-ui/dom-timing): The layout effects from here through the `IntersectionObserver` effect
+  // measure and scroll before the browser paints: top of page on a page change, the chosen week, the anchor
+  // that holds position when an earlier week loads, jump-to-date, and growing the plan window near either
+  // end. Each becomes one named `Mount.make` or `Mount.makeStream` on the plan root with the same body.
+  // Unverified: that a mount runs before paint. If it runs after, loading an earlier week will visibly jump;
+  // check the plan-scrolling golden recording first.
   useLayoutEffect(() => {
     window.scrollTo({ top: 0 });
   }, [page]);
@@ -1178,6 +1214,10 @@ export function useHearth() {
           : (data.recipes.find((recipe) => recipe.id === modal.recipe.id) ?? modal.recipe)
       : undefined;
 
+  // MIGRATION(effect-ui/routing): `BrowserRouter` intercepts clicks on hrefs its routes parse, with the same
+  // modifier and `target` exceptions, so this handler goes away once links print `#/plan`. Keep its side
+  // effects: a page link also clears search and collection, closes the dialog, and clears the error
+  // (`navigate`).
   /** Follows in-app page links through hash navigation; modified clicks and new-tab links stay native. */
   const followAppLink = (event: MouseEvent<HTMLElement>) => {
     if (
@@ -1608,6 +1648,9 @@ export function useHearth() {
 /** Household state and actions shared by the desktop and touch views. */
 export type Hearth = ReturnType<typeof useHearth>;
 
+// MIGRATION(effect-ui/cutover): The Effect UI root replaces this component and `useHearth` together. Do not
+// embed single Effect UI components inside this React tree: every view reads `useHearth`, so that would need
+// a throwaway state bridge.
 /** Renders the shared household state with the UI family `src/device.ts` chose for this page load. */
 export function App() {
   const hearth = useHearth();

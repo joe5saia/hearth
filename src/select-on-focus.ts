@@ -22,6 +22,9 @@ function pressedField(target: EventTarget | null) {
     : null;
 }
 
+// MIGRATION(effect-ui/controlled-dom): Keep this installer unchanged. The host preserves a field's selection
+// when it writes a controlled `value`; `npx task ui:smoke` must show that a press still selects the whole
+// value and that typing replaces it.
 /**
  * Pressing or tapping into a prefilled single-line field selects its whole value, so typing replaces
  * it, as one app-wide rule. Leaving without typing keeps the value; a second press, an arrow key, or

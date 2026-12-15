@@ -159,6 +159,11 @@ function IngredientMatch({
   );
 }
 
+// MIGRATION(effect-ui/controlled-dom): The draft lives in this component's Model, seeded from props in
+// `init`, and survives a save conflict; a new `editorGeneration` key restarts it. React's `onChange` fires
+// per keystroke, so bind the `input` event, not `change`. Keep number fields as the text the user typed until
+// it parses, and take the composing flag from the key payload wherever a handler checks
+// `nativeEvent.isComposing` today.
 /** Edits a saved recipe or a planned meal's own recipe snapshot; the draft survives save conflicts. */
 export function RecipeForm({
   fullScreen,

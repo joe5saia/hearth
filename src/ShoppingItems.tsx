@@ -59,6 +59,12 @@ function MoveButtons({
   );
 }
 
+// MIGRATION(effect-ui/drag): Reordering must keep its feel: a 250 ms touch hold that cancels after 8 px, page
+// scrolling from the grip until the hold fires, a non-passive `touchmove` only while dragging, per-frame row
+// transforms, and the 220 ms settle animation computed from captured positions. The host has no `touchmove`
+// event and the kit `Sortable` starts after 4 px with `touch-action: none` and no settle animation, so do not
+// adopt it. Wrap today's listeners and transforms in one `Mount.makeStream` on the list root that reports
+// only the finished move.
 /** Renders one list as plan (remove, amounts), shop (check off in place) or catalog (add/remove) rows; callers own writes. */
 export function ShoppingItems({
   items,

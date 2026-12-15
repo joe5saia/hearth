@@ -10,6 +10,8 @@ import { RecipesPage } from "./RecipesPage";
 import { ShoppingPage } from "./ShoppingPage";
 import { TouchShell } from "./TouchShell";
 
+// MIGRATION(effect-ui/markup): Same rule as `src/desktop/DesktopApp.tsx`: a one-to-one port with identical
+// markup. The touch and desktop view files stay separate files, as they are today.
 /** iPad and iPhone app: lays out the shared household state with this family's frame, pages, and dialogs. */
 export function TouchApp({ hearth }: { hearth: Hearth }) {
   const {

@@ -2,6 +2,12 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import { ShareLink } from "./ShareLink";
 import { X } from "lucide-react";
 
+// MIGRATION(effect-ui/dialog): Render a plain `h.dialog` with `modal(true)` and map the host's `cancel`
+// message to `close`; do not use the kit `Dialog`, which adds its own focus and dismissal rules. Must hold:
+// Escape and a backdrop click close (backdrop only when not fullscreen), closing returns focus to the
+// invoker, a fullscreen dialog focuses its heading and locks page scroll, and a nested fullscreen dialog
+// shares its ancestor's lock. The lock becomes a mount. Unverified: that the host's own scroll restore after
+// `showModal()` does not fight the lock.
 /**
  * Modal dialog frame with a title, close and share controls, and an optional draft-conflict
  * banner. A full-screen dialog locks page scrolling while open; Escape and backdrop clicks call `close`.

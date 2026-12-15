@@ -31,6 +31,9 @@ function portalDevice(): Plugin {
   };
 }
 
+// MIGRATION(effect-ui/cutover): `react()` stays until React is removed. Effect UI needs no Vite plugin for a
+// client-only app; do not add `HtmlServerVite`, because server rendering is out of scope. Run `npx task
+// benchmark:browser` before and after the switch to compare bundle size, load and frame timing.
 /** Uses Cloudflare only for isolated Preview builds; MCP builds exclude website assets. */
 export default defineConfig(({ mode }) => ({
   define: {

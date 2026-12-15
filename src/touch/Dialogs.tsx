@@ -12,6 +12,9 @@ import { FeedbackForm } from "../FeedbackForm";
 import { RecipeForm } from "../RecipeForm";
 import type { Hearth } from "../App";
 
+// MIGRATION(effect-ui/markup): Each `requestAnimationFrame(() => pageOptions.current?.focus())` below returns
+// focus to the page menu after a dialog closes; issue `HtmlCommand.focus` from the closing message instead
+// and keep the one-frame delay.
 /** iPad and iPhone dialogs: which dialog the current modal route shows, and how. */
 export function Dialogs({ hearth }: { hearth: Hearth }) {
   const {

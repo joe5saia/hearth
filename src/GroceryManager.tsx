@@ -17,6 +17,9 @@ export type GroceryFormProps = {
   remove?: () => Promise<boolean>;
 };
 
+// MIGRATION(effect-ui/dom-timing): The aisle and amount pickers scroll their own list to the active option
+// and must never scroll the dialog. Keep them hand-built with a mount for that scroll; the kit `Combobox` has
+// different keys and focus rules.
 /** Edits a local product draft and locks its controls while a write is pending. */
 export function GroceryForm({ item, aisles, busy, error, save, cancel, remove }: GroceryFormProps) {
   const [draft, setDraft] = useState<GroceryDraft>(item);

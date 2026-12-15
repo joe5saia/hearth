@@ -10,6 +10,11 @@ import { RecipesPage } from "./RecipesPage";
 import { ShoppingPage } from "./ShoppingPage";
 import { DesktopShell } from "./DesktopShell";
 
+// MIGRATION(effect-ui/markup): Port each view file to one `h`-builder file with the same tags, classes,
+// attributes, text and child order; the CSS, the Playwright smokes and telemetry all select on today's
+// markup. No restructuring during the port. The icons stay the same lucide drawings: copy the ones in use
+// from `lucide-react` 1.90.0 into one `src/icons.ts` of SVG builders with identical attributes, since
+// `lucide-react` needs React to render.
 /** Desktop app: lays out the shared household state with this family's frame, pages, and dialogs. */
 export function DesktopApp({ hearth }: { hearth: Hearth }) {
   const {

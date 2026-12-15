@@ -43,6 +43,10 @@ export type TimelineEntry =
   | { at: string; message: TicketDetail["messages"][number] }
   | { at: string; change: TicketDetail["changes"][number]; index: number };
 
+// MIGRATION(effect-ui/cutover): Port this page first: it reads nothing from `useHearth`, so it proves the
+// component, Command, polling Subscription (every 5 s while shown) and two-family view pattern on a small
+// surface. Keep the rule that a response for a conversation the person already left is ignored, and that an
+// unchanged retry reuses its IDs.
 /**
  * The household's conversations with Marcus and the open one, refreshed from Hearth every few
  * seconds while mounted. `selected === null` means composing a new conversation. Both UI families

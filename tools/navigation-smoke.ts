@@ -93,6 +93,9 @@ try {
         scenario = name;
         await run(); count++; console.log(`PASS ${profile}: ${name}`);
       };
+      // MIGRATION(effect-ui/routing): This smoke is the contract for deep links, sharing and Back/Forward.
+      // When links move to `#/plan?…`, update the hashes here in the same change and add one case that opens
+      // an old `#plan?…` link.
       const open = async (hash: string) => {
         await page.goto(`${root}/${hash}`, { waitUntil: "networkidle" });
         // Hash-only navigation does not reread fixtures restored through the API between scenarios.
