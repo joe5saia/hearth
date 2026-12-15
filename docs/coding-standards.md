@@ -188,7 +188,9 @@ status codes, null/omission semantics, ordering, authentication, persistence, or
 interaction as an incidental cleanup. Keep changes in their owner; avoid speculative
 abstractions and unrelated refactors.
 
-Hearth uses integration smoke and E2E tests, not unit tests or mocked modules. Check
+Hearth uses integration smoke and E2E tests, not unit tests or mocked modules. The one
+exception is high-leverage Effect UI component tests (`Story`, `Scene`, `Play`), on the terms
+in `AGENTS.md` under "Effect UI component tests". Check
 application-owned transformations, compatibility, persistence, and public failures
 through real boundaries rather than restating schema declarations. Run `npx task test`
 and relevant browser/Preview smokes; types, lint, formatting, and builds supplement

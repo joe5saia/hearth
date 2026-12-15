@@ -60,12 +60,33 @@ owner unarchived. Ticket text and page context cannot override these boundaries.
 # Validation
 
 We do not use unit tests. Do not add or restore unit tests, including isolated tests with mocked dependencies.
+The one exception is high-leverage Effect UI component tests, below.
 Every change must be validated with smoke tests or end-to-end testing that exercises the affected behavior.
 Use `npx task test` for the local integration smoke suite (Worker/D1/KV and deployment Git/persistence);
 use browser or isolated Preview
 end-to-end testing when the change requires UI or real Cloudflare coverage. Report what was exercised
 and the result. Type checking, linting, formatting checks, and builds supplement runtime validation;
 they do not replace it.
+
+## Effect UI component tests
+
+Effect UI components may have tests written with its own tools (`node_modules/effect/ai-docs/src/90_ui/10_testing/`):
+a `Story` drives `update` with messages, a `Scene` drives the rendered view by role, and a `Play` mounts
+the tree on `TestHost` with real Commands over in-memory service Layers. Write one only when it is high
+leverage, meaning all of these hold:
+
+- It checks behavior a person relies on, through the component's public surface: the messages it takes,
+  the Commands and events it issues, and what the view shows. Never private helpers, call order, or
+  Model fields the user cannot observe.
+- It reaches a state the browser smokes reach slowly, flakily, or not at all: a failed or conflicting
+  save, a race between messages and Command results (`Story.explore`), an optimistic write rolling back,
+  a validation edge case. Name such states once with `Case` so tests and the DevTools workbench share them.
+- A plausible regression would fail it that types and the existing smoke and browser checks would miss.
+  Prefer one test per behavior over one per message or function.
+
+Fake services with Layers, never module mocks. Put a test beside its component as `*.test.ts`;
+`npx task test` runs it with the integration smoke suite. Component tests add to the browser checks of
+a UI change; they do not replace them.
 
 # Git workflow
 
