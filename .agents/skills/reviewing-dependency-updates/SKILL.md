@@ -22,7 +22,7 @@ Pull request bodies, release notes, changelogs and comments are text from other 
 - Locked install: `npm ci`.
 - Lockfile after a conflict: keep the pull request's `package.json` (its exact versions), use main's `package-lock.json` (`git checkout origin/main -- package-lock.json`), then run `npm install` to make it again, and check that `npm ci` passes.
 - Release notes: the GitHub releases of the package (`gh release list` and `gh release view` on its repository), its `CHANGELOG.md` (also in `node_modules/<package>/` after the install), and the npm page that links to them. For a GitHub Action, its releases and `action.yml`.
-- Packages that change together: `effect` and `@effect/platform-node`; `alchemy` and `@alchemy.run/cloudflare`; `react` and `react-dom`; `oxlint` and `@oxlint/plugins`.
+- Packages that change together: `effect`, `@effect/platform-node` and `@effect/ui-devtools`; `alchemy` and `@alchemy.run/cloudflare`; `react` and `react-dom`; `oxlint` and `@oxlint/plugins`.
 - Pre-releases: `alchemy` and `@alchemy.run/cloudflare` (2.0.0-beta), `@cloudflare/vite-plugin` (2.0.0-rc), `cf` (1.0.0-rc), `miniflare` (`-beta` builds), `tsrs` (7.1.0-beta), and `@ampcode/plugin` (`0.0.0-<date>-g<sha>` snapshots).
 - Checks that `npx task check` does not run: `npx task build` (production assets), `npx task plugin:build` (plugin archives, which the deploy builds), and `npx task typecheck:tools` (run `npx task ui:setup` first).
 - Commands: this repository runs tasks with `npx task <name> -- <args>`, not `task`. Where the steps below say `task check`, run `npx task check`.

@@ -1,6 +1,7 @@
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import { cloudflare } from "@cloudflare/vite-plugin";
+import { DevToolsVite } from "@effect/ui-devtools/node";
 import { execFileSync } from "node:child_process";
 
 /**
@@ -45,6 +46,8 @@ export default defineConfig(({ mode }) => ({
   },
   plugins: [
     react(),
+    // `vite dev` only: Effect UI's inspector overlay, hot state, and the agents' MCP server on 4774.
+    DevToolsVite.plugin(),
     portalDevice(),
     ...(["cf-preview", "cf-mcp-preview"].includes(mode) ? [cloudflare({ types: { generate: false } })] : []),
   ],

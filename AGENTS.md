@@ -11,6 +11,15 @@ Review the impact on all three core journeys (making dinner, meal planning, and 
 validate the affected paths end to end, and report coverage and gaps. The guide distinguishes
 desired experiences from current capabilities; it does not authorize unrelated feature work.
 
+# Effect UI
+
+`effect/ui` ships inside the pinned `effect` package. Its guides match the installed version:
+start at the "Building user interfaces with `effect/ui`" section of `node_modules/effect/AGENTS.md`,
+which links each topic in `node_modules/effect/ai-docs/src/90_ui/`. Prefer them over web copies.
+During `npx task dev` (Vite dev server on 5173), `@effect/ui-devtools` mounts its inspector overlay on
+Effect UI roots and serves an MCP server at `http://127.0.0.1:4774/mcp` that reads the app's message
+log, state, and render owners. It does not run in builds, `dev:built` portals, or tests.
+
 # Development commands
 
 Use `npx task` to discover repository tasks and `npx task <name> -- <args>` to run them.
