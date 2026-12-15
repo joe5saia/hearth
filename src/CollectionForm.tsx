@@ -14,7 +14,7 @@ export function CollectionForm({
   busy: boolean;
   error: string;
   save: (collection: Collection) => Promise<void>;
-  remove?: () => Promise<void>;
+  remove?: (() => Promise<void>) | undefined;
 }) {
   const [name, setName] = useState(collection.name);
   const [confirmDelete, setConfirmDelete] = useState(false);

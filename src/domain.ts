@@ -181,7 +181,9 @@ export type Ingredient = typeof IngredientSchema.Type;
  * Groups ingredients under their sections in first-appearance order, keeping each
  * ingredient's original index. Unsectioned ingredients form one group without a heading.
  */
-export function ingredientSections<T extends { readonly section?: string }>(ingredients: readonly T[]) {
+export function ingredientSections<T extends { readonly section?: string | undefined }>(
+  ingredients: readonly T[],
+) {
   const groups = new Map<string | undefined, { item: T; index: number }[]>();
 
   ingredients.forEach((item, index) => {
@@ -468,7 +470,7 @@ export type ShoppingItem = {
   key: string;
   name: string;
   grocery: GroceryItem;
-  entry?: ShoppingListItem;
+  entry?: ShoppingListItem | undefined;
 };
 
 /** Sorts numeric aisles before named aisles and empty aisles last, with deterministic ties. */

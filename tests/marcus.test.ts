@@ -296,7 +296,7 @@ const site = async (person: keyof typeof people, path: string, body?: Json) =>
       "Cf-Access-Jwt-Assertion": await assertion(people[person], "site-test"),
       "Content-Type": "application/json",
     },
-    body: body ? JSON.stringify(body) : undefined,
+    body: body ? JSON.stringify(body) : null,
   });
 
 const secret = `whsec_${randomBytes(32).toString("base64")}`;

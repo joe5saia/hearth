@@ -1,6 +1,6 @@
 import { beforeAll, beforeEach, afterAll, expect, it } from "vitest";
 import { convertV4MiniflareOptions, type V4WorkerdStructuredLog } from "miniflare";
-import { TestWorker as Miniflare } from "./fixtures/test-worker";
+import { TestWorker as Miniflare, type JsonBody } from "./fixtures/test-worker";
 import { rolldown } from "rolldown";
 import { readFile, readdir } from "node:fs/promises";
 import { Schema } from "effect";
@@ -156,13 +156,7 @@ const catalog = [
   product("powder", "Onion powder"),
 ];
 
-async function send(
-  path: string,
-  method = "GET",
-  body?: typeof Schema.Json.Type,
-  background = false,
-  cancel = false,
-) {
+async function send(path: string, method = "GET", body?: JsonBody, background = false, cancel = false) {
   const headers = new Headers({ "Content-Type": "application/json" });
 
   if (background) headers.set("X-Test-Background", "true");
@@ -191,13 +185,13 @@ async function send(
   return worker.dispatchFetch(`http://localhost/api/${path}`, {
     method,
     headers: Object.fromEntries(headers),
-    body: method === "GET" ? undefined : JSON.stringify(body ?? {}),
+    body: method === "GET" ? null : JSON.stringify(body ?? {}),
   });
 }
 
 const state = async () => Schema.decodeUnknownSync(HouseholdSchema)(await (await send("household")).json());
 
-function mcpRequest(name: string, args: typeof Schema.Json.Type, cancel = false, background = false) {
+function mcpRequest(name: string, args: JsonBody, cancel = false, background = false) {
   const headers = new Headers({
     "Content-Type": "application/json",
     Accept: "application/json, text/event-stream",

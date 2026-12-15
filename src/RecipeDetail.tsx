@@ -50,15 +50,15 @@ export function RecipeDetail({
   busy: boolean;
   error: string;
   selectGrocery: (index: number, id: GroceryId) => Promise<boolean>;
-  edit?: () => void;
+  edit?: (() => void) | undefined;
   plan: () => void;
-  meal?: MealDraft;
-  sourceRecipe?: Recipe;
+  meal?: MealDraft | undefined;
+  sourceRecipe?: Recipe | undefined;
   openRecipe: (recipe: Recipe) => void;
   history: Household["meals"];
   openMeal: (meal: Household["meals"][number]) => void;
-  saveNote?: (note: string, expectedNote: string) => Promise<boolean>;
-  returnToMeal?: boolean;
+  saveNote?: ((note: string, expectedNote: string) => Promise<boolean>) | undefined;
+  returnToMeal?: boolean | undefined;
 }) {
   return (
     <div
@@ -293,7 +293,7 @@ function MealNote({
   busy,
 }: {
   note: string;
-  save?: (note: string, expectedNote: string) => Promise<boolean>;
+  save?: ((note: string, expectedNote: string) => Promise<boolean>) | undefined;
   busy: boolean;
 }) {
   const [editing, setEditing] = useState(false);

@@ -16,8 +16,8 @@ const unreadable = () =>
   });
 
 interface RecipeStep {
-  readonly text?: string;
-  readonly itemListElement?: readonly (string | RecipeStep)[];
+  readonly text?: string | undefined;
+  readonly itemListElement?: readonly (string | RecipeStep)[] | undefined;
 }
 
 const Step: Schema.Codec<RecipeStep> = Schema.Struct({
@@ -56,8 +56,8 @@ const Graph = Schema.Struct({ "@graph": Schema.Array(Schema.Unknown) });
 
 interface ProseNode {
   readonly type: string;
-  readonly text?: string;
-  readonly content?: readonly ProseNode[];
+  readonly text?: string | undefined;
+  readonly content?: readonly ProseNode[] | undefined;
 }
 
 const ProseNode: Schema.Codec<ProseNode> = Schema.Struct({
@@ -274,7 +274,7 @@ function instructionText(value: typeof Instructions.Type, depth = 0): string[] {
 /** An ingredient-like list item on the page and the heading in effect where it starts. */
 interface PageItem {
   readonly text: string;
-  readonly section?: string;
+  readonly section?: string | undefined;
   readonly heading: number;
 }
 
@@ -336,7 +336,11 @@ async function htmlItems(html: string) {
   let section: string | undefined;
   let heading = 0;
   let depth = 0;
-  let item: { text: string; depth: number; section?: string; heading: number; done: boolean } | undefined;
+
+  let item:
+    | { text: string; depth: number; section: string | undefined; heading: number; done: boolean }
+    | undefined;
+
   let title: { text: string } | undefined;
 
   const append = (buffer: { text: string }, text: string) => {

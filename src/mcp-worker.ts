@@ -220,7 +220,7 @@ export default {
                   token: auth.token,
                   clientId: auth.clientId ?? "",
                   scopes: auth.scope,
-                  expiresAt: auth.expiresAt,
+                  ...(auth.expiresAt !== undefined && { expiresAt: auth.expiresAt }),
                   resource: new URL(auth.audience),
                 },
               });

@@ -35,7 +35,7 @@ const root = parsed.origin;
 const artifacts = resolve(".amp/in/artifacts");
 await mkdir(artifacts, { recursive: true });
 
-type Result = { case: string; engine: string; viewport: string; check: string; status: "pass" | "fail"; detail?: string };
+type Result = { case: string; engine: string; viewport: string; check: string; status: "pass" | "fail"; detail?: string | undefined };
 const results: Result[] = [];
 const failures: string[] = [];
 const contexts: BrowserContext[] = [];
@@ -52,7 +52,7 @@ async function household() {
   assert(Schema.is(HouseholdSchema)(data), "Expected a valid household snapshot");
   return data;
 }
-const withoutRevision = <T extends { readonly revision?: string }>({ revision: _revision, ...value }: T) => value;
+const withoutRevision = <T extends { readonly revision?: string | undefined }>({ revision: _revision, ...value }: T) => value;
 const householdContent = (state: typeof HouseholdSchema.Encoded) => ({ ...state,
   recipes: state.recipes.map(withoutRevision), meals: state.meals.map(withoutRevision),
   groceries: state.groceries.map(withoutRevision), collections: state.collections.map(withoutRevision),
@@ -89,7 +89,7 @@ async function api(path: string, method: string, body?: unknown) {
   const response = await fetch(`${root}/api/${path}`, {
     method,
     headers: { "content-type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
+    body: body === undefined ? null : JSON.stringify(body),
   });
   assert(response.ok, `${method} ${path} returned ${response.status}`);
 }

@@ -26,7 +26,7 @@ const checkRowAlignment = () => check(`
   })`, "shopping text, checkbox or list button and 44px controls stay centered in compact and wrapped rows");
 const request = async (path: string, method = "GET", value?: GroceryDraft | RecipeDraft | MealDraft | ShoppingOrder | { items: { groceryId: string; packages?: number }[] } | { groceryIds: string[] } | { expectedRevision: string | null }) => {
   // Deliberate fixture writes read fresh guards; browser writes retain their original guards.
-  let payload = value ? JSON.stringify(value) : undefined;
+  let payload = value ? JSON.stringify(value) : null;
   const resource = path.split("/")[0];
   if ((method === "PUT" || method === "DELETE") && path.split("/").length <= 2 && (resource === "recipes" || resource === "groceries" || resource === "meals" || resource === "shopping-order")) {
     const current = Schema.decodeUnknownSync(HouseholdSchema)(await (await fetch(`${url}/api/household`)).json());
@@ -41,7 +41,7 @@ const request = async (path: string, method = "GET", value?: GroceryDraft | Reci
   return response;
 };
 const household = async () => Schema.decodeUnknownSync(HouseholdSchema)(await (await request("household")).json());
-const withoutRevision = <T extends { readonly revision?: string }>({ revision: _revision, ...value }: T) => value;
+const withoutRevision = <T extends { readonly revision?: string | undefined }>({ revision: _revision, ...value }: T) => value;
 const original = await household();
 assert(!original.recipes.length && !original.groceries.length && !original.meals.length && !original.shoppingLists.length, "Use an empty disposable local household for grocery browser smoke.");
 // The list created through the empty state; every list write below targets it.

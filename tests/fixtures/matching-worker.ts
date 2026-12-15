@@ -33,7 +33,7 @@ export default {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(input),
-        signal: options?.signal,
+        signal: options?.signal ?? null,
       });
 
       const response = await pending;

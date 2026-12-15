@@ -1,5 +1,14 @@
 import { Miniflare, Response } from "miniflare";
 
+/** A request body for `JSON.stringify`, which omits `undefined` members such as unset optional domain fields. */
+export type JsonBody =
+  | string
+  | number
+  | boolean
+  | null
+  | readonly JsonBody[]
+  | { readonly [key: string]: JsonBody | undefined };
+
 /** Copies a finite HTTP fixture body and its status/headers; streaming and WebSocket tests must use the original. */
 export async function bufferResponse(response: Response) {
   return new Response(response.body === null ? null : await response.arrayBuffer(), response);

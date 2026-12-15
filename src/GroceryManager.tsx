@@ -14,7 +14,7 @@ export type GroceryFormProps = {
   save: (item: GroceryDraft) => Promise<boolean>;
   cancel: () => void;
   /** Only provide for products that have already been saved. */
-  remove?: () => Promise<boolean>;
+  remove?: (() => Promise<boolean>) | undefined;
 };
 
 // MIGRATION(effect-ui/dom-timing): The aisle and amount pickers scroll their own list to the active option

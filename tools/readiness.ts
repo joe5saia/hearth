@@ -19,7 +19,7 @@ async function probe(url: URL, method: string, expected: readonly number[], dead
     if (remaining <= 0) throw new Error(`Readiness deadline: ${method} ${url.pathname} expected ${expected.join("/")}; last ${last}.`);
     let response: Response | undefined;
     try {
-      response = await fetch(url, { method, headers, redirect: "manual", signal: AbortSignal.timeout(remaining) });
+      response = await fetch(url, { method, headers: headers ?? {}, redirect: "manual", signal: AbortSignal.timeout(remaining) });
     } catch (error) {
       if (!(error instanceof TypeError || (error instanceof DOMException && error.name === "TimeoutError"))) throw error;
       if (last === "no response") last = "transport failure";

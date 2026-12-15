@@ -125,7 +125,7 @@ const keepSections = (
   db: D1Database,
   kind: "recipe" | "meal",
   id: string,
-  ingredients: readonly { readonly section?: string }[],
+  ingredients: readonly { readonly section?: string | undefined }[],
 ) =>
   Effect.gen(function* () {
     if (

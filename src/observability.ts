@@ -91,11 +91,12 @@ const fieldNames = new Set([
   "relatedTraceId",
 ]);
 
-function safeFields(fields: Fields) {
+/** Keeps allowed fields; an unset optional field is omitted, as JSON export would omit it. */
+function safeFields(fields: Readonly<Record<string, Fields[string] | undefined>>) {
   const safe: Fields = {};
 
   for (const [key, value] of Object.entries(fields)) {
-    if (fieldNames.has(key)) safe[key] = value;
+    if (fieldNames.has(key) && value !== undefined) safe[key] = value;
   }
 
   return safe;
@@ -210,7 +211,7 @@ export class Observation {
   }
 
   /** Buffers a classified event, filtering fields and reserving capacity for the request summary. */
-  event(event: string, fields: Fields = {}) {
+  event(event: string, fields: Readonly<Record<string, Fields[string] | undefined>> = {}) {
     const limit =
       event === "server_request"
         ? 257

@@ -55,7 +55,7 @@ const household = async () => {
   assert(response.ok);
   return Schema.decodeUnknownSync(HouseholdSchema, { onExcessProperty: "error" })(await response.json());
 };
-const withoutRevision = <T extends { readonly revision?: string }>({ revision: _revision, ...value }: T) => value;
+const withoutRevision = <T extends { readonly revision?: string | undefined }>({ revision: _revision, ...value }: T) => value;
 const original = await household();
 if (process.argv.includes("--cleanup-check")) {
   const failure = spawnSync("npx", ["task", "shopping:smoke", "--", url, "--fail-during-save"], { encoding: "utf8", timeout: 90_000 });

@@ -19,7 +19,7 @@ export function MealForm({
   busy: boolean;
   error: string;
   save: (meal: MealDraft) => Promise<boolean>;
-  remove?: () => Promise<boolean>;
+  remove?: (() => Promise<boolean>) | undefined;
   viewRecipe: (recipe: Recipe, meal: MealDraft) => void;
 }) {
   const [draft, setDraft] = useState<MealDraft>(meal);

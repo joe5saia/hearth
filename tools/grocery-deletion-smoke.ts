@@ -18,7 +18,7 @@ const check = (expression: string, message: string) => {
 };
 const request = async (path: string, method = "GET", value?: GroceryDraft | RecipeDraft | typeof ShoppingListSchema.Encoded | { items: { groceryId: string }[] }) => {
   // Refresh guards only for intentional fixture setup/restoration, never browser writes.
-  let payload = value === undefined ? undefined : JSON.stringify(value);
+  let payload = value === undefined ? null : JSON.stringify(value);
   const [resource, id, items] = path.split("/");
   if ((method === "PUT" || method === "DELETE") && !items && (resource === "recipes" || resource === "groceries" || resource === "shopping-lists")) {
     const current = await household();
@@ -36,7 +36,7 @@ const household = async () => {
   assert.ok(Schema.is(HouseholdSchema)(value), "Household response must match its contract.");
   return value;
 };
-const withoutRevision = <T extends { readonly revision?: string }>({ revision: _revision, ...value }: T) => value;
+const withoutRevision = <T extends { readonly revision?: string | undefined }>({ revision: _revision, ...value }: T) => value;
 const original = await household();
 const prefix = `delete-smoke-${crypto.randomUUID()}`;
 const products = ["rice", "oats", "oil"].map((name): GroceryDraft => ({ id: `${prefix}-${name}`, name: `Deletion ${name}`, aliases: [], quantity: 500, unit: "g", aisle: "Deletion smoke", url: "" }));

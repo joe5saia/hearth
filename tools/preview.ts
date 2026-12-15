@@ -82,7 +82,7 @@ export class Cloudflare {
       {
         method,
         headers: { Authorization: `Bearer ${this.token}`, "Content-Type": "application/json" },
-        body: body ? JSON.stringify(body) : undefined,
+        body: body ? JSON.stringify(body) : null,
         signal: AbortSignal.timeout(60_000),
       },
     );
@@ -400,7 +400,7 @@ export async function previewFetch(
   if (target.origin !== new URL(url).origin) throw new Error("Cross-origin preview request refused.");
   const headers = { "CF-Access-Client-Id": token.client_id, "CF-Access-Client-Secret": token.client_secret, "Content-Type": "application/json" };
   if (method === "GET" && readinessDeadline !== undefined) return readyGet(target, [200], readinessDeadline, headers);
-  return fetch(target, { method, body, headers, redirect: "manual", signal: AbortSignal.timeout(30_000) });
+  return fetch(target, { method, body: body ?? null, headers, redirect: "manual", signal: AbortSignal.timeout(30_000) });
 }
 
 async function smoke(name: string, readinessDeadline?: number): Promise<void> {

@@ -28,8 +28,8 @@ export function Dialog({
   wide?: boolean;
   fullScreen?: boolean;
   shareable?: boolean;
-  timerHost?: (element: HTMLDivElement | null) => void;
-  recover?: () => Promise<void>;
+  timerHost?: ((element: HTMLDivElement | null) => void) | undefined;
+  recover?: (() => Promise<void>) | undefined;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const [confirmReload, setConfirmReload] = useState(false);

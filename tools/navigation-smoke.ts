@@ -26,7 +26,7 @@ const root = new URL(url).origin;
 assert(["localhost", "127.0.0.1"].includes(new URL(root).hostname), "Disposable local data only");
 const artifacts = resolve(".amp/in/artifacts");
 await mkdir(artifacts, { recursive: true });
-const withoutRevision = <T extends { readonly revision?: string }>({ revision: _revision, ...value }: T) => value;
+const withoutRevision = <T extends { readonly revision?: string | undefined }>({ revision: _revision, ...value }: T) => value;
 // Fixture restoration rotates tokens; compare every household domain field separately.
 const householdContent = (state: typeof HouseholdSchema.Encoded) => ({ ...state,
   recipes: state.recipes.map(withoutRevision), meals: state.meals.map(withoutRevision),
@@ -59,7 +59,7 @@ async function api(path: string, method: string, body?: unknown) {
     if (method === "DELETE" && !saved) return;
     body = { ...(typeof body === "object" && body !== null ? body : {}), expectedRevision: saved?.revision ?? null };
   }
-  const response = await fetch(`${root}/api/${path}`, { method, headers: { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const response = await fetch(`${root}/api/${path}`, { method, headers: { "Content-Type": "application/json" }, body: body === undefined ? null : JSON.stringify(body) });
   assert(response.ok, `${method} ${path}: HTTP ${response.status}`);
 }
 const errors: string[] = [];

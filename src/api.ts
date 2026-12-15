@@ -30,7 +30,7 @@ export async function api(
     | typeof ShoppingListSchema.Encoded
     | { items: readonly ShoppingAddition[] }
     | { groceryIds: readonly GroceryId[] }
-    | { checked?: 0 | 1; packages?: number }
+    | { checked?: 0 | 1 | undefined; packages?: number | undefined }
     | { from: string; to: string }
     | { expectedRevision: string | null }
     | { note: string; expectedNote: string }

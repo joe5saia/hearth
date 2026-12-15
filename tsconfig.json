@@ -9,7 +9,8 @@
     "skipLibCheck": true,
     "noEmit": true,
     "allowImportingTsExtensions": true,
-    "types": ["vite/client", "@cloudflare/workers-types", "node"]
+    "types": ["vite/client", "@cloudflare/workers-types", "node"],
+    "exactOptionalPropertyTypes": true
   },
   "include": [
     "src",

@@ -16,7 +16,7 @@ const household = async () => {
   assert(response.ok);
   return Schema.decodeUnknownSync(HouseholdSchema, { onExcessProperty: "error" })(await response.json());
 };
-const withoutRevision = <T extends { readonly revision?: string }>({ revision: _revision, ...value }: T) => value;
+const withoutRevision = <T extends { readonly revision?: string | undefined }>({ revision: _revision, ...value }: T) => value;
 const householdContent = (state: typeof HouseholdSchema.Encoded) => ({ ...state,
   recipes: state.recipes.map(withoutRevision), meals: state.meals.map(withoutRevision),
   groceries: state.groceries.map(withoutRevision), collections: state.collections.map(withoutRevision),
@@ -147,7 +147,7 @@ try {
         const response = await fetch(`${root}/api/${path}`, {
           method,
           headers: { "content-type": "application/json" },
-          body: body === undefined ? undefined : JSON.stringify(body),
+          body: body === undefined ? null : JSON.stringify(body),
         });
         assert(response.ok, `Fallback cleanup ${path}: ${response.status}`);
       };

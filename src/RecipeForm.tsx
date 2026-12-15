@@ -183,22 +183,22 @@ export function RecipeForm({
 }: {
   fullScreen: boolean;
   recipe: RecipeDraft;
-  meal?: MealDraft;
+  meal?: MealDraft | undefined;
   collections: readonly Collection[];
   groceries: readonly GroceryItem[];
   aisles: readonly string[];
   saveGrocery: (item: GroceryDraft) => Promise<boolean>;
-  recoverGrocery?: (id: string) => Promise<GroceryItem | undefined>;
-  warnings?: readonly string[];
+  recoverGrocery?: ((id: string) => Promise<GroceryItem | undefined>) | undefined;
+  warnings?: readonly string[] | undefined;
   busy: boolean;
   error: string;
   save: (recipe: RecipeDraft, meal?: MealDraft) => Promise<boolean>;
-  remove?: () => Promise<boolean>;
+  remove?: (() => Promise<boolean>) | undefined;
   /**
    * Shows the source link first and imports from it on Enter. Receives the imported draft, which
    * keeps this draft's collection when the page names none; the caller replaces this form with it.
    */
-  imported?: (recipe: RecipeDraft, warnings: readonly string[]) => void;
+  imported?: ((recipe: RecipeDraft, warnings: readonly string[]) => void) | undefined;
 }) {
   const [draft, setDraft] = useState<RecipeDraft>({
     ...recipe,
@@ -284,17 +284,16 @@ export function RecipeForm({
       ingredients: draft.ingredients.map((item, position) => (position === index ? ingredient : item)),
     });
 
-  const sectionRuns = draft.ingredients.reduce<{ id: number; section?: string; indices: number[] }[]>(
-    (runs, item, index) => {
-      const last = runs.at(-1);
+  const sectionRuns = draft.ingredients.reduce<
+    { id: number; section?: string | undefined; indices: number[] }[]
+  >((runs, item, index) => {
+    const last = runs.at(-1);
 
-      if (last && last.id === runIds[index]) last.indices.push(index);
-      else runs.push({ id: runIds[index], section: item.section, indices: [index] });
+    if (last && last.id === runIds[index]) last.indices.push(index);
+    else runs.push({ id: runIds[index], section: item.section, indices: [index] });
 
-      return runs;
-    },
-    [],
-  );
+    return runs;
+  }, []);
 
   // Ingredient changes that add, remove, or regroup rows keep section ids aligned with them.
   const setIngredients = (ingredients: IngredientDraft[], ids: number[]) => {

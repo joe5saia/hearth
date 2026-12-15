@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, expectTypeOf, it } from "vitest";
 import { convertV4MiniflareOptions } from "miniflare";
-import { TestWorker as Miniflare } from "./fixtures/test-worker";
+import { TestWorker as Miniflare, type JsonBody } from "./fixtures/test-worker";
 import { rolldown } from "rolldown";
 import { readFile, readdir } from "node:fs/promises";
 import { createHash, createHmac } from "node:crypto";
@@ -915,7 +915,7 @@ describe("real Worker with disposable SQLite D1", () => {
   });
 
   it("rejects stale, missing, creation-conflicting and deleted-version writes for every structural resource", async () => {
-    const raw = (path: string, method: string, input: typeof Schema.Json.Type) =>
+    const raw = (path: string, method: string, input: JsonBody) =>
       worker.dispatchFetch(`http://localhost/api/${path}`, {
         method,
         headers: { "Content-Type": "application/json" },
@@ -996,7 +996,7 @@ describe("real Worker with disposable SQLite D1", () => {
         const unguardedDelete = await worker.dispatchFetch(`http://localhost/api/${resource}/${fixture.id}`, {
           method: "DELETE",
           headers: { "Content-Type": "application/json" },
-          body,
+          body: body ?? null,
         });
 
         expect(unguardedDelete.status).toBe(409);
@@ -1043,7 +1043,7 @@ describe("real Worker with disposable SQLite D1", () => {
   });
 
   it("merges note-only intent with newer meal structure and never resurrects deleted meals or shopping lists", async () => {
-    const raw = (path: string, method: string, input: typeof Schema.Json.Type) =>
+    const raw = (path: string, method: string, input: JsonBody) =>
       worker.dispatchFetch(`http://localhost/api/${path}`, {
         method,
         headers: { "Content-Type": "application/json" },
@@ -1581,7 +1581,7 @@ describe("real Worker with disposable SQLite D1", () => {
     }
   });
   it("builds a persistent manual grocery list independently of recipes and meal scales", async () => {
-    const put = async (path: string, value: typeof Schema.Json.Type) => {
+    const put = async (path: string, value: JsonBody) => {
       expect((await send(path, "PUT", JSON.stringify(value))).status).toBe(200);
     };
 
@@ -1751,9 +1751,9 @@ describe("real Worker with disposable SQLite D1", () => {
   });
 
   it("does not revive list membership after a late list write and same-ID product recreation", async () => {
-    const put = (path: string, value: typeof Schema.Json.Type) => send(path, "PUT", JSON.stringify(value));
+    const put = (path: string, value: JsonBody) => send(path, "PUT", JSON.stringify(value));
 
-    const post = (path: string, value: typeof Schema.Json.Type) => send(path, "POST", JSON.stringify(value));
+    const post = (path: string, value: JsonBody) => send(path, "POST", JSON.stringify(value));
 
     const product = {
       id: 'late-"rice\\雪',
@@ -1773,9 +1773,9 @@ describe("real Worker with disposable SQLite D1", () => {
         .bind(groceryId)
         .first();
 
-    const add = (items: typeof Schema.Json.Type) => post("shopping-lists/late/items", { items });
+    const add = (items: JsonBody) => post("shopping-lists/late/items", { items });
 
-    const patch = (value: typeof Schema.Json.Type, groceryId = product.id) =>
+    const patch = (value: JsonBody, groceryId = product.id) =>
       send(`shopping-lists/late/items/${encodeURIComponent(groceryId)}`, "PATCH", JSON.stringify(value));
 
     expect((await put("shopping-lists", { id: "late", date: "2026-09-26", label: "" })).status).toBe(200);
@@ -1894,7 +1894,7 @@ describe("real Worker with disposable SQLite D1", () => {
   });
 
   it("persists groceries, exact links, backfill, ordering and deletion guards", async () => {
-    const put = (path: string, value: typeof Schema.Json.Type) => send(path, "PUT", JSON.stringify(value));
+    const put = (path: string, value: JsonBody) => send(path, "PUT", JSON.stringify(value));
 
     const state = async () =>
       Schema.decodeUnknownSync(HouseholdSchema)(
@@ -1992,7 +1992,7 @@ describe("real Worker with disposable SQLite D1", () => {
     expect((await state()).groceries).toHaveLength(1);
   });
   it("deletes linked products atomically from every list without losing recipe data or unrelated list membership", async () => {
-    const put = (path: string, value: typeof Schema.Json.Type) => send(path, "PUT", JSON.stringify(value));
+    const put = (path: string, value: JsonBody) => send(path, "PUT", JSON.stringify(value));
 
     const state = async () =>
       Schema.decodeUnknownSync(HouseholdSchema)(
@@ -2123,7 +2123,7 @@ describe("real Worker with disposable SQLite D1", () => {
     }
   });
   it("renames whole aisles atomically while preserving route and list membership", async () => {
-    const put = (path: string, value: typeof Schema.Json.Type) => send(path, "PUT", JSON.stringify(value));
+    const put = (path: string, value: JsonBody) => send(path, "PUT", JSON.stringify(value));
 
     const state = async () =>
       Schema.decodeUnknownSync(HouseholdSchema)(
@@ -3191,7 +3191,7 @@ describe("real Worker with disposable SQLite D1", () => {
         await (await worker.dispatchFetch("http://localhost/api/household")).json(),
       );
 
-    const quickAdd = (value: typeof Schema.Json.Type) => send("shopping-items", "PUT", JSON.stringify(value));
+    const quickAdd = (value: JsonBody) => send("shopping-items", "PUT", JSON.stringify(value));
 
     for (const id of ["quick", "other"])
       expect(
@@ -3480,7 +3480,7 @@ describe("real Worker with disposable SQLite D1", () => {
         .status,
     ).toBe(200);
 
-    const add = (items: typeof Schema.Json.Type, listId = "list") =>
+    const add = (items: JsonBody, listId = "list") =>
       send(`shopping-lists/${listId}/items`, "POST", JSON.stringify({ items }));
 
     const rows = async () =>
@@ -3610,7 +3610,7 @@ describe("real Worker with disposable SQLite D1", () => {
     ).toEqual({ count: 0 });
     expect(await db.prepare("SELECT count(*) AS count FROM shopping_lists").first()).toEqual({ count: 1 });
 
-    const rejected: (typeof Schema.Json.Type)[] = [
+    const rejected: JsonBody[] = [
       [{ groceryId: "f", packages: 8, replace: true }, { groceryId: "unknown" }],
       [
         { groceryId: "f", packages: 8, replace: true },
@@ -3686,8 +3686,7 @@ describe("real Worker with disposable SQLite D1", () => {
         )
         .first<{ checked: number; packages: number; checkedAt: string | null; addedAt: string }>();
 
-    const patch = (value: typeof Schema.Json.Type) =>
-      send("shopping-lists/list/items/milk", "PATCH", JSON.stringify(value));
+    const patch = (value: JsonBody) => send("shopping-lists/list/items/milk", "PATCH", JSON.stringify(value));
 
     const added = await row();
     expect(added).toMatchObject({ checked: 0, packages: 2, checkedAt: null });
@@ -3709,12 +3708,7 @@ describe("real Worker with disposable SQLite D1", () => {
     expect((await patch({ packages: 3 })).status).toBe(200);
     expect(await row()).toMatchObject({ checked: 0, packages: 3, checkedAt: null });
 
-    const invalid: (typeof Schema.Json.Type)[] = [
-      { checked: 2 },
-      { packages: 0 },
-      { packages: 1.5 },
-      { packages: 1_000_001 },
-    ];
+    const invalid: JsonBody[] = [{ checked: 2 }, { packages: 0 }, { packages: 1.5 }, { packages: 1_000_001 }];
 
     for (const value of invalid) expect((await patch(value)).status).toBe(400);
     expect(await row()).toMatchObject({ checked: 0, packages: 3 });
@@ -4486,14 +4480,22 @@ describe("real Worker with disposable SQLite D1", () => {
       expect(forged.status).toBe(403);
     }
 
-    const sign = (claims: JWTPayload, key = signingKey) =>
-      new SignJWT({
-        iss: "https://saiaai.cloudflareaccess.com",
-        aud: ["test-hearth"],
-        sub: "test-user",
-        exp: Math.floor(Date.now() / 1000) + 300,
-        ...claims,
-      })
+    // An `undefined` claim removes the default, so `{ exp: undefined }` signs a token without an expiry.
+    const sign = (
+      claims: { readonly [Claim in keyof JWTPayload]?: JWTPayload[Claim] | undefined },
+      key = signingKey,
+    ) =>
+      new SignJWT(
+        Object.fromEntries(
+          Object.entries({
+            iss: "https://saiaai.cloudflareaccess.com",
+            aud: ["test-hearth"],
+            sub: "test-user",
+            exp: Math.floor(Date.now() / 1000) + 300,
+            ...claims,
+          }).filter(([, value]) => value !== undefined),
+        ),
+      )
         .setProtectedHeader({ alg: "RS256", kid: "test-key" })
         .sign(key);
 

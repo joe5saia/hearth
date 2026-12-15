@@ -36,13 +36,14 @@ export type Route = {
   sort: RecipeSort;
   search: string;
   /** Selected shopping list ID; omitted means the default list for today. */
-  list?: string;
-  scale?: number;
-  view?: View;
-  id?: string;
-  meal?: string;
-  recipe?: string;
-  date?: string;
+  list?: string | undefined;
+  // `undefined` clears a field when a partial route is merged into the current one.
+  scale?: number | undefined;
+  view?: View | undefined;
+  id?: string | undefined;
+  meal?: string | undefined;
+  recipe?: string | undefined;
+  date?: string | undefined;
 };
 
 const pages: readonly Page[] = ["plan", "recipes", "shopping", "groceries", "messages"];

@@ -151,7 +151,7 @@ export async function checkHousehold(rpc: (method: string, params?: { name: stri
   ]) assert.ok(collections.collections.some((saved) => saved.id === collection.id && saved.name === collection.name), "Default collection remains available alongside eval fixtures");
   const tag = `Evaluation ${Date.now()}`;
   const fixture = (i: number) => ({ title: `${tag} ${String(i).padStart(2, "0")}`, servings: 3, minutes: 24 + i, category: "Vegetarian", ingredients: [{ name: "Chickpeas", quantity: 1.5, unit: "can" }, { name: "Lemon", quantity: 0.5, unit: "each" }], instructions: ["Rinse chickpeas.", "Mix with lemon."] });
-  const withoutRevision = <T extends { readonly revision?: string }>({ revision: _revision, ...value }: T) => value;
+  const withoutRevision = <T extends { readonly revision?: string | undefined }>({ revision: _revision, ...value }: T) => value;
   // Exercise real AI through the same OAuth token before adding bulk unlinked fixtures.
   async function liveMatching() {
     const { grocery: onion } = await call("save_grocery", { expectedRevision: null, name: "White onion", url: "", aisle: "Produce", quantity: 1, unit: "each", aliases: [] });

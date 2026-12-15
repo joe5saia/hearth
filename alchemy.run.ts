@@ -24,10 +24,10 @@ export const Database = Cloudflare.D1.Database(
   Effect.gen(function* () {
     const { dev } = yield* AlchemyContext;
 
-    return {
-      migrations: "./migrations",
-      importFiles: dev ? yield* Effect.promise(localImportFiles) : undefined,
-    };
+    // An empty fixture database imports no files.
+    return dev
+      ? { migrations: "./migrations", importFiles: (yield* Effect.promise(localImportFiles)) ?? [] }
+      : { migrations: "./migrations" };
   }),
 );
 
@@ -110,8 +110,8 @@ export const Website = Cloudflare.Worker(
 
     return {
       main: workerRuntime.main,
-      access,
-      domain: dev ? undefined : "hearth.joesaia.trade",
+      // Production only: the household Access gate and the public domain.
+      ...(access && { access, domain: "hearth.joesaia.trade" }),
       compatibility: {
         date: workerRuntime.compatibilityDate,
         flags: ["global_fetch_strictly_public"],

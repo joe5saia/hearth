@@ -31,7 +31,7 @@ const household = async () => {
   assert(Schema.is(HouseholdSchema)(data), "Expected a valid household snapshot");
   return data;
 };
-const withoutRevision = <T extends { readonly revision?: string }>({ revision: _revision, ...value }: T) => value;
+const withoutRevision = <T extends { readonly revision?: string | undefined }>({ revision: _revision, ...value }: T) => value;
 // Cleanup restores all domain content, not the write tokens rotated by the demo.
 const householdContent = (state: Household) => ({ ...state,
   recipes: state.recipes.map(withoutRevision), meals: state.meals.map(withoutRevision),
@@ -577,7 +577,7 @@ try {
       const response = await fetch(`${root}/api/${path}`, {
         method,
         headers: { "content-type": "application/json" },
-        body: body === undefined ? undefined : JSON.stringify(body),
+        body: body === undefined ? null : JSON.stringify(body),
       });
       assert(response.ok, `Cleanup ${method} ${path}: ${response.status}`);
     };

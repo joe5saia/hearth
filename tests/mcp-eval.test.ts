@@ -36,8 +36,18 @@ const claims = {
   token_use: "exchanged",
 };
 
-const sign = (overrides: JWTPayload = {}, key = signingKey) =>
-  new SignJWT({ ...claims, exp: Math.floor(Date.now() / 1000) + 600, ...overrides })
+// An `undefined` override removes the claim, so `{ exp: undefined }` signs a token without an expiry.
+const sign = (
+  overrides: { readonly [Claim in keyof JWTPayload]?: JWTPayload[Claim] | undefined } = {},
+  key = signingKey,
+) =>
+  new SignJWT(
+    Object.fromEntries(
+      Object.entries({ ...claims, exp: Math.floor(Date.now() / 1000) + 600, ...overrides }).filter(
+        ([, value]) => value !== undefined,
+      ),
+    ),
+  )
     .setProtectedHeader({ alg: "RS256", kid: "amp-test" })
     .sign(key);
 

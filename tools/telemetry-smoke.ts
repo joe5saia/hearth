@@ -44,7 +44,7 @@ const ExportEventSchema = Schema.Struct({
   version: Schema.String,
 });
 const acceptedEvents: (typeof ExportEventSchema.Type)[] = [];
-const acceptedSpans: { traceId: string; spanId: string; name: string; parentSpanId?: string }[] = [];
+const acceptedSpans: { traceId: string; spanId: string; name: string; parentSpanId?: string | undefined }[] = [];
 const deliveries: { signal: string; status: number; accepted: number; rejected: number }[] = [];
 const session = `telemetry-${process.pid}`;
 const browser = async (...args: string[]) => (await run("agent-browser", ["--session", session, ...args], { timeout: 90000 })).stdout.trim();
@@ -140,7 +140,7 @@ const server = createServer(async (request, response) => {
       }
       const headers = new Headers();
       for (const [key, value] of Object.entries(request.headers)) if (typeof value === "string") headers.set(key, value);
-      const result = await worker.dispatchFetch(`http://${request.headers.host}${path}`, { method: request.method, headers: Array.from(headers), body: chunks.length ? Buffer.concat(chunks) : undefined });
+      const result = await worker.dispatchFetch(`http://${request.headers.host}${path}`, { method: request.method ?? "GET", headers: Array.from(headers), body: chunks.length ? Buffer.concat(chunks) : null });
       const outgoing = new Headers(Array.from(result.headers));
       if (!ingestionEnabled) outgoing.set("X-Hearth-Telemetry", "0");
       response.writeHead(result.status, Object.fromEntries(outgoing));

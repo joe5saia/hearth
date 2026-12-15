@@ -14,7 +14,7 @@ const session = `deletion-${process.pid}`;
 const browser = (...args: string[]) => execFileSync("agent-browser", ["--session", session, ...args], { encoding: "utf8", timeout: 90_000 }).trim();
 const request = async (path: string, method = "GET", body?: RecipeDraft | MealDraft) => {
   // Fixture resets intentionally use current tokens; browser deletion remains under test.
-  let payload = body ? JSON.stringify(body) : undefined;
+  let payload = body ? JSON.stringify(body) : null;
   const resource = path.split("/")[0];
   if ((method === "PUT" || method === "DELETE") && (resource === "recipes" || resource === "meals")) {
     const current = await household();

@@ -132,9 +132,15 @@ type Modal =
   | { kind: "grocery"; item: GroceryDraft; addToList?: boolean }
   | { kind: "collection"; collection: Collection }
   | { kind: "meal"; meal: MealDraft }
-  | { kind: "recipe"; recipe: Recipe; meal?: MealDraft; returnToMeal?: boolean }
+  | { kind: "recipe"; recipe: Recipe; meal?: MealDraft | undefined; returnToMeal?: boolean }
   | { kind: "import" }
-  | { kind: "editor"; recipe: RecipeDraft; meal?: MealDraft; isNew?: boolean; warnings?: readonly string[] };
+  | {
+      kind: "editor";
+      recipe: RecipeDraft;
+      meal?: MealDraft | undefined;
+      isNew?: boolean;
+      warnings?: readonly string[];
+    };
 
 const emptyHousehold: Household = {
   collections: [],
