@@ -1,25 +1,25 @@
 # Coding standards
 
 Adapted from [cf-workflow-pool coding standards](https://github.com/dmmulroy/cf-workflow-pool/blob/main/docs/coding-standards.md)
-for Hearth's TypeScript, React, Effect, D1, and Cloudflare Workers architecture.
+for Hearth's TypeScript, Effect UI, D1, and Cloudflare Workers architecture.
 The source project's monorepo, Effect HTTP API/OpenAPI generation, Option-only
 representation, and Durable Object service conventions do not apply to this app.
 
 ## Ownership and composition
 
-- `src/main.tsx` composes the React website. Components own browser interaction;
+- `src/main.ts` mounts the Effect UI website. Components own browser interaction;
   `src/domain.ts` owns household schemas and pure domain rules.
 - The website has two UI families. `src/device.ts` picks desktop for a hover-capable fine
   pointer and touch for everything else, including iPad at any orientation; window width
-  does not decide it, and it is fixed for the page load. `useHearth` in `src/App.tsx` owns
-  household state, routing, writes, and every action, and both families render from it.
-  Presentation belongs to the family: `src/desktop/` (`DesktopApp`, `DesktopShell`, the
-  pages, `HeaderActions`, `Dialogs`, and `desktop.css`) for desktop, and `src/touch/` for
-  iPad and iPhone. Change a desktop workflow's layout there, with styles scoped to
-  `:root[data-device="desktop"]`, so iPad and iPhone stay unchanged. Shared widgets and
-  forms in `src/` (such as `MealCard`, `RecipeForm`, `ShoppingItems`) are building blocks
-  either family may use or replace with its own. Add behavior to `useHearth`, not to a view,
-  so both families keep it.
+  does not decide it, and it is fixed for the page load. The `Hearth` provider in
+  `src/ui/Hearth.ts` owns shared household state, routing and writes. Both families
+  render from it. Keep drafts in the component that edits them. Put family-specific
+  presentation beside the relevant view in `src/ui/`, and scope desktop styles to
+  `:root[data-device="desktop"]` in `src/desktop/desktop.css`.
+- Keep views pure. Use Commands for requests and browser actions, Subscriptions for
+  ongoing events and Mounts for DOM work tied to an element's lifetime. Provide the
+  services a component needs at its composition root. The hash router owns browser
+  history; only saved state belongs in `src/navigation.ts`.
 - `src/server.ts` and `src/mcp-worker.ts` are separate transport/authentication
   composition roots. Share household operations through `recipes.ts`, `groceries.ts`,
   `household.ts`, and matching modules; do not route one Worker through the other's
@@ -112,7 +112,7 @@ Rules:
 
 This project's conventions above take precedence over the skill, so these are not gaps: no
 `Context.Service`/Layer wrappers for household modules, Worker `env` bindings instead of `Config`, Zod
-in `tools/` and `tests/`, and Promise-based browser code.
+in `tools/` and `tests/`, and Promise-based adapters at browser API boundaries.
 
 ## Public contracts and documentation
 
@@ -129,18 +129,6 @@ when maintenance depends on an unobvious invariant, tradeoff, lifetime, or safet
 Use durable domain vocabulary, not ticket names or migration planning language.
 For framework default configuration objects, document the exported composition/config
 and public callbacks where they define a runtime contract.
-
-The move of the website from React to Effect UI is the one exception to the rule against
-migration planning language. A `// MIGRATION(effect-ui/<topic>): <what must hold>. <strategy>.`
-comment, placed above the declaration's JSDoc, records the behavior the Effect UI version must
-keep and the agreed way to keep it. List them with `rg 'MIGRATION\(effect-ui/'`, and remove a
-marker in the change that migrates its code. Topics: `routing` (links become `#/plan?…` under
-Effect UI's hash router; old links still open), `state` (`useHearth` becomes a root provider),
-`shopping-queue` (ordered writes and stale-read guards), `dom-timing` (measuring and scrolling
-move to mounts), `drag` (hand-written gestures stay), `dialog` (plain modal `<dialog>`, no
-portal), `user-gesture` (sound, sharing, storage), `controlled-dom` (menus, selection, form
-fields), `markup` (identical tags and classes, same lucide icons), and `cutover` (built beside
-React behind `?ui=effect`, then React is removed).
 
 ## Shared mutable state
 

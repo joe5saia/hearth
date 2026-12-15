@@ -116,7 +116,7 @@ try {
     await pause(450);
   }
   async function nav(name: string) {
-    await click(page.locator(`nav a[href="#${name}"]`));
+    await click(page.locator(`nav a[href="#/${name}"]`));
     await page.locator(".topbar h1").waitFor();
   }
   async function menu(name: string) {
@@ -163,7 +163,7 @@ try {
 
   try {
     started = Date.now();
-    await page.goto(`${root}/#plan`);
+    await page.goto(`${root}/#/plan`);
     await page.locator(".calendar").first().waitFor();
     assert(await page.evaluate(() => matchMedia("(pointer: coarse)").matches));
     await chapter(

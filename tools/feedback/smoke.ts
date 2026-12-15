@@ -38,7 +38,7 @@ try {
     const submissions: unknown[] = [];
     page.on("pageerror", (error: Error) => errors.push(error.message));
     page.on("request", request => { if (new URL(request.url()).pathname === "/api/feedback") submissions.push(request.postDataJSON()); });
-    await page.goto(`${url}/?source=feedback-smoke&access_token=disposable-query-credential#shopping?mode=arrange`);
+    await page.goto(`${url}/?source=feedback-smoke&access_token=disposable-query-credential#/shopping?mode=arrange`);
     await page.getByRole("heading", { name: "Shopping list", exact: true }).waitFor();
     await page.getByLabel("Page options", { exact: true }).waitFor();
     // The header precedes household hydration, which canonicalizes the initial route.
@@ -78,7 +78,7 @@ try {
     await field.press("Escape");
     await page.waitForFunction(() => !document.querySelector("dialog"));
     await page.evaluate(() => sessionStorage.removeItem("hearth-feedback-draft"));
-    await page.goto(`${url}/#groceries?search=Bearer+disposable-search-credential`);
+    await page.goto(`${url}/#/groceries?search=Bearer+disposable-search-credential`);
     await open();
     await field.fill("Privacy check, not submitted");
     const privateSearchStorage = await page.evaluate(() => sessionStorage.getItem("hearth-feedback-draft"));
@@ -88,7 +88,7 @@ try {
     assert.equal(privateSearchDraft.context.page.view.search, "[redacted]");
     assert(!JSON.stringify(privateSearchRaw).includes("disposable-search-credential"), "Structured search cannot reintroduce a redacted credential");
     await field.press("Escape");
-    await page.goto(`${url}/?source=feedback-smoke#shopping?mode=arrange`);
+    await page.goto(`${url}/?source=feedback-smoke#/shopping?mode=arrange`);
     await page.evaluate(ticket => {
       if (ticket) sessionStorage.setItem("hearth-feedback-draft", JSON.stringify(ticket));
       else sessionStorage.removeItem("hearth-feedback-draft");
@@ -137,7 +137,7 @@ try {
     assert(actionBounds.height >= 44);
     assert(actionBounds.y >= dialogBounds.y && actionBounds.y + actionBounds.height <= dialogBounds.y + dialogBounds.height, "New-ticket action is reachable inside the scrollable dialog");
     await page.screenshot({ path: `${artifacts}/feedback-${name}-error.png` });
-    await page.goto(`${url}/#shopping`);
+    await page.goto(`${url}/#/shopping`);
     await page.locator(".shopping-layout").waitFor();
     await page.reload();
     await open();

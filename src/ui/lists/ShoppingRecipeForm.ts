@@ -1,0 +1,475 @@
+import { Schema } from "effect";
+import { Component, UiSchema } from "effect/ui";
+import { Html, HtmlCommand } from "effect/ui/html";
+import {
+  addDays,
+  displayAmount,
+  GroceryId,
+  type Ingredient,
+  PackageCountSchema,
+  type ShoppingAddition,
+  ShoppingListSchema,
+  type ShoppingSource,
+  weekStart,
+} from "../../domain";
+import { matchGrocery } from "../../groceries";
+import { ingredientTotals } from "../../ingredient-totals";
+import { Action, type Builder, currentList, State } from "../State";
+import { listName, textRuns } from "./format";
+
+const Message = UiSchema.TaggedEnum({
+  ChangedRecipe: { key: Schema.String, checked: Schema.Boolean },
+  ChangedItem: { id: GroceryId, checked: Schema.Boolean, conflict: Schema.Boolean },
+  ChangedPackages: { id: GroceryId, value: Schema.String },
+  UnselectedRecipes: {},
+  UnselectedItems: { ids: Schema.Array(GroceryId) },
+  ChangedStep: { reviewing: Schema.Boolean },
+  Submitted: { action: Action },
+  Canceled: {},
+});
+
+const StepHeading = Html.ref("ShoppingRecipeStep", "h3");
+
+const focusHeading = HtmlCommand.focus(StepHeading, () => Component.noop);
+
+const weekDate = new Intl.DateTimeFormat("en-US", { weekday: "long", month: "long", day: "numeric" });
+
+const weekEndDate = new Intl.DateTimeFormat("en-US", {
+  weekday: "long",
+  month: "long",
+  day: "numeric",
+  year: "numeric",
+});
+
+function membership<A>(values: ReadonlySet<A>, value: A, included: boolean) {
+  const next = new Set(values);
+
+  if (included) next.add(value);
+  else next.delete(value);
+
+  return next;
+}
+
+const Form = Html.component({
+  name: "ShoppingRecipeForm",
+  props: Schema.Struct({
+    list: ShoppingListSchema,
+    data: State.fields.data,
+    busy: Schema.Boolean,
+    error: Schema.String,
+  }),
+  message: Message,
+  events: Action,
+  restore: false,
+  model: Schema.Struct({
+    selected: Schema.ReadonlySet(Schema.String),
+    reviewing: Schema.Boolean,
+    excluded: Schema.ReadonlySet(GroceryId),
+    updates: Schema.ReadonlySet(GroceryId),
+    packageCounts: Schema.ReadonlyMap(GroceryId, Schema.String),
+  }),
+}).make({
+  init: ($) =>
+    $.set({
+      selected: new Set<string>(),
+      reviewing: false,
+      excluded: new Set<GroceryId>(),
+      updates: new Set<GroceryId>(),
+      packageCounts: new Map<GroceryId, string>(),
+    }).run(focusHeading),
+  update: {
+    ChangedRecipe: ($, { key, checked }) =>
+      $.evolve({ selected: (current) => membership(current, key, checked) }),
+    ChangedItem: ($, { id, checked, conflict }) =>
+      conflict
+        ? $.evolve({ updates: (current) => membership(current, id, checked) })
+        : $.evolve({ excluded: (current) => membership(current, id, !checked) }),
+    ChangedPackages: ($, { id, value }) =>
+      $.evolve({ packageCounts: (current) => new Map(current).set(id, value) }),
+    UnselectedRecipes: ($) => $.evolve({ selected: new Set<string>() }),
+    UnselectedItems: ($, { ids }) => $.evolve({ excluded: (current) => new Set([...current, ...ids]) }),
+    ChangedStep: ($, { reviewing }) => $.evolve({ reviewing }).run(focusHeading),
+    Submitted: ($, { action }) => $.emit(action),
+    Canceled: ($) => $.emit(Action.Closed()),
+  },
+  view: (h, { selected, reviewing, excluded, updates, packageCounts }) => {
+    const {
+      data: { recipes, meals, groceries, shoppingItems },
+      list,
+      busy,
+      error,
+    } = h.props;
+
+    const plannedIds = new Set(meals.filter((meal) => meal.recipe).map((meal) => meal.recipeId));
+
+    const options = [
+      ...meals.flatMap((meal) =>
+        meal.recipe
+          ? [{ key: JSON.stringify(["meal", meal.id]), meal, recipe: meal.recipe, date: meal.date }]
+          : [],
+      ),
+      ...recipes
+        .filter((recipe) => !plannedIds.has(recipe.id))
+        .map((recipe) => ({
+          key: JSON.stringify(["recipe", recipe.id]),
+          meal: undefined,
+          recipe,
+          date: "",
+        })),
+    ].sort((a, b) => b.date.localeCompare(a.date));
+
+    const weeks = new Map<string, typeof options>();
+
+    for (const option of options) {
+      const start = option.date ? weekStart(option.date) : "";
+      const group = weeks.get(start);
+
+      if (group) group.push(option);
+      else weeks.set(start, [option]);
+    }
+
+    const chosen = options.filter((option) => selected.has(option.key));
+
+    const linked = ingredientTotals({
+      recipes: chosen.flatMap(({ recipe, meal }) => (meal ? [] : [recipe])),
+      meals: chosen.flatMap(({ meal }) => (meal ? [meal] : [])),
+      groceries,
+    }).flatMap((row) => (row.grocery ? [{ ...row, item: row.grocery }] : []));
+
+    type Row = (typeof linked)[number];
+
+    const entries = new Map(
+      shoppingItems.filter((entry) => entry.listId === list.id).map((entry) => [entry.groceryId, entry]),
+    );
+
+    const countFor = (row: Row) =>
+      packageCounts.get(row.item.id) ??
+      (row.packages === null ? (entries.get(row.item.id)?.packages.toString() ?? "") : String(row.packages));
+
+    const missing: Row[] = [];
+    const conflicts: Row[] = [];
+    const same: Row[] = [];
+
+    for (const row of linked) {
+      const entry = entries.get(row.item.id);
+
+      if (!entry) missing.push(row);
+      else if (entry.checked || (row.packages !== null && row.packages !== entry.packages))
+        conflicts.push(row);
+      else same.push(row);
+    }
+
+    const toAdd = [
+      ...missing.filter(
+        (row) => !excluded.has(row.item.id) && !(countFor(row).trim() && Number(countFor(row)) === 0),
+      ),
+      ...conflicts.filter((row) => updates.has(row.item.id)),
+    ].map((row) => ({ id: row.item.id, packages: Number(countFor(row)) }));
+
+    const invalidCounts = new Set(
+      toAdd.flatMap(({ id, packages }) => (Schema.is(PackageCountSchema)(packages) ? [] : [id])),
+    );
+
+    const linkedId = (ingredient: Ingredient) =>
+      ingredient.groceryItemId === undefined
+        ? matchGrocery(ingredient.name, groceries)?.id
+        : ingredient.groceryItemId;
+
+    const isLinked = (ingredient: Ingredient) => {
+      const id = linkedId(ingredient);
+
+      return groceries.some((grocery) => grocery.id === id);
+    };
+
+    const unlinked = chosen
+      .flatMap(({ recipe }) => recipe.ingredients)
+      .filter((item) => !isLinked(item)).length;
+
+    const needsLinking = chosen.filter(({ recipe }) => recipe.ingredients.some((item) => !isLinked(item)));
+
+    const linkingHelp = needsLinking.some(({ meal }) => meal)
+      ? needsLinking.some(({ meal }) => !meal)
+        ? "Use Edit meal for planned meals and Edit recipe for unplanned recipes to link these ingredients."
+        : "Open Edit meal to link these ingredients."
+      : "Open Edit recipe to link these ingredients.";
+
+    const blockedReason = busy
+      ? "Adding items. Please wait."
+      : reviewing
+        ? !toAdd.length
+          ? "Select at least one item with a quantity greater than zero to add."
+          : invalidCounts.size
+            ? "Enter a whole-number quantity from 1 to 1,000,000 for each highlighted item, or unselect it. Use 0 to skip an item."
+            : ""
+        : !selected.size
+          ? "Select at least one recipe to review its items."
+          : !linked.length
+            ? `No linked grocery items. ${linkingHelp}`
+            : "";
+
+    const submit = () => {
+      if (blockedReason) return;
+
+      if (!reviewing) return Message.ChangedStep({ reviewing: true });
+
+      const sourcesFor = (id: GroceryId): ShoppingSource[] =>
+        chosen
+          .filter(({ recipe }) => recipe.ingredients.some((ingredient) => linkedId(ingredient) === id))
+          .map(({ recipe, meal }) =>
+            meal ? { title: recipe.title, mealId: meal.id, date: meal.date } : { title: recipe.title },
+          );
+
+      // Only explicitly selected conflicts are reset. Matching rows gain sources without changing counts.
+      const additions: ShoppingAddition[] = [
+        ...toAdd.map(({ id, packages }) => ({
+          groceryId: id,
+          packages,
+          sources: sourcesFor(id),
+          checked: 0 as const,
+          replace: entries.has(id),
+        })),
+        ...same.map(({ item }) => ({ groceryId: item.id, sources: sourcesFor(item.id) })),
+      ];
+
+      return Message.Submitted({ action: Action.AddedFromMeals({ list, additions }) });
+    };
+
+    const reviewItem = (row: Row) => {
+      const { item } = row;
+      const entry = entries.get(item.id);
+      const checked = entry ? updates.has(item.id) : !excluded.has(item.id);
+
+      return h.div
+        .key(item.id)
+        .class("shopping-review-item", !!entry && "conflict", invalidCounts.has(item.id) && "needs-quantity")
+        .children(
+          h.label.class("shopping-recipe-option").children(
+            h.input
+              .attr("type", "checkbox")
+              .checked(checked)
+              .disabled(busy)
+              .on("input", ({ checked }) => Message.ChangedItem({ id: item.id, checked, conflict: !!entry })),
+            h.span(
+              h.strong(item.name),
+              entry &&
+                h.span
+                  .class("shopping-review-conflict small")
+                  .children(
+                    entry.checked
+                      ? "Already picked up on this list. Tick to put it back on as still needed."
+                      : `On this list as ${entry.packages}. Tick to change the count.`,
+                  ),
+              textRuns(h.span.class("small"), "Recipes need ", row.amounts.map(displayAmount).join(" + ")),
+              textRuns(h.span.class("muted small"), displayAmount(item), " per package"),
+            ),
+          ),
+          h.label.class("shopping-package-count").children(
+            "Packages to buy",
+            h.input
+              .attrs({
+                type: "number",
+                inputmode: "numeric",
+                min: "0",
+                max: "1000000",
+                step: "1",
+                required: "",
+                "aria-label": `Packages to buy for ${item.name}`,
+              })
+              .value(countFor(row))
+              .disabled(busy || !checked)
+              .on("input", ({ value }) => Message.ChangedPackages({ id: item.id, value })),
+          ),
+        );
+    };
+
+    const itemCount = `${toAdd.length} ${toAdd.length === 1 ? "item" : "items"}`;
+
+    return h.form
+      .class("modal-form shopping-recipe-form")
+      .on("submit", submit)
+      .children(
+        h.div.class("shopping-recipe-fields").children(
+          h.h3
+            .ref(StepHeading)
+            .attr("tabindex", "-1")
+            .children(reviewing ? "Review items" : "Choose recipes"),
+          h.div.class("shopping-recipe-selection").children(
+            h.button
+              .attr("type", "button")
+              .class("secondary")
+              .disabled(busy)
+              .on(
+                "click",
+                reviewing
+                  ? Message.UnselectedItems({ ids: missing.map((row) => row.item.id) })
+                  : Message.UnselectedRecipes(),
+              )
+              .children("Unselect all"),
+          ),
+          reviewing
+            ? [
+                textRuns(h.p.class("muted small shopping-target"), "Adding to ", listName(list)),
+                conflicts.length > 0 &&
+                  h.div
+                    .class("shopping-recipe-options")
+                    .attrs({ role: "group", "aria-label": "Already on this list" })
+                    .children(
+                      textRuns(
+                        h.h4.class("shopping-review-heading"),
+                        "Needs your decision · ",
+                        conflicts.length,
+                      ),
+                      conflicts.map(reviewItem),
+                    ),
+                h.div
+                  .class("shopping-recipe-options")
+                  .attrs({ role: "group", "aria-label": "Items to add" })
+                  .children(
+                    missing.length > 0 &&
+                      conflicts.length > 0 &&
+                      textRuns(h.h4.class("shopping-review-heading"), "New for this list · ", missing.length),
+                    missing.map(reviewItem),
+                    !missing.length &&
+                      h.p.class("muted").children("Everything from these meals is already on this list."),
+                  ),
+              ]
+            : h.div
+                .class("shopping-recipe-options")
+                .attrs({ role: "group", "aria-label": "Recipes to shop for" })
+                .children(
+                  [...weeks].map(([start, weekRecipes]) =>
+                    h.section
+                      .key(start)
+                      .class("shopping-recipe-week")
+                      .attr("aria-labelledby", `recipe-week-${start}`)
+                      .children(
+                        h.h4
+                          .class("shopping-recipe-week-heading")
+                          .attr("id", `recipe-week-${start}`)
+                          .children(
+                            h.span(
+                              start
+                                ? [
+                                    h.span(weekDate.format(new Date(`${start}T12:00:00`))),
+                                    textRuns(
+                                      h.span,
+                                      "– ",
+                                      weekEndDate.format(new Date(`${addDays(start, 6)}T12:00:00`)),
+                                    ),
+                                  ]
+                                : "Not yet planned",
+                            ),
+                          ),
+                        weekRecipes.map(({ key, recipe, meal }) =>
+                          h.label
+                            .key(key)
+                            .class("shopping-recipe-option")
+                            .children(
+                              h.input
+                                .attr("type", "checkbox")
+                                .checked(selected.has(key))
+                                .disabled(busy)
+                                .on("input", ({ checked }) => Message.ChangedRecipe({ key, checked })),
+                              h.span(
+                                h.strong(recipe.title),
+                                meal &&
+                                  textRuns(
+                                    h.span.class("muted small"),
+                                    meal.date,
+                                    " · ",
+                                    meal.slot,
+                                    " · ",
+                                    meal.scale,
+                                    "×",
+                                  ),
+                                textRuns(
+                                  h.span.class("muted small"),
+                                  recipe.ingredients.filter(isLinked).length,
+                                  " of ",
+                                  recipe.ingredients.length,
+                                  " ",
+                                  "ingredients linked",
+                                ),
+                              ),
+                            ),
+                        ),
+                      ),
+                  ),
+                  !options.length && h.p.class("muted").children("No recipes yet."),
+                ),
+          h.div
+            .class("shopping-recipe-preview")
+            .attr("aria-live", "polite")
+            .children(
+              textRuns(
+                h.strong,
+                reviewing ? toAdd.length : selected.size,
+                " ",
+                reviewing
+                  ? `${toAdd.length === 1 ? "item" : "items"} to add`
+                  : `selected · ${linked.length} linked ${linked.length === 1 ? "grocery" : "groceries"}`,
+              ),
+              reviewing &&
+                same.length > 0 &&
+                textRuns(
+                  h.p.class("muted"),
+                  same.length,
+                  " already on this list with the same count. Untick anything you already have at home.",
+                ),
+              unlinked > 0 &&
+                textRuns(
+                  h.p.class("muted"),
+                  unlinked,
+                  " unlinked ",
+                  unlinked === 1 ? "ingredient will" : "ingredients will",
+                  " be skipped.",
+                  " ",
+                  linkingHelp,
+                ),
+              selected.size > 0 && !linked.length && h.p.class("muted").children("No linked grocery items."),
+            ),
+          error && h.p.attr("role", "alert").class("form-error").children(error),
+        ),
+        h.div.class("form-actions").children(
+          blockedReason &&
+            h.p
+              .attrs({ id: "shopping-recipe-blocked", role: "status" })
+              .class("shopping-recipe-blocked muted small")
+              .children(blockedReason),
+          h.button
+            .attr("type", "button")
+            .class("secondary")
+            .disabled(busy)
+            .on("click", Message.Canceled())
+            .children("Cancel"),
+          reviewing &&
+            h.button
+              .key("back")
+              .attr("type", "button")
+              .class("secondary")
+              .disabled(busy)
+              .on("click", Message.ChangedStep({ reviewing: false }))
+              .children("Back"),
+          h.button
+            .key("submit")
+            .class("primary")
+            .disabled(!!blockedReason)
+            .attrs({
+              "aria-describedby": blockedReason ? "shopping-recipe-blocked" : undefined,
+              title: blockedReason || undefined,
+            })
+            .children(busy ? "Adding…" : reviewing ? `Add ${itemCount}` : "Review items"),
+        ),
+      );
+  },
+});
+
+/** Reviews scaled meal snapshots and unplanned recipes for the list selected on the shopping tab. */
+export function ShoppingRecipeForm(h: Builder, state: State) {
+  const list = currentList(state);
+  const { data, busy, error } = state;
+
+  if (!list) return h.text("");
+
+  return Form(h, { props: { list, data, busy, error }, onEmit: (action) => action });
+}

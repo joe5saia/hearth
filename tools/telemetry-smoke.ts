@@ -195,7 +195,7 @@ try {
   assert(member, "The sample list's first row must name a fixture grocery");
   await browser("open", "about:blank");
   await browser("set", "viewport", "1280", "900", "2");
-  await browser("open", `${url}/#shopping?list=sample-list`);
+  await browser("open", `${url}/#/shopping?list=sample-list`);
   await browser("wait", ".purchase-row");
   await browser("eval", `document.querySelector('.purchase-row').scrollIntoView({block:'center',behavior:'instant'}); true`);
   await browser("eval", `new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -276,9 +276,9 @@ try {
   await browser("wait", "--fn", "!document.querySelector('.shopping-save-status')");
   assert.equal(await membership(), true);
   await browser("eval", "window.dispatchEvent(new ErrorEvent('error', {message:'PRIVATE-ERROR-NEVER-EXPORT', filename:'https://private.example/path'})); window.dispatchEvent(new PromiseRejectionEvent('unhandledrejection', {promise:Promise.resolve(),reason:new Error('PRIVATE-REJECTION-NEVER-EXPORT')})); const start=performance.now();while(performance.now()-start<100){}; true");
-  await browser("click", 'aside nav a[href="#recipes"]');
+  await browser("click", 'aside nav a[href="#/recipes"]');
   await waitFor(() => events.some(event => event.event === "browser_frames" && event.page === "recipes" && event.phase === "navigation"), "recipe browsing attributed to the new page");
-  await browser("open", `${url}/#plan`);
+  await browser("open", `${url}/#/plan`);
   await browser("wait", ".meal-photo");
   await browser("find", "first", ".meal-photo", "click");
   await browser("wait", "dialog[open]");
@@ -301,7 +301,7 @@ try {
   }
   // Fault/disabled phases remain local: do not manufacture outages or alter live Axiom resources.
   ingestionStatus = 503;
-  await browser("open", `${url}/#shopping`);
+  await browser("open", `${url}/#/shopping`);
   await browser("set", "viewport", "390", "844", "2");
   await browser("wait", ".extra-form");
   await submitExtra("Private ingestion outage success");
@@ -310,7 +310,7 @@ try {
   await waitFor(() => events.some(event => event.event === "browser_mutation" && event.device === "narrow" && event.outcome === "success"), "narrow-screen browser measurements exported during ingestion failure");
   console.log("PASS ingestion outage does not break UI saves or persisted state");
   ingestionEnabled = false;
-  await browser("open", `${url}/#shopping`);
+  await browser("open", `${url}/#/shopping`);
   await browser("wait", ".extra-form");
   const before = events.filter(event => String(event.event).startsWith("browser_")).length;
   await submitExtra("Private disabled telemetry success");

@@ -71,7 +71,7 @@ output argument it prints a temporary report path.
 GNU `time` must be installed at `/usr/bin/time`; macOS needs that harness adjustment.
 
 The task **temporarily appends to six existing source files** and creates two
-reserved probe paths (`src/__tsrs_pilot__.tsx`, `tools/__tsrs_pilot__.ts`). It refuses
+reserved probe paths (`src/__tsrs_pilot__.ts`, `tools/__tsrs_pilot__.ts`). It refuses
 to overwrite existing probes. `finally` restores original bytes and deletes probes
 on ordinary failures; signals and power loss may bypass cleanup. Inspect the diff
 after any interrupted run. It is a compiler integration experiment, not an added
@@ -119,7 +119,8 @@ remain significant. Matching library names do **not** establish matching content
 `skipLibCheck` remains enabled. Coverage includes transitive imports, not just
 the tsconfig's initial include set or the tracked-file inventory.
 
-All ten control scenarios passed their diagnostic and accept/reject assertions:
+The current pilot checks the Effect UI entrypoint and a typed button instead of JSX. The original
+pilot below used React. All ten original scenarios passed their diagnostic and accept/reject assertions:
 
 - Independent string-to-number errors in domain, React entrypoint, Worker server,
   API integration tests, Vite config, and the included MCP Preview tool: each

@@ -50,7 +50,7 @@ const cleanup = async () => {
 
 try {
   await mkdir(".amp/in/artifacts", { recursive: true });
-  browser("open", `${url}/#recipes`);
+  browser("open", `${url}/#/recipes`);
   browser("set", "viewport", "1280", "900", "2");
   const date = Schema.decodeUnknownSync(DateSchema)(JSON.parse(browser("eval", "(() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; })()")));
   for (const resource of ["recipes", "meals"] as const) {
@@ -65,7 +65,7 @@ try {
           await request(resource, "PUT", { id: mealId, recipeId: null, date, slot: "Dinner", scale: 1, note });
         }
       }
-      browser("open", `${url}/#${resource === "recipes" ? "recipes" : "plan"}`);
+      browser("open", `${url}/#/${resource === "recipes" ? "recipes" : "plan"}`);
       browser("reload");
       browser("wait", "--text", "Deletion variant target");
       // Observe requests without replacing fetch or mocking any boundary.
@@ -101,8 +101,8 @@ try {
   const before = await household();
   const planned = before.meals.find(item => item.id === id);
   assert(planned?.recipe);
-  const detailUrl = `${url}/#plan?view=recipe&id=${encodeURIComponent(id)}&meal=${encodeURIComponent(id)}`;
-  browser("open", `${url}/#recipes`);
+  const detailUrl = `${url}/#/plan?view=recipe&id=${encodeURIComponent(id)}&meal=${encodeURIComponent(id)}`;
+  browser("open", `${url}/#/recipes`);
   browser("reload");
   browser("wait", "--text", "Deletion variant target");
   browser("find", "role", "button", "click", "--name", "Deletion variant target");
@@ -133,7 +133,7 @@ try {
   const edited = (await household()).meals.find(item => item.id === id);
   assert.deepEqual(edited, { ...detached, revision: edited?.revision, note: "Roast cauliflower", recipe: { ...planned.recipe, title: "Dinner after source deletion" } });
   console.log("PASS detached meal deep link, editing and reload");
-  browser("open", `${url}/#plan?view=meal&id=${encodeURIComponent(id)}`);
+  browser("open", `${url}/#/plan?view=meal&id=${encodeURIComponent(id)}`);
   browser("reload");
   browser("wait", ".meal-form");
   assert.equal(browser("get", "value", ".meal-form-fields > label:first-child select"), "recipe");

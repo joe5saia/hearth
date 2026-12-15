@@ -93,9 +93,6 @@ try {
         scenario = name;
         await run(); count++; console.log(`PASS ${profile}: ${name}`);
       };
-      // MIGRATION(effect-ui/routing): This smoke is the contract for deep links, sharing and Back/Forward.
-      // When links move to `#/plan?…`, update the hashes here in the same change and add one case that opens
-      // an old `#plan?…` link.
       const open = async (hash: string) => {
         await page.goto(`${root}/${hash}`, { waitUntil: "networkidle" });
         // Hash-only navigation does not reread fixtures restored through the API between scenarios.
@@ -107,8 +104,17 @@ try {
         await page.screenshot({ path: resolve(artifacts, `navigation-${profile}-${name}.png`) });
       };
       const dialog = () => page.locator("dialog[open]");
+      await check("legacy plan link opens the shared meal and week", async () => {
+        await page.goto(`${root}/#plan?week=2026-10-31&view=recipe&id=${recipe.id}&meal=${meal.id}&scale=2`);
+        await expect(dialog()).toHaveAttribute("aria-label", "Meal details");
+        await expect(dialog().locator("h1")).toHaveText(recipe.title);
+        await expect(dialog().getByLabel("Preview recipe scale")).toHaveValue("2");
+        await dialog().getByRole("button", { name: "Close dialog" }).click();
+        await expect(dialog()).toHaveCount(0);
+        await expect(page.getByRole("heading", { name: "Oct 31 – Nov 6, 2026" })).toBeVisible();
+      });
       if (profile === "touch") await check("scrolled iPhone SE meal actions survive activation and dismiss only when moved", async () => {
-        await open("#plan?week=2026-11-02");
+        await open("#/plan?week=2026-11-02");
         const toggle = page.getByRole("button", { name: `Actions for meal ${recipe.title}`, exact: true });
         const nextFrame = () => page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
         await toggle.evaluate(element => element.scrollIntoView({ block: "center" }));
@@ -171,7 +177,7 @@ try {
           await cdp.send("Input.dispatchTouchEvent", { type: cancel ? "touchCancel" : "touchEnd", touchPoints: [] });
         };
         try {
-          await open("#plan?week=2026-10-31");
+          await open("#/plan?week=2026-10-31");
           await card.tap();
           await expect(dialog()).toHaveAttribute("aria-label", "Meal details");
           await expect(dialog().getByRole("button", { name: "Edit meal", exact: true })).toHaveText("Edit meal");
@@ -238,7 +244,7 @@ try {
       });
       await check("grocery packaging and individual alternative names save, cancel and reopen in the mobile fullscreen editor", async () => {
         try {
-          await open(`#groceries?view=grocery&id=${grocery.id}`);
+          await open(`#/groceries?view=grocery&id=${grocery.id}`);
           const editor = page.getByRole("dialog", { name: "Grocery item", exact: true });
           if ((page.viewportSize()?.width ?? 0) <= 850) {
             const box = await editor.boundingBox();
@@ -262,7 +268,7 @@ try {
           assert.deepEqual(product.aliases, ["Red lentils", "Puy lentils"]);
           assert.equal(product.quantity, 3.75);
           assert.equal(product.unit, "cup");
-          await open(`#groceries?view=grocery&id=${grocery.id}`);
+          await open(`#/groceries?view=grocery&id=${grocery.id}`);
           await expect(editor.getByRole("button", { name: "Red lentils", exact: true })).toBeVisible();
           await expect(editor.getByLabel("Package quantity", { exact: true })).toHaveValue("3.75");
           await editor.getByRole("button", { name: "Add Alternative", exact: true }).click();
@@ -270,7 +276,7 @@ try {
           await editor.getByRole("button", { name: "Cancel", exact: true }).click();
           const canceled = Schema.decodeUnknownSync(HouseholdSchema)(await (await fetch(`${root}/api/household`)).json());
           assert.deepEqual(canceled.groceries.find(item => item.id === grocery.id), product);
-          await open(`#recipes?view=editor&id=${recipe.id}`);
+          await open(`#/recipes?view=editor&id=${recipe.id}`);
           await dialog().getByLabel("Recipe name", { exact: true }).fill("Unsaved nested recipe");
           await dialog().locator(".ingredient-link-editor > summary").first().click();
           await dialog().getByRole("button", { name: "Edit product", exact: true }).click();
@@ -283,7 +289,7 @@ try {
         } finally { await api("groceries", "PUT", grocery); }
       });
       await check("nested editors keep the outer scroll lock and Back restores page scrolling", async () => {
-        await open("#plan?week=2026-10-31");
+        await open("#/plan?week=2026-10-31");
         const bodyStyle = await page.evaluate(() => document.body.style.cssText);
         await page.locator(".meal-card").filter({ hasText: recipe.title }).click();
         await dialog().getByRole("button", { name: "Edit meal", exact: true }).click();
@@ -308,7 +314,7 @@ try {
       await check("meal actions remain pointer-accessible at the calendar's first column and final row", async () => {
         try {
           for (const entry of edgeMeals) {
-            await open(`#plan?week=${entry.date}`);
+            await open(`#/plan?week=${entry.date}`);
             const toggle = page.getByRole("button", { name: `Actions for meal ${entry.note}`, exact: true });
             await toggle.scrollIntoViewIfNeeded();
             await toggle.click();
@@ -355,7 +361,7 @@ try {
           for (const product of products) await api("groceries", "PUT", product);
           for (const entry of reviewRecipes) await api("recipes", "PUT", entry);
           await api(`shopping-lists/${list.id}/items`, "POST", { items: [{ groceryId: products[7].id, packages: 5 }] });
-          await open(`#shopping?list=${list.id}&view=shopping-recipes`);
+          await open(`#/shopping?list=${list.id}&view=shopping-recipes`);
           await page.reload();
           for (const entry of reviewRecipes) await dialog().getByRole("checkbox", { name: new RegExp(entry.title) }).check();
           await dialog().getByRole("button", { name: "Review items", exact: true }).click();
@@ -408,7 +414,7 @@ try {
         }
       });
       await check("selected meal-plan week, Back/Forward, direct open and reload", async () => {
-        await open("#plan?week=2026-10-31");
+        await open("#/plan?week=2026-10-31");
         await expect(page.getByRole("heading", { name: "Oct 31 – Nov 6, 2026" })).toBeVisible();
         await expect(page.getByRole("button", { name: /^(Next|Previous) week$/ })).toHaveCount(0);
         const note = page.locator(".meal-note").filter({ hasText: meal.note });
@@ -476,7 +482,7 @@ try {
         await shot("plan");
       });
       await check("meal plan scrolls through successive weeks without moving existing days", async () => {
-        await open("#plan?week=2026-10-31");
+        await open("#/plan?week=2026-10-31");
         for (const [last, next] of [["2026-11-06", "2026-11-07"], ["2026-11-13", "2026-11-14"], ["2026-11-20", "2026-11-21"]]) {
           const lastDay = page.locator(`#plan-${last}`);
           await lastDay.evaluate(element => element.scrollIntoView({ block: "center" }));
@@ -502,13 +508,13 @@ try {
           await page.getByRole("button", { name: "Go to today", exact: true }).click();
           await expect(page.locator(".day.is-today")).toBeVisible();
         }
-        await open("#plan?week=2026-12-26");
+        await open("#/plan?week=2026-12-26");
         await page.locator("#plan-2027-01-01").evaluate(element => element.scrollIntoView({ block: "center" }));
         await expect(page.getByRole("heading", { name: "Jan 2 – Jan 8, 2027" })).toBeVisible();
         assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       });
       await check("meal plan scrolls backwards with stable days and usable date navigation", async () => {
-        await open("#plan?week=2026-10-31");
+        await open("#/plan?week=2026-10-31");
         await expect(page.locator("#plan-2026-10-24")).toHaveCount(1);
         await shot("bidirectional-plan");
         for (const [first, previous] of [["2026-10-24", "2026-10-17"], ["2026-10-17", "2026-10-10"], ["2026-10-10", "2026-10-03"]]) {
@@ -544,14 +550,14 @@ try {
           await today.click();
           await expect(page.locator(".day.is-today")).toBeInViewport();
         }
-        await open("#plan?week=2027-01-02");
+        await open("#/plan?week=2027-01-02");
         await expect(page.getByRole("heading", { name: "Dec 26, 2026 – Jan 1, 2027" })).toBeVisible();
         await page.locator("#plan-2026-12-26").evaluate(element => element.scrollIntoView({ block: "center" }));
         await expect(page.locator("#plan-2026-12-19")).toHaveCount(1);
         assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       });
       await check("shopping focus, arrange and navigation history", async () => {
-        await open("#shopping?mode=focus");
+        await open("#/shopping?mode=focus");
         await expect(page.getByRole("button", { name: "Exit shopping mode", exact: true })).toHaveAttribute("aria-pressed", "true");
         await expect(page.locator(".shopping-summary button, .shopping-summary a")).toHaveCount(1);
         await shot("shopping");
@@ -574,7 +580,7 @@ try {
         await expect(page.getByRole("button", { name: "Done arranging", exact: true })).toHaveAttribute("aria-pressed", "true");
       });
       await check("meal details, saved meal context, scaling and editor Back", async () => {
-        await open(`#plan?week=2026-10-31&view=recipe&id=${recipe.id}&meal=${meal.id}&scale=2`);
+        await open(`#/plan?week=2026-10-31&view=recipe&id=${recipe.id}&meal=${meal.id}&scale=2`);
         await expect(dialog()).toHaveAttribute("aria-label", "Meal details");
         await expect(dialog().locator("h1")).toHaveText(recipe.title);
         await expect(dialog().getByLabel("Preview recipe scale")).toHaveValue("2");
@@ -592,46 +598,46 @@ try {
       await check("fresh deep link Back stays in Hearth; reload does not grow history", async () => {
         const direct = await context.newPage();
         try {
-          await direct.goto(`${root}/#recipes?view=recipe&id=${recipe.id}`);
+          await direct.goto(`${root}/#/recipes?view=recipe&id=${recipe.id}`);
           await expect(direct.locator("dialog[open] h1")).toHaveText(recipe.title);
           const length = await direct.evaluate(() => history.length);
           await direct.reload();
           await expect(direct.locator("dialog[open] h1")).toHaveText(recipe.title);
           assert.equal(await direct.evaluate(() => history.length), length);
           await direct.goBack();
-          await expect(direct).toHaveURL(`${root}/#recipes`);
+          await expect(direct).toHaveURL(`${root}/#/recipes`);
           await expect(direct.locator("dialog[open]")).toHaveCount(0);
           await direct.goForward();
           await expect(direct.locator("dialog[open] h1")).toHaveText(recipe.title);
         } finally { await direct.close(); }
       });
       await check("direct recipe close stays in Hearth; missing/deleted entities recover", async () => {
-        await open(`#recipes?view=recipe&id=${recipe.id}`);
+        await open(`#/recipes?view=recipe&id=${recipe.id}`);
         await dialog().getByRole("button", { name: "Close dialog" }).click();
         await expect(dialog()).toHaveCount(0);
-        await expect(page).toHaveURL(`${root}/#recipes`);
-        await open(`#recipes?view=recipe&id=${id()}`);
+        await expect(page).toHaveURL(`${root}/#/recipes`);
+        await open(`#/recipes?view=recipe&id=${id()}`);
         await expect(page.getByRole("alert")).toContainText("no longer available");
         await expect(dialog()).toHaveCount(0);
         await shot("missing");
       });
       await check("all saved entity and flow links hydrate from household data", async () => {
         for (const [hash, title] of [
-          [`#plan?week=2026-10-31&view=meal&id=${meal.id}`, "Edit meal"],
-          [`#plan?week=2026-10-31&view=editor&id=${recipe.id}&meal=${meal.id}`, "Edit meal"],
-          [`#plan?week=2026-10-31&view=meal&id=${noteMeal.id}`, "Edit meal"],
-          [`#groceries?view=grocery&id=${grocery.id}`, "Grocery item"],
-          [`#recipes?view=collection&id=${collection.id}`, "Edit collection"],
-          [`#recipes?view=editor&id=${recipe.id}`, "Edit recipe"],
-          ["#recipes?view=collections", "Manage collections"],
-          ["#recipes?view=import", "Import a recipe"],
-          ["#shopping?view=shopping-recipes", "Add from meals"],
-          ["#shopping?view=shopping-lists", "Shopping lists"],
-          ["#plan?view=chatgpt", "Use Hearth in ChatGPT"],
-          ["#recipes?view=editor", "Add a recipe"],
-          ["#groceries?view=grocery", "Grocery item"],
-          ["#recipes?view=collection", "Add collection"],
-          [`#plan?week=2026-10-31&view=meal&date=2026-11-06&recipe=${recipe.id}`, "Add a meal"],
+          [`#/plan?week=2026-10-31&view=meal&id=${meal.id}`, "Edit meal"],
+          [`#/plan?week=2026-10-31&view=editor&id=${recipe.id}&meal=${meal.id}`, "Edit meal"],
+          [`#/plan?week=2026-10-31&view=meal&id=${noteMeal.id}`, "Edit meal"],
+          [`#/groceries?view=grocery&id=${grocery.id}`, "Grocery item"],
+          [`#/recipes?view=collection&id=${collection.id}`, "Edit collection"],
+          [`#/recipes?view=editor&id=${recipe.id}`, "Edit recipe"],
+          ["#/recipes?view=collections", "Manage collections"],
+          ["#/recipes?view=import", "Import a recipe"],
+          ["#/shopping?view=shopping-recipes", "Add from meals"],
+          ["#/shopping?view=shopping-lists", "Shopping lists"],
+          ["#/plan?view=chatgpt", "Use Hearth in ChatGPT"],
+          ["#/recipes?view=editor", "Add a recipe"],
+          ["#/groceries?view=grocery", "Grocery item"],
+          ["#/recipes?view=collection", "Add collection"],
+          [`#/plan?week=2026-10-31&view=meal&date=2026-11-06&recipe=${recipe.id}`, "Add a meal"],
         ]) {
           await open(hash);
           await expect(dialog()).toHaveAttribute("aria-label", title);
@@ -640,7 +646,7 @@ try {
         }
       });
       await check("nested meal draft survives preview Back, never leaks into URL/history or reload", async () => {
-        await open(`#plan?week=2026-10-31&view=meal&date=2026-11-06&recipe=${recipe.id}`);
+        await open(`#/plan?week=2026-10-31&view=meal&date=2026-11-06&recipe=${recipe.id}`);
         await dialog().getByLabel(/A note for this meal/).fill("PRIVATE DRAFT DO NOT SHARE");
         await dialog().getByRole("button", { name: /View recipe/ }).click();
         await expect(dialog()).toHaveAttribute("aria-label", "Meal details");
@@ -652,7 +658,7 @@ try {
         await expect(dialog().getByLabel(/A note for this meal/)).toHaveValue("");
       });
       await check("recipe collection/search and grocery search links restore filters", async () => {
-        await open(`#recipes?collection=${collection.id}&search=lentil`);
+        await open(`#/recipes?collection=${collection.id}&search=lentil`);
         await expect(page.locator(".recipe-row-main")).toHaveCount(1);
         await expect(page.locator(".recipe-row-main")).toContainText(recipe.title);
         await page.reload();
@@ -661,9 +667,9 @@ try {
         await expect(page).toHaveURL(new RegExp(`view=recipe&id=${recipe.id}`));
         await dialog().getByRole("button", { name: "Close dialog" }).click();
         await expect(dialog()).toHaveCount(0);
-        await expect(page).toHaveURL(`${root}/#recipes?collection=${collection.id}&search=lentil`);
+        await expect(page).toHaveURL(`${root}/#/recipes?collection=${collection.id}&search=lentil`);
         await expect(page.locator(".recipe-row-main")).toHaveCount(1);
-        await open(`#groceries?search=${encodeURIComponent(grocery.name)}`);
+        await open(`#/groceries?search=${encodeURIComponent(grocery.name)}`);
         await expect(page.getByRole("button", { name: `Edit grocery item ${grocery.name}` })).toBeVisible();
       });
       await check("recipe sort by title or addition order is shareable and follows Back", async () => {
@@ -672,29 +678,29 @@ try {
         const az = [...titles.values()].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base", numeric: true }));
         const rows = page.locator(".recipe-row h2");
         const sort = page.getByLabel("Sort recipes");
-        await open("#recipes");
+        await open("#/recipes");
         await expect(sort).toHaveValue("az");
         await expect(rows).toHaveText(az);
         await sort.selectOption("newest");
-        await expect(page).toHaveURL(`${root}/#recipes?sort=newest`);
+        await expect(page).toHaveURL(`${root}/#/recipes?sort=newest`);
         await expect(rows).toHaveText([...oldest].reverse());
         await sort.selectOption("za");
         await expect(rows).toHaveText([...az].reverse());
         await page.goBack();
         await expect(sort).toHaveValue("newest");
         await expect(rows.first()).toHaveText(recipe.title);
-        await open(`#recipes?collection=${collection.id}&sort=oldest`);
+        await open(`#/recipes?collection=${collection.id}&sort=oldest`);
         await page.reload();
         await expect(sort).toHaveValue("oldest");
         await expect(rows).toHaveText([recipe.title]);
-        await open("#recipes?sort=oldest");
+        await open("#/recipes?sort=oldest");
         await expect(rows).toHaveText(oldest);
       });
       await check("UI navigation creates shareable meal links; saved edits close to a reloadable page", async () => {
         try {
-          await open("#plan?week=2026-10-31");
+          await open("#/plan?week=2026-10-31");
           await page.locator(".meal-card").filter({ hasText: recipe.title }).click();
-          await expect(page).toHaveURL(`${root}/#plan?week=2026-10-31&view=recipe&id=${recipe.id}&meal=${meal.id}`);
+          await expect(page).toHaveURL(`${root}/#/plan?week=2026-10-31&view=recipe&id=${recipe.id}&meal=${meal.id}`);
           await expect(dialog()).toHaveAttribute("aria-label", "Meal details");
           await expect(dialog().getByRole("button", { name: "Edit meal", exact: true })).toBeVisible();
           await dialog().getByRole("button", { name: "Close dialog" }).click();
@@ -712,9 +718,9 @@ try {
           await dialog().getByRole("button", { name: "Save meal", exact: true }).click();
           assert.equal((await saved).status(), 200, "Meal editor save must be accepted before closing");
           await expect(dialog()).toHaveCount(0);
-          await expect(page).toHaveURL(`${root}/#plan?week=2026-10-31`);
+          await expect(page).toHaveURL(`${root}/#/plan?week=2026-10-31`);
           await page.reload();
-          await open(`#plan?week=2026-10-31&view=editor&id=${recipe.id}&meal=${meal.id}`);
+          await open(`#/plan?week=2026-10-31&view=editor&id=${recipe.id}&meal=${meal.id}`);
           await expect(dialog().getByLabel("Meal note", { exact: true })).toHaveValue("Saved by navigation E2E");
         } finally { await api("meals", "PUT", meal); }
       });
@@ -741,7 +747,7 @@ try {
           const secondSaved = seeded.meals.find(entry => entry.id === second.id);
           assert(secondSaved?.recipe);
           assert.deepEqual(secondSaved.recipe, first.recipe, "Both meals start with the same source content");
-          await open("#plan?week=2026-10-31");
+          await open("#/plan?week=2026-10-31");
           await page.locator(".meal-card").filter({ hasText: first.note }).click();
           await expect(dialog()).toHaveAttribute("aria-label", "Meal details");
           const detailUrl = page.url();
@@ -826,7 +832,7 @@ try {
             await expect(direct.locator("dialog[open] h1")).toHaveText(edited.recipe.title);
             assert.equal(await direct.evaluate(() => history.length), length);
             await direct.goBack();
-            await expect(direct).toHaveURL(`${root}/#plan?week=2026-10-31`);
+            await expect(direct).toHaveURL(`${root}/#/plan?week=2026-10-31`);
             await expect(direct.locator("dialog[open]")).toHaveCount(0);
             await direct.goForward();
             await expect(direct).toHaveURL(detailUrl);
@@ -840,7 +846,7 @@ try {
           await expect(dialog().getByLabel("Meal note", { exact: true })).toHaveValue(firstNote);
           await shot("independent-meal-editor");
 
-          await open(`#shopping?list=${list.id}&view=shopping-recipes`);
+          await open(`#/shopping?list=${list.id}&view=shopping-recipes`);
           await dialog().getByRole("checkbox", { name: new RegExp(edited.recipe.title) }).check();
           await dialog().getByRole("button", { name: "Review items", exact: true }).click();
           await expect(dialog().locator(".shopping-review-item")).toHaveCount(1);
@@ -896,7 +902,7 @@ try {
           await api("meals", "PUT", planned);
           for (const product of [automatic, ...ambiguous]) await api("groceries", "PUT", product);
           await api(`groceries/${deleted.id}`, "DELETE");
-          await open("#shopping?view=shopping-recipes");
+          await open("#/shopping?view=shopping-recipes");
           const row = dialog().locator("label.shopping-recipe-option").filter({ hasText: source.title });
           const preview = dialog().locator(".shopping-recipe-preview");
           await expect(row).toContainText("2 of 5 ingredients linked");
@@ -911,7 +917,7 @@ try {
 
           // Losing the sole usable product must disable review, without reviving explicit null/deleted links.
           await api(`groceries/${automatic.id}`, "DELETE");
-          await open("#shopping?view=shopping-recipes");
+          await open("#/shopping?view=shopping-recipes");
           await expect(row).toContainText("0 of 5 ingredients linked");
           await row.getByRole("checkbox").check();
           await expect(dialog().getByRole("button", { name: "Review items", exact: true })).toBeDisabled();
@@ -939,7 +945,7 @@ try {
         const replacement = { ...recipe, id: id(), title: "Navigation replacement dinner" };
         try {
           await api("recipes", "PUT", replacement);
-          await open(`#plan?week=2026-10-31&view=meal&id=${meal.id}`);
+          await open(`#/plan?week=2026-10-31&view=meal&id=${meal.id}`);
           await page.reload();
           await dialog().getByLabel(/A note for this meal/).fill("Keep this meal note");
           await dialog().getByRole("button", { name: "Change recipe", exact: true }).click();
@@ -970,7 +976,7 @@ try {
         }
       });
       await check("Back during a pending meal save keeps the user's destination after the write completes", async () => {
-        await open("#plan?week=2026-10-31");
+        await open("#/plan?week=2026-10-31");
         await page.getByRole("button", { name: `Actions for meal ${recipe.title}`, exact: true }).click();
         await page.getByRole("button", { name: "Edit meal", exact: true }).click();
         await dialog().getByLabel("Meal note", { exact: true }).fill("Pending navigation save");
@@ -988,7 +994,7 @@ try {
           release?.();
           await expect(page.getByText("Meal saved", { exact: true })).toBeVisible();
           await expect(dialog()).toHaveCount(0);
-          await expect(page).toHaveURL(`${root}/#plan?week=2026-10-31`);
+          await expect(page).toHaveURL(`${root}/#/plan?week=2026-10-31`);
           const saved = Schema.decodeUnknownSync(HouseholdSchema)(await (await fetch(`${root}/api/household`)).json());
           assert.equal(saved.meals.find((item) => item.id === meal.id)?.note, "Pending navigation save");
         } finally {
@@ -997,14 +1003,14 @@ try {
         }
       });
       await check("deleted recipe links show unavailable instead of a stale recipe or blank editor", async () => {
-        await open(`#recipes?view=recipe&id=${recipe.id}`);
+        await open(`#/recipes?view=recipe&id=${recipe.id}`);
         await expect(dialog().locator("h1")).toHaveText(recipe.title);
         await api(`meals/${meal.id}`, "DELETE");
         await api(`recipes/${recipe.id}`, "DELETE");
         await page.reload();
         await expect(page.getByRole("alert")).toContainText("no longer available");
         await expect(dialog()).toHaveCount(0);
-        await open(`#recipes?view=editor&id=${recipe.id}`);
+        await open(`#/recipes?view=editor&id=${recipe.id}`);
         await expect(page.getByRole("alert")).toContainText("no longer available");
         await expect(dialog()).toHaveCount(0);
         await api("recipes", "PUT", { ...recipe, expectedIngredients: null });
@@ -1017,10 +1023,10 @@ try {
         await page.evaluate(() => Object.defineProperty(navigator, "share", { configurable: true, value: async (payload: ShareData) => { window.shared = payload; } }));
         // iPhone and iPad drop the page-level Share on the meal plan to give the week more room.
         if (profile !== "desktop") {
-          await open("#plan?week=2026-10-31");
+          await open("#/plan?week=2026-10-31");
           await expect(page.getByRole("button", { name: "Share link", exact: true })).toHaveCount(0);
         }
-        const shared = [`#recipes?view=recipe&id=${recipe.id}`, ...(profile === "desktop" ? ["#plan?week=2026-10-31"] : []), "#shopping?mode=arrange"];
+        const shared = [`#/recipes?view=recipe&id=${recipe.id}`, ...(profile === "desktop" ? ["#/plan?week=2026-10-31"] : []), "#/shopping?mode=arrange"];
         for (const hash of shared) {
           await open(hash);
           await page.evaluate(() => Object.defineProperty(navigator, "share", { configurable: true, value: async (payload: ShareData) => { window.shared = payload; } }));
@@ -1029,14 +1035,14 @@ try {
         }
         await page.evaluate(() => history.replaceState(history.state, "", `${location.pathname}?auth-secret=DO-NOT-SHARE${location.hash}&token=DO-NOT-SHARE`));
         await page.getByRole("button", { name: "Share link", exact: true }).click();
-        await expect.poll(() => page.evaluate(() => window.shared?.url)).toBe(`${root}/#shopping?mode=arrange`);
+        await expect.poll(() => page.evaluate(() => window.shared?.url)).toBe(`${root}/#/shopping?mode=arrange`);
       });
       if (profile === "desktop") await check("clipboard fallback copies a reusable link", async () => {
         await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-        await open("#plan?week=2026-10-31");
+        await open("#/plan?week=2026-10-31");
         await page.evaluate(() => Object.defineProperty(navigator, "share", { configurable: true, value: undefined }));
         await page.getByRole("button", { name: "Share link", exact: true }).click();
-        await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(`${root}/#plan?week=2026-10-31`);
+        await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(`${root}/#/plan?week=2026-10-31`);
       });
       if (profile !== "desktop") assert(await page.evaluate(() => matchMedia("(pointer: coarse)").matches), "Touch profile required");
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, "No page overflow");

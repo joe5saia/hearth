@@ -45,7 +45,7 @@ const recipe: RecipeDraft = { id: `${prefix}-recipe`, title: "Deletion rice bowl
   { name: "Oil", quantity: 2, unit: "tbsp", groceryItemId: products[2].id },
 ] };
 const openCatalog = () => {
-  browser("open", `${url}/#groceries`);
+  browser("open", `${url}/#/groceries`);
   browser("reload");
   browser("wait", ".grocery-manager");
 };
@@ -63,7 +63,7 @@ const screenshot = (name: string) => browser("screenshot", resolve(`.amp/in/arti
 
 try {
   await mkdir(".amp/in/artifacts", { recursive: true });
-  browser("open", `${url}/#shopping`);
+  browser("open", `${url}/#/shopping`);
   browser("set", "viewport", "1280", "900", "2");
   if (runs("lists")) {
     // IDs that only survive deletion when the browser encodes the complete ID into one path segment.
@@ -74,7 +74,7 @@ try {
       { id: `${prefix}/%20`, date: "2026-11-01", label: "Deletion percent list" },
     ];
     for (const list of lists) await request("shopping-lists", "PUT", list);
-    browser("open", `${url}/#shopping?view=shopping-lists`);
+    browser("open", `${url}/#/shopping?view=shopping-lists`);
     browser("reload");
     browser("wait", ".shopping-list-cards");
     const clickInDialog = (selector: string, text: string) => browser("eval", `(() => { const button = [...document.querySelectorAll(${JSON.stringify(selector)})].find(element => element.textContent.trim() === ${JSON.stringify(text)} || element.getAttribute('aria-label')?.endsWith(${JSON.stringify(text)})); if (!button) throw new Error('Missing ${text}'); button.click(); return true; })()`);
@@ -90,7 +90,7 @@ try {
     browser("reload");
     browser("wait", ".shopping-lists");
     check("!document.querySelector('.shopping-lists').textContent.includes('Deletion')", "plain, query, fragment and percent list IDs remain deleted after reload");
-    browser("open", `${url}/#shopping`);
+    browser("open", `${url}/#/shopping`);
   }
   for (const product of products) await request("groceries", "PUT", product);
   await request("recipes", "PUT", recipe);

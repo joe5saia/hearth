@@ -62,7 +62,7 @@ const original = await household();
 const originalText = JSON.stringify(householdContent(original));
 // Membership writes go to a disposable list so the household's own lists are never changed.
 const listId = `ui-smoke-${process.pid}`;
-const shoppingHash = `#shopping?list=${listId}`;
+const shoppingHash = `#/shopping?list=${listId}`;
 const listEntries = async () => (await household()).shoppingItems.filter((entry) => entry.listId === listId);
 // Puts every grocery on the disposable list so catalog-wide row checks see the whole store; returns the undo.
 async function listEveryGrocery() {
@@ -192,7 +192,7 @@ async function commonNavigation(page: Page, touch: boolean, label: string, captu
   const viewport = page.viewportSize();
   assert(viewport, "Navigation scenario requires a viewport");
   await check(label, page.context().browser()?.browserType().name() ?? "webkit", `${viewport.width}×${viewport.height}`, "meal plan navigation, date disclosure, and unsaved meal cancellation", async () => {
-    await page.goto(`${root}/#plan`); await settle(page);
+    await page.goto(`${root}/#/plan`); await settle(page);
     // The plan is one scrolling timeline; a date jump scrolls the week containing that day into view.
     const weekInView = (day: string) => page.locator(".plan-week", { has: page.locator(day) }).evaluate((week: HTMLElement) => {
       const box = week.getBoundingClientRect();
@@ -206,7 +206,7 @@ async function commonNavigation(page: Page, touch: boolean, label: string, captu
         assert.equal(await removed.count(), 0, "the plan header keeps only the timer, Today and page options");
       assert.equal(await page.locator("nav").getByRole("link", { name: "Shopping list" }).count(), 1, "Shopping list stays in the navigation");
       if (capture) await screenshot(page, `${label}-plan-header`);
-      await page.goto(`${root}/#plan?week=2029-12-29`); await settle(page);
+      await page.goto(`${root}/#/plan?week=2029-12-29`); await settle(page);
       assert.equal(await page.locator(".day.is-today").count(), 0, "the starting week must not include today");
       await activate(page.getByRole("button", { name: "Go to today", exact: true }), touch);
       await page.locator(".day.is-today").waitFor();
@@ -235,7 +235,7 @@ async function commonNavigation(page: Page, touch: boolean, label: string, captu
     await page.keyboard.press("Escape");
     assert.equal(await page.locator(".date-picker[open]").count(), 0);
     assert(await trigger.evaluate((element: HTMLElement) => element === document.activeElement));
-    await page.goto(`${root}/#plan?week=2029-12-29`); await settle(page);
+    await page.goto(`${root}/#/plan?week=2029-12-29`); await settle(page);
     await activate(trigger, touch);
     await activate(page.getByRole("button", { name: "Next month", exact: true }), touch);
     assert.equal(await page.locator(".date-picker-heading strong").textContent(), "January 2030");
@@ -345,7 +345,7 @@ async function commonNavigation(page: Page, touch: boolean, label: string, captu
   });
 
   await check(label, page.context().browser()?.browserType().name() ?? "webkit", `${viewport.width}×${viewport.height}`, "recipes search, detail, scale, nested meal preview, and editor cancellation", async () => {
-    await page.goto(`${root}/#recipes`); await settle(page);
+    await page.goto(`${root}/#/recipes`); await settle(page);
     const search = page.getByLabel("Search recipes");
     await search.fill("__no_recipe_should_match__");
     await page.getByText("No recipes found").waitFor();
@@ -409,7 +409,7 @@ async function commonNavigation(page: Page, touch: boolean, label: string, captu
   });
 
   await check(label, page.context().browser()?.browserType().name() ?? "webkit", `${viewport.width}×${viewport.height}`, "groceries catalog and unsaved grocery cancellation", async () => {
-    await page.goto(`${root}/#groceries`); await settle(page);
+    await page.goto(`${root}/#/groceries`); await settle(page);
     const add = page.getByRole("button", { name: /add grocery item/i }).first();
     if (await add.count()) {
       await activate(add, touch);
@@ -607,7 +607,7 @@ async function shoppingAndTimers(page: Page, touch: boolean, label: string, capt
   });
 
   await check(label, page.context().browser()?.browserType().name() ?? "webkit", `${viewport.width}×${viewport.height}`, "timer create, select-on-focus name replacement, persistence, edit draft cancellation, focus, and cleanup", async () => {
-    await page.goto(`${root}/#plan`); await settle(page);
+    await page.goto(`${root}/#/plan`); await settle(page);
     await activate(page.locator(".timer-toggle"), touch);
     const panel = page.getByLabel("Kitchen timers"); await panel.waitFor();
     const name = `UI smoke timer ${Date.now()}`;
@@ -935,7 +935,7 @@ try {
     await commonNavigation(tablet.page, true, "webkit-ipad-portrait", true);
     await shoppingAndTimers(tablet.page, true, "webkit-ipad-portrait", true);
     await check("webkit-ipad-rotation", "webkit", "820×1180 → 1180×820 DPR2", "same-context rotation while details remain open", async () => {
-      await tablet.page.goto(`${root}/#recipes`); await settle(tablet.page);
+      await tablet.page.goto(`${root}/#/recipes`); await settle(tablet.page);
       const first = tablet.page.locator(".recipe-row-main").first(); if (await first.count()) await first.tap();
       await auditLayout(tablet.page, true); await screenshot(tablet.page, "webkit-ipad-portrait-detail");
       await tablet.page.setViewportSize({ width: 1180, height: 820 });
@@ -954,7 +954,7 @@ try {
     if (selected(`webkit-active-modal-320: ${modalCheck}`) || textRoutes.some((route) => selected(`webkit-text200-${route}: ${textCheck}`))) {
       const enlarged = await makeContext(wk, { width: 320, height: 568 }, true, true);
       const zoom = enlarged.page;
-      await zoom.goto(`${root}/#recipes`); await settle(zoom);
+      await zoom.goto(`${root}/#/recipes`); await settle(zoom);
       await activate(zoom.locator(".timer-toggle"), true);
       await zoom.locator('[name="timerName"]').fill("Large text timer");
       await zoom.locator('[name="timerMinutes"]').fill("2");
@@ -981,7 +981,7 @@ try {
       await zoom.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
       for (const route of textRoutes) {
         await check(`webkit-text200-${route}`, "webkit", "320×568 DPR2 200% text", textCheck, async () => {
-          await zoom.locator(`nav a[href="#${route}"]`).tap();
+          await zoom.locator(`nav a[href="#/${route}"]`).tap();
           await settle(zoom);
           assert.equal(await zoom.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
           for (const label of await zoom.locator(".nav-label").all()) {

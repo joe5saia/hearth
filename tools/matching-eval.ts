@@ -184,7 +184,7 @@ if (mode === "models" || mode === "normalization" || mode === "history") {
         const directory = resolve(".wrangler/hearth-previews", name);
         const { url } = Schema.decodeUnknownSync(Schema.Struct({ url: Schema.String }))(JSON.parse(await readFile(resolve(directory, "preview.json"), "utf8")));
         const token = Schema.decodeUnknownSync(Schema.Struct({ client_id: Schema.String, client_secret: Schema.String }))(JSON.parse(await readFile(resolve(directory, "credentials.json"), "utf8")));
-        browser("open", `${url}/#groceries`, "--headers", JSON.stringify({ "CF-Access-Client-Id": token.client_id, "CF-Access-Client-Secret": token.client_secret }));
+        browser("open", `${url}/#/groceries`, "--headers", JSON.stringify({ "CF-Access-Client-Id": token.client_id, "CF-Access-Client-Secret": token.client_secret }));
         browser("set", "viewport", "1280", "900", "2");
         browser("wait", ".grocery-manager");
         browser("fill", '.grocery-search input', "White");

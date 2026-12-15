@@ -26,9 +26,6 @@ updates:
       # first matching group wins, so this one must stay above non-major.
       alchemy:
         patterns: [alchemy, "@alchemy.run/*"]
-      # MIGRATION(effect-ui/cutover): `effect/ui` is experimental and may break in a minor release. Until
-      # React is removed, take `effect` and `@effect/*` out of this group so each of their updates arrives as
-      # its own pull request and is checked against the golden suite.
       non-major:
         update-types: [minor, patch]
 

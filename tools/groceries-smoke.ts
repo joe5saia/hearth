@@ -68,7 +68,7 @@ const recipes: RecipeDraft[] = [
 ];
 const start = "2099-01-05";
 const shopping = () => {
-  browser("open", `${url}/#shopping`);
+  browser("open", `${url}/#/shopping`);
   browser("reload");
   browser("wait", ".shopping-summary");
 };
@@ -100,7 +100,7 @@ const submit = (selector: string) => {
 };
 
 try {
-  browser("open", `${url}/#groceries`);
+  browser("open", `${url}/#/groceries`);
   browser("set", "viewport", "1280", "900", "2");
   browser("wait", ".grocery-manager");
   browser("find", "role", "button", "click", "--name", "Add grocery item", "--exact");
@@ -114,7 +114,7 @@ try {
   for (const item of products) await request("groceries", "PUT", item);
   for (const recipe of recipes) await request("recipes", "PUT", recipe);
   await mkdir(".amp/in/artifacts", { recursive: true });
-  browser("open", `${url}/#shopping`);
+  browser("open", `${url}/#/shopping`);
   browser("reload");
   browser("wait", "--fn", "document.querySelector('.shopping-layout, .empty-state')?.textContent.includes('No shopping lists yet')");
   screenshot("shopping-no-lists");
@@ -329,7 +329,7 @@ try {
   browser("eval", "window.aisleOriginalFetch = window.fetch; window.fetch = (input, init) => String(input).endsWith('/items') ? new Promise(resolve => { window.releaseAisleRefresh = () => resolve(window.aisleOriginalFetch(input, init)); }) : window.aisleOriginalFetch(input, init)");
   useExisting("Rolled oats");
   browser("wait", "--fn", "typeof window.releaseAisleRefresh === 'function'");
-  browser("click", 'nav a[href="#groceries"]');
+  browser("click", 'nav a[href="#/groceries"]');
   browser("wait", ".grocery-manager");
   browser("find", "role", "button", "click", "--name", "Add grocery item", "--exact");
   formFill("Store product name", `${prefix}-stale`);
@@ -345,7 +345,7 @@ try {
   browser("find", "role", "button", "click", "--name", "Cancel", "--exact");
   await request("groceries", "PUT", aisleFixtures[3]);
   await removeFromList(products[4]);
-  browser("open", `${url}/#groceries`);
+  browser("open", `${url}/#/groceries`);
   browser("reload");
   browser("set", "viewport", "1280", "900", "2");
   browser("wait", ".grocery-manager");

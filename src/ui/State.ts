@@ -1,0 +1,192 @@
+import { Record, Schema } from "effect";
+import { UiSchema } from "effect/ui";
+import type { Html } from "effect/ui/html";
+import {
+  CollectionSchema,
+  DateSchema,
+  GroceryId,
+  GroceryItemSchema,
+  HouseholdSchema,
+  MatchReportSchema,
+  MealSchema,
+  RecipeSchema,
+  ShoppingAdditionsSchema,
+  ShoppingListItemSchema,
+  ShoppingListSchema,
+  ShoppingOrderSchema,
+  defaultShoppingList,
+} from "../domain";
+import { FeedbackInputSchema } from "../feedback-contract";
+import { LocationState } from "../navigation";
+
+export { LocationState, Routes } from "../navigation";
+
+const { page, mode, sort, list: text, collection, search, week, ...detail } = LocationState.fields;
+
+const recipeDraft = Schema.toEncoded(RecipeSchema);
+
+const groceryDraft = Schema.toEncoded(GroceryItemSchema);
+
+const mealDraft = Schema.toEncoded(MealSchema);
+
+const listDraft = Schema.toEncoded(ShoppingListSchema);
+
+const modal = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literals(["collections", "shopping-recipes", "shopping-lists", "chatgpt", "import"]),
+  }),
+  Schema.Struct({ kind: Schema.Literal("feedback"), context: FeedbackInputSchema.fields.context }),
+  Schema.Struct({
+    kind: Schema.Literal("grocery"),
+    item: groceryDraft,
+    addToList: Schema.optionalKey(Schema.Boolean),
+  }),
+  Schema.Struct({ kind: Schema.Literal("collection"), collection: CollectionSchema }),
+  Schema.Struct({ kind: Schema.Literal("meal"), meal: mealDraft }),
+  Schema.Struct({
+    kind: Schema.Literal("recipe"),
+    recipe: RecipeSchema,
+    meal: Schema.optional(mealDraft),
+    returnToMeal: Schema.optionalKey(Schema.Boolean),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("editor"),
+    recipe: recipeDraft,
+    meal: Schema.optional(mealDraft),
+    isNew: Schema.optionalKey(Schema.Boolean),
+    warnings: Schema.optional(Schema.Array(Schema.String)),
+  }),
+]);
+
+/** A dialog owns a draft based on the revision that was opened. */
+export type Modal = typeof modal.Type;
+
+/** Queued changes are scoped to the chosen list except for the household-wide store order. */
+export const ShoppingEdit = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("order"), order: ShoppingOrderSchema }),
+  Schema.Struct({
+    kind: Schema.Literal("item"),
+    listId: Schema.String,
+    groceryId: GroceryId,
+    checked: Schema.optionalKey(Schema.Literals([0, 1])),
+    packages: Schema.optionalKey(Schema.Number),
+  }),
+  Schema.Struct({ kind: Schema.Literal("add"), listId: Schema.String, items: ShoppingAdditionsSchema }),
+  Schema.Struct({
+    kind: Schema.Literal("remove"),
+    listId: Schema.String,
+    groceryIds: Schema.Array(GroceryId),
+  }),
+]);
+
+/** Messages from either family to the same household provider. */
+export const Action = UiSchema.TaggedEnum({
+  Navigated: { page },
+  ChangedRoute: {
+    patch: Schema.Struct({
+      ...detail,
+      list: text,
+      page: Schema.optionalKey(page),
+      mode: Schema.optionalKey(mode),
+      sort: Schema.optionalKey(sort),
+      search: Schema.optionalKey(search),
+      collection: Schema.optionalKey(collection),
+      week: Schema.optionalKey(week),
+    }),
+    replace: Schema.optionalKey(Schema.Boolean),
+  },
+  Opened: { modal },
+  Closed: {},
+  Recovered: {},
+  Retried: {},
+  RequestedSample: {},
+  RequestedFeedback: {},
+  StartedMeal: { date: text, recipeId: Schema.optional(Schema.NullOr(Schema.String)) },
+  StartedRecipe: {},
+  Jumped: { date: DateSchema },
+  SubmittedMeal: { meal: mealDraft },
+  DeletedMeal: { meal: mealDraft, close: Schema.Boolean },
+  SubmittedNote: { meal: mealDraft, note: Schema.String, expectedNote: Schema.String },
+  SubmittedRecipe: {
+    recipe: recipeDraft,
+    meal: Schema.optional(mealDraft),
+    isNew: Schema.optional(Schema.Boolean),
+  },
+  DeletedRecipe: { recipe: recipeDraft },
+  LinkedGrocery: {
+    recipe: RecipeSchema,
+    meal: Schema.optional(mealDraft),
+    index: Schema.Number,
+    id: GroceryId,
+  },
+  SubmittedCollection: { collection: CollectionSchema },
+  DeletedCollection: { collection: CollectionSchema },
+  SubmittedGrocery: { item: groceryDraft, nested: Schema.optionalKey(Schema.Boolean) },
+  DeletedGrocery: { item: groceryDraft },
+  RecoveredGrocery: { id: Schema.String },
+  RequestedMatch: {},
+  EditedExtra: { value: Schema.String },
+  AddedExisting: { item: GroceryItemSchema },
+  SubmittedList: { list: listDraft },
+  DeletedList: { list: ShoppingListSchema },
+  OpenedList: { id: Schema.String },
+  CarriedOver: { from: ShoppingListSchema, groceryIds: Schema.Array(GroceryId) },
+  AddedFromMeals: { list: ShoppingListSchema, additions: ShoppingAdditionsSchema },
+  AddedToList: { item: GroceryItemSchema },
+  RemovedFromList: { entry: ShoppingListItemSchema, name: Schema.String },
+  ToggledChecked: { id: GroceryId },
+  ChangedPackages: { list: ShoppingListSchema, id: GroceryId, packages: Schema.Number },
+  Reordered: { order: ShoppingOrderSchema },
+  RenamedAisle: { from: Schema.String, to: Schema.String },
+  Undid: {},
+});
+
+/** Household actions are also the event channel for form components. */
+export type Action = typeof Action.Type;
+
+/** Stateless page views return actions through the root's builder. */
+export type Builder = Html.H<Action>;
+
+/** Public household state; a new result object identifies each completed form operation. */
+export const State = Schema.Struct({
+  device: Schema.Literals(["desktop", "touch"]),
+  mobileLayout: Schema.Boolean,
+  route: LocationState,
+  data: HouseholdSchema,
+  loaded: Schema.Boolean,
+  busy: Schema.Boolean,
+  modal: Schema.NullOr(modal),
+  editorGeneration: Schema.Number,
+  conflictPath: Schema.String,
+  error: Schema.String,
+  toast: Schema.String,
+  undo: Schema.NullOr(Schema.Struct({ message: Schema.String, edit: ShoppingEdit })),
+  extra: Schema.String,
+  shoppingPending: Schema.Number,
+  debouncedBuilderSearch: Schema.String,
+  jump: Schema.NullOr(Schema.Struct({ date: DateSchema, sequence: Schema.Number })),
+  result: Schema.NullOr(
+    Schema.Struct({
+      action: Schema.Literals(Record.keys(Action.cases)),
+      ok: Schema.Boolean,
+      report: Schema.optional(MatchReportSchema),
+      grocery: Schema.optional(GroceryItemSchema),
+      sequence: Schema.Number,
+    }),
+  ),
+});
+
+/** Snapshot shared by the two page families. */
+export type State = typeof State.Type;
+
+/** An unknown or deleted list falls back to today's default. */
+export function currentList({ data, route }: State) {
+  return data.shoppingLists.find((list) => list.id === route.list) ?? defaultShoppingList(data.shoppingLists);
+}
+
+/** Aisle suggestions are unique, sorted naturally and exclude blanks. */
+export function aisles({ data }: State) {
+  return [...new Set(data.groceries.map((item) => item.aisle.trim()).filter(Boolean))].sort((a, b) =>
+    a.localeCompare(b, undefined, { numeric: true }),
+  );
+}

@@ -1,4 +1,4 @@
-// Browser performance of the built React app against a local Worker (`npx task dev`, or the
+// Browser performance of the built website against a local Worker (`npx task dev`, or the
 // orb's `hearth` service on port 8787), measured in headless Chromium at a 1280×800 desktop
 // viewport. Each round uses a fresh browser context, so the HTTP cache starts empty.
 //
@@ -90,7 +90,7 @@ async function measure(): Promise<Sample> {
       if (types.get(event.requestId) === "Image") images += event.encodedDataLength;
     });
 
-    await page.goto(new URL("/#plan", base).href);
+    await page.goto(new URL("/#/plan", base).href);
     await page.waitForFunction(planReady, undefined, { timeout: 60_000 });
     const load = await page.evaluate<number>(`${twoFrames}.then(() => performance.now())`);
     await page.waitForLoadState("networkidle");
@@ -98,7 +98,7 @@ async function measure(): Promise<Sample> {
     const { metrics } = (await cdp.send("Performance.getMetrics")) as { metrics: { name: string; value: number }[] };
     const heap = metrics.find((metric) => metric.name === "JSHeapUsedSize")?.value ?? Number.NaN;
 
-    const recipes = await hashNavigation(page, "#recipes", "document.querySelector('.recipe-row')");
+    const recipes = await hashNavigation(page, "#/recipes", "document.querySelector('.recipe-row')");
     await page.waitForTimeout(500);
 
     // Record frame intervals in the page while wheel input scrolls the recipe list.
@@ -122,7 +122,7 @@ async function measure(): Promise<Sample> {
     await page.waitForLoadState("networkidle");
     const sample = { load, transfer, images, heap, recipes, frameP50: quantile(frames, 0.5), frameP95: quantile(frames, 0.95) };
 
-    const groceries = await hashNavigation(page, "#groceries", "document.querySelector('.grocery-item')");
+    const groceries = await hashNavigation(page, "#/groceries", "document.querySelector('.grocery-item')");
 
     return { ...sample, groceries };
   } finally {

@@ -1,5 +1,4 @@
 import { defineConfig, type Plugin } from "vite";
-import react from "@vitejs/plugin-react";
 import { cloudflare } from "@cloudflare/vite-plugin";
 import { DevToolsVite } from "@effect/ui-devtools/node";
 import { execFileSync } from "node:child_process";
@@ -32,9 +31,6 @@ function portalDevice(): Plugin {
   };
 }
 
-// MIGRATION(effect-ui/cutover): `react()` stays until React is removed. Effect UI needs no Vite plugin for a
-// client-only app; do not add `HtmlServerVite`, because server rendering is out of scope. Run `npx task
-// benchmark:browser` before and after the switch to compare bundle size, load and frame timing.
 /** Uses Cloudflare only for isolated Preview builds; MCP builds exclude website assets. */
 export default defineConfig(({ mode }) => ({
   define: {
@@ -45,7 +41,6 @@ export default defineConfig(({ mode }) => ({
     ),
   },
   plugins: [
-    react(),
     // `vite dev` only: Effect UI's inspector overlay, hot state, and the agents' MCP server on 4774.
     DevToolsVite.plugin(),
     portalDevice(),
@@ -54,9 +49,8 @@ export default defineConfig(({ mode }) => ({
   publicDir: mode === "cf-mcp-preview" ? false : "public",
   ...(mode === "cf-mcp-preview" && {
     builder: {
-      /** Builds only Worker environments so MCP packaging never uploads the React client. */
+      /** Builds only Worker environments so MCP packaging never uploads the website. */
       async buildApp(builder) {
-        // MCP has no website assets; do not upload the React client or public directory.
         for (const [name, environment] of Object.entries(builder.environments)) {
           if (name !== "client") await builder.build(environment);
           // The Cloudflare plugin's post-order buildApp builds any unbuilt client with index.html.

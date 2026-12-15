@@ -1,7 +1,7 @@
 # Error design
 
 Adapted from [cf-workflow-pool error design](https://github.com/dmmulroy/cf-workflow-pool/blob/main/docs/errors.md)
-for Hearth's React website, Effect household operations, and OAuth MCP Worker.
+for Hearth's Effect UI website, Effect household operations, and OAuth MCP Worker.
 
 Errors are product interfaces and observability data. Help a household member or an
 MCP caller understand the failure and recover without exposing private information.

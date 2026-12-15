@@ -28,7 +28,7 @@ tasks:
     desc: Live production export to disposable local Worker/D1; verify complete values and fresh/snapshot resume lifecycle
     cmds: [node tools/production-data-smoke.ts]
   dev:
-    desc: Start React, the local Worker, and persistent local SQLite through Alchemy
+    desc: Start Effect UI, the local Worker, and persistent local SQLite through Alchemy
     cmds:
       - task: build
       - task --parallel dev:worker dev:web
@@ -54,7 +54,7 @@ tasks:
       - task: build
       - npx alchemy dev --stage "fixture-$(node -e 'console.log(crypto.randomUUID())')"
   dev:web:
-    desc: Start the React development server
+    desc: Start the Effect UI development server
     cmds: [node node_modules/vite/bin/vite.js --experimental-bundle]
   build:
     desc: Build production assets

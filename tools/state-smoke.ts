@@ -86,7 +86,7 @@ try {
     };
     try {
       await check("recipe conflict survives resume and explicit recovery", async () => {
-        const route = `#recipes?view=editor&id=${ids.recipe}`;
+        const route = `#/recipes?view=editor&id=${ids.recipe}`;
         await open(a, route); await open(b, route);
         await b.getByLabel("Recipe name", { exact: true }).fill("My unsaved soup title");
         await a.getByLabel("Step 1", { exact: true }).fill("Roast the vegetables first, then simmer.");
@@ -128,7 +128,7 @@ try {
         assert.deepEqual(saved?.instructions, ["Roast the vegetables first, then simmer."]);
       });
       await check("meal edits cannot overwrite another device", async () => {
-        const route = `#plan?week=2026-10-31&view=editor&id=${ids.recipe}&meal=${ids.meal}`;
+        const route = `#/plan?week=2026-10-31&view=editor&id=${ids.recipe}&meal=${ids.meal}`;
         await open(a, route); await open(b, route);
         await b.getByLabel("Meal note", { exact: true }).fill("My dinner note draft");
         await a.getByLabel("Ingredient 1 quantity", { exact: true }).fill("500");
@@ -139,7 +139,7 @@ try {
         assert.equal((await household()).meals.find(entry => entry.id === ids.meal)?.recipe?.ingredients[0].quantity, 500);
       });
       await check("inline note preserves concurrent schedule and detects competing note", async () => {
-        await open(b, `#plan?week=2026-10-31&view=recipe&id=${ids.recipe}&meal=${ids.meal}`);
+        await open(b, `#/plan?week=2026-10-31&view=recipe&id=${ids.recipe}&meal=${ids.meal}`);
         await b.getByRole("button", { name: "Edit meal note", exact: true }).click();
         await b.getByLabel("Meal note", { exact: true }).fill("Bring the cauliflower");
         const meal = (await household()).meals.find(entry => entry.id === ids.meal);
@@ -160,7 +160,7 @@ try {
         assert.equal((await household()).meals.find(entry => entry.id === ids.meal)?.note, "Their saved note");
       });
       await check("late background response cannot roll back a successful save", async () => {
-        await open(b, `#plan?week=2026-10-31&view=recipe&id=${ids.recipe}&meal=${ids.meal}`);
+        await open(b, `#/plan?week=2026-10-31&view=recipe&id=${ids.recipe}&meal=${ids.meal}`);
         await b.getByRole("button", { name: "Edit meal note", exact: true }).click();
         await b.getByLabel("Meal note", { exact: true }).fill("Newest saved note");
         let release = () => {};
@@ -188,8 +188,8 @@ try {
       });
       await check("grocery and collection editors retain stale drafts", async () => {
         for (const config of [
-          { table: "groceries", id: ids.grocery, route: `#groceries?view=grocery&id=${ids.grocery}`, label: "Store product name", save: "Save grocery item" },
-          { table: "collections", id: ids.collection, route: `#recipes?view=collection&id=${ids.collection}`, label: "Collection name", save: "Save collection" },
+          { table: "groceries", id: ids.grocery, route: `#/groceries?view=grocery&id=${ids.grocery}`, label: "Store product name", save: "Save grocery item" },
+          { table: "collections", id: ids.collection, route: `#/recipes?view=collection&id=${ids.collection}`, label: "Collection name", save: "Save collection" },
         ] as const) {
           await open(b, config.route);
           await b.getByLabel(config.label, { exact: true }).fill("My unsaved name");
@@ -203,7 +203,7 @@ try {
         }
       });
       await check("deleted meal cannot be recreated by an open editor", async () => {
-        await open(b, `#plan?week=2026-10-31&view=editor&id=${ids.recipe}&meal=${ids.meal}`);
+        await open(b, `#/plan?week=2026-10-31&view=editor&id=${ids.recipe}&meal=${ids.meal}`);
         await b.getByLabel("Meal name", { exact: true }).fill("A draft for a deleted dinner");
         const meal = (await household()).meals.find(entry => entry.id === ids.meal);
         assert(meal);
@@ -216,7 +216,7 @@ try {
       await check("Shop Mode check preserves a concurrent count and list edit", async () => {
         // The editor scenario above renamed the grocery on purpose.
         const picked = `Picked up ${(await household()).groceries.find(entry => entry.id === ids.grocery)?.name}`;
-        await open(b, `#shopping?list=${ids.list}&mode=focus`);
+        await open(b, `#/shopping?list=${ids.list}&mode=focus`);
         await expect(b.getByLabel(picked, { exact: true })).not.toBeChecked();
         const list = (await household()).shoppingLists.find(entry => entry.id === ids.list);
         assert(list);

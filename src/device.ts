@@ -11,14 +11,10 @@ const iPad = /Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints >
 // browser's iPhone preview, which narrows the window but keeps a hover-capable fine pointer.
 const forced = new URLSearchParams(location.search).get("device");
 
-// MIGRATION(effect-ui/state): Desktop and touch must keep sharing one state owner and differ only in views.
-// Read the family once in the entry module and pass it as a root prop. Unverified: that a component's
-// `.logic(...)` can be finished by two `Html.component` views; if not, both families read the same root
-// provider.
 /**
  * UI family for this page load. It is decided once: switching families would remount the
  * app and discard drafts held in component state, so an input change applies on reload.
- * `main.tsx` mirrors it to `data-device` on `<html>` for `src/desktop/desktop.css`.
+ * `main.ts` mirrors it to `data-device` on `<html>` for `src/desktop/desktop.css`.
  */
 export const device: Device =
   forced === "desktop" || forced === "touch"

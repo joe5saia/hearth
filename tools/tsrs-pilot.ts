@@ -102,7 +102,7 @@ function control(name: string, config: string, codes: number[], baseline: Return
   assert.deepEqual(additions[0], additions[1], `${name} added diagnostics`);
 }
 
-const probe = "src/__tsrs_pilot__.tsx";
+const probe = "src/__tsrs_pilot__.ts";
 const toolsProbe = "tools/__tsrs_pilot__.ts";
 // Exclusive creates refuse to overwrite existing files.
 writeFileSync(probe, "", { flag: "wx" });
@@ -143,7 +143,7 @@ try {
 
   const restoredHashes: Record<string, string> = {};
   const gateFailures: { command: string; exit: number; output: string }[] = [];
-  for (const path of ["src/domain.ts", "src/main.tsx", "src/server.ts", "tests/api.test.ts", "vite.config.ts", "tools/mcp-preview.ts"]) {
+  for (const path of ["src/domain.ts", "src/main.ts", "src/server.ts", "tests/api.test.ts", "vite.config.ts", "tools/mcp-preview.ts"]) {
     try {
       replace(path, 'const __tsrsPilotNumber: number = "intentional error";');
       control(path, "tsconfig.json", [2322], main);
@@ -174,22 +174,24 @@ try {
 
   const positive = `import { RecipeId } from "./domain.ts";
 import { Schema } from "effect";
+import type { Html } from "effect/ui/html";
+declare const h: Html.H<never>;
 const id: RecipeId = Schema.decodeUnknownSync(RecipeId)("pilot");
-const button = <button disabled={false}>{id}</button>;
+const button = h.button.disabled(false).children(id);
 const request: Request = new Request("https://example.invalid");
 declare const ctx: ExecutionContext;
 ctx.waitUntil(Promise.resolve(request));
 export {};\n`;
   writeFileSync(probe, positive, { flag: "wx" });
-  control("Bundler .ts import, Effect brand, React JSX, DOM and Workers positive", "tsconfig.json", [], main);
+  control("Bundler .ts import, Effect brand, Effect UI, DOM and Workers positive", "tsconfig.json", [], main);
   writeFileSync(probe, `${positive}
 const nullString: string = null;
 const invalidId: RecipeId = "unvalidated";
-const invalidButton = <button disabled="yes" />;
+const invalidButton = h.button.disabled("yes");
 ctx.waitUntil(123);
 import { missing } from "./__tsrs_missing_module__";
 `);
-  control("strict null, Effect brand, JSX prop, Workers argument, missing module", "tsconfig.json", [2322, 2322, 2322, 2345, 2307], main);
+  control("strict null, Effect brand, Effect UI property, Workers argument, missing module", "tsconfig.json", [2322, 2322, 2345, 2345, 2307], main);
   rmSync(probe);
 
   writeFileSync(toolsProbe, 'export const invalidTool: number = "intentional error";\n', { flag: "wx" });

@@ -43,6 +43,8 @@ function canonical(origin: string) {
   return (text: string) =>
     text
       .replaceAll(origin, "<origin>")
+      // The hash router adds one slash. Preserve the full route, query and all other URLs.
+      .replace(/^(\S+ |\s*- \/url: "|\s*"url": "<origin>\/)#\/(?=(?:plan|recipes|shopping|groceries|messages)(?:\?|"|$))/gm, "$1#")
       .replace(
         /\b(?:[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}|[a-f0-9]{32})\b/g,
         (value) => {
@@ -88,7 +90,7 @@ function controls(page: Page, info: TestInfo, origin: string, screens: string[])
       await expect(page.locator("html")).toHaveAttribute("data-device", touch ? "touch" : "desktop");
     },
     nav: async (tab: string) => {
-      const link = page.locator(`nav a[href="#${tab}"]`);
+      const link = page.locator(`nav a[href="#/${tab}"]`);
       await press(link);
       await expect(link).toHaveAttribute("aria-current", "page");
     },

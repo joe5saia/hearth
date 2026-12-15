@@ -91,7 +91,7 @@ try {
   assert(added.ok, "Prepare on-list smoke products.");
   baselineRows = await listRows();
   await mkdir(".amp/in/artifacts", { recursive: true });
-  browser("open", `${url}/#shopping?list=${encodeURIComponent(listId)}`);
+  browser("open", `${url}/#/shopping?list=${encodeURIComponent(listId)}`);
   browser("set", "viewport", "393", "844", "2");
   browser("wait", ".shopping-summary");
   browser("wait", ".purchase-row");

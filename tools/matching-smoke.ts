@@ -50,7 +50,7 @@ const recipe = Schema.decodeSync(RecipeSchema)({
   ],
 });
 const openRecipe = () => {
-  browser("open", `${url}/#recipes`);
+  browser("open", `${url}/#/recipes`);
   browser("reload");
   browser("wait", "--text", recipe.title);
   browser("find", "text", recipe.title, "click", "--exact");

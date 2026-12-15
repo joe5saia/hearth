@@ -1,6 +1,6 @@
 # Hearth
 
-A meal planner for one household: saved recipes, a weekly calendar, and dated grocery shopping lists. React + TypeScript, Effect 4 RC, Cloudflare Workers + D1 (SQLite), and Alchemy 2. Earth colors, restrained transitions, and responsive layouts.
+A meal planner for one household: saved recipes, a weekly calendar, and dated grocery shopping lists. Effect UI + TypeScript, Effect 4, Cloudflare Workers + D1 (SQLite), and Alchemy 2. Earth colors, restrained transitions, and responsive layouts.
 
 ## Core user flows
 
@@ -17,7 +17,7 @@ npm ci
 npx task dev
 ```
 
-Open http://localhost:5173 on your own machine. `task dev` builds the initial static assets, then prepares the production seed and starts Vite with React HMR and Alchemy's local Worker on port 8787. Vite proxies `/api` to that Worker. Alchemy applies SQL migrations and imports the seed before serving requests, persisting isolated SQLite beneath `.alchemy/`. Restarting the app preserves your local household. **Deleting `.alchemy/` deletes local data and development infrastructure state.** Production data and deployment state remain in Cloudflare. Keep the local directory private and backed up.
+Open http://localhost:5173 on your own machine. `task dev` builds the initial static assets, then prepares the production seed and starts Vite with Effect UI DevTools and Alchemy's local Worker on port 8787. Vite proxies `/api` to that Worker. Alchemy applies SQL migrations and imports the seed before serving requests, persisting isolated SQLite beneath `.alchemy/`. Restarting the app preserves your local household. **Deleting `.alchemy/` deletes local data and development infrastructure state.** Production data and deployment state remain in Cloudflare. Keep the local directory private and backed up.
 
 The empty app offers **Try a sample week**. This adds six editable recipes, five meals in the browser's current week, and eight sample grocery products with package sizes, aisles, and ingredient links. Existing matching grocery products are reused rather than overwritten. It never runs automatically in production. You can also start with your own recipe. Example recipes are original demonstration content; source links point to related recipe collections, bundled photos are illustrative, and sample grocery URLs use placeholder example.com links.
 
@@ -525,7 +525,7 @@ npx task ui:golden        # Build this checkout and compare all three layouts
 npx task ui:golden -- --project=phone -g shopping  # One journey while iterating
 ```
 
-Keep [the React references](tests/golden) unchanged during the migration. Run the same command on the
+Keep [the React references](tests/golden) unchanged. Run the same command on the
 candidate checkout. No running dev server, credentials or household export are needed. Use a Debian 13
 x64 Amp orb for matching fonts and the pinned Playwright 1.58.2 Chromium renderer. Each full run uses
 desktop (1440×900), phone (390×844) and tablet (820×1180) at 2× density. Phone and tablet use touch
@@ -541,7 +541,8 @@ Open `.amp/in/golden/report/index.html` after a run. Look under `tests/golden/<l
 
 - Named viewport PNGs. The report shows expected, actual and diff images on failure. Comparison allows
   color rounding (threshold 0.01) and up to ten differing pixels per image for rasterization noise.
-- `screens.txt` with the route and accessible page or active dialog at each checkpoint.
+- `screens.txt` with the route and accessible page or active dialog at each checkpoint. The comparison
+  normalizes the leading slash in Effect UI hash links (`#/plan` and legacy `#plan` open the same page).
 - `api.json` with ordered browser requests and responses, including JSON bodies and status or network
   failure. Local origins, generated IDs, revision tokens and server timestamps are normalized. Repeated
   IDs keep their identity. Shopping membership rows are sorted to break timestamp ties. Request order and
@@ -651,7 +652,7 @@ Initial September 2026 pass, same orb (warm-run medians, milliseconds):
 | Household with photos, household API   |  56.77 | 58.69 |
 
 The main improvements are indexed recipe lookup, one mutable accumulation set per ingredient instead
-of repeatedly copying provenance, and reused number formatters/decoders. React also retains shopping
+of repeatedly copying provenance, and reused number formatters/decoders. That build also retained shopping
 totals until recipes, meals, or dates change; the CPU benchmark measures recomputation, not this cache benefit.
 Small weekly workloads and API timings are noisy; repeat runs rather than treating these figures as thresholds.
 Production JS is essentially unchanged (102,200 → 102,210 gzip bytes).
@@ -671,7 +672,7 @@ npx task benchmark:browser                                 # Against the running
 npx task benchmark:browser -- --rounds 5 --cpu 4 --out /tmp/hearth-browser.json
 ```
 
-Measures the built React app in headless Chromium against a local Worker and its household:
+Measures the built Effect UI app in headless Chromium against a local Worker and its household:
 time until the meal plan is drawn, network and image bytes while visiting Recipes, JS heap,
 Plan → Recipes and Recipes → Groceries navigation, and scroll frame intervals. `--cpu 4` throttles
 the CPU fourfold, closer to a phone. Rebuild (`npx task build`) and restart the Worker before
