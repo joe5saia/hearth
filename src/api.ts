@@ -1,4 +1,4 @@
-import { Option, Schema } from "effect";
+import { Effect, Option, Schema } from "effect";
 import { browserEvent, browserOperation, browserResponse } from "./browser-observability";
 import {
   type Collection,
@@ -12,11 +12,31 @@ import {
 } from "./domain";
 import type { NewTicketMessageSchema, NewTicketSchema } from "./tickets-contract";
 
-/** A household request failure whose message is safe to show; only deliberately translated HTTP failures produce one. */
-export class ApiError extends Error {}
+/** A household request the server answered with a failure; `message` is safe to show and `status` drives recovery. */
+export class ApiError extends Schema.TaggedError<ApiError>()("ApiError", {
+  message: Schema.String,
+  status: Schema.Number,
+}) {}
 
-/** Sends one household API request with telemetry; throws `ApiError` with displayable text when it fails. */
-export async function api(
+/** The request or its response body never arrived, so a write may or may not have committed. */
+export class ApiUnavailable extends Schema.TaggedError<ApiUnavailable>()("ApiUnavailable", {
+  cause: Schema.Defect(),
+}) {}
+
+const failureBody = Schema.Struct({ error: Schema.String });
+
+const guardedPaths = [
+  "recipes",
+  "meals",
+  "groceries",
+  "shopping-items",
+  "collections",
+  "shopping-lists",
+  "shopping-order",
+];
+
+/** Sends one household API request with telemetry; a non-2xx response fails with displayable `ApiError` text. */
+export const api = Effect.fn("api.request")(function* (
   path: string,
   method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE" = "GET",
   body?:
@@ -37,8 +57,10 @@ export async function api(
     | { checked: 0 | 1 }
     | typeof NewTicketSchema.Encoded
     | typeof NewTicketMessageSchema.Encoded,
-  operationId = crypto.randomUUID(),
+  relatedOperationId?: string,
 ) {
+  // Each run gets its own ID, even when one Effect value is reused for repeated requests.
+  const operationId = relatedOperationId ?? crypto.randomUUID();
   const started = performance.now();
 
   const init: RequestInit = {
@@ -53,37 +75,30 @@ export async function api(
 
   if (body && method !== "GET") {
     // The token belongs to the draft being saved, never to a newer background refresh.
-    const guarded =
-      method === "PUT" &&
-      [
-        "recipes",
-        "meals",
-        "groceries",
-        "shopping-items",
-        "collections",
-        "shopping-lists",
-        "shopping-order",
-      ].includes(path);
+    const guarded = method === "PUT" && guardedPaths.includes(path);
 
     init.body = JSON.stringify(
       guarded ? { ...body, expectedRevision: "revision" in body ? (body.revision ?? null) : null } : body,
     );
   }
 
-  let response: Response;
-
-  try {
-    response = await fetch(`/api/${path}`, init);
-  } catch (failure) {
-    browserEvent("browser_request", {
-      operation: browserOperation(path),
-      method,
-      outcome: "network_error",
-      durationMs: performance.now() - started,
-      relatedOperationId: operationId,
-    });
-    throw failure;
-  }
+  // Not abortable: a write the browser already sent must still report its outcome.
+  const response = yield* Effect.tryPromise({
+    try: () => fetch(`/api/${path}`, init),
+    catch: (cause) => new ApiUnavailable({ cause }),
+  }).pipe(
+    Effect.tapError(() =>
+      Effect.sync(() =>
+        browserEvent("browser_request", {
+          operation: browserOperation(path),
+          method,
+          outcome: "network_error",
+          durationMs: performance.now() - started,
+          relatedOperationId: operationId,
+        }),
+      ),
+    ),
+  );
 
   browserEvent("browser_request", {
     operation: browserOperation(path),
@@ -94,20 +109,27 @@ export async function api(
     ...browserResponse(response, operationId),
   });
 
-  if (!response.ok) {
-    const failure = Schema.decodeUnknownOption(Schema.Struct({ error: Schema.String }))(
-      await response.json().catch(() => null),
-    );
+  if (response.ok) return response;
 
-    throw new ApiError(
-      Option.isSome(failure)
-        ? failure.value.error
-        : method === "GET"
-          ? "Household data couldn’t be loaded. Refresh to try loading it again."
-          : "The household request couldn’t be confirmed. Refresh to check the current state before making the change again.",
-      { cause: response.status },
-    );
-  }
+  const failure = Schema.decodeUnknownOption(failureBody)(
+    yield* Effect.promise(() => response.json().catch(() => null)),
+  );
 
-  return response;
-}
+  return yield* new ApiError({
+    status: response.status,
+    message: Option.isSome(failure)
+      ? failure.value.error
+      : method === "GET"
+        ? "Household data couldn’t be loaded. Refresh to try loading it again."
+        : "The household request couldn’t be confirmed. Refresh to check the current state before making the change again.",
+  });
+});
+
+/** Reads and decodes a successful response body; an unreadable body is as uncertain as a lost response. */
+export const responseBody =
+  <S extends Schema.Constraint>(schema: S) =>
+  (response: Response) =>
+    Effect.tryPromise({
+      try: () => response.json(),
+      catch: (cause) => new ApiUnavailable({ cause }),
+    }).pipe(Effect.flatMap(Schema.decodeUnknownEffect(schema)));

@@ -1,7 +1,7 @@
 import { Effect, Schema, Stream } from "effect";
 import { Command, Component, Subscription, UiSchema } from "effect/ui";
 import { Html, HtmlCommand } from "effect/ui/html";
-import { api, ApiError } from "../../api";
+import { api, responseBody } from "../../api";
 import { icon } from "../../icons";
 import { TicketDetailSchema, TicketSummarySchema, type TicketStatus } from "../../tickets-contract";
 import type { Builder, State } from "../State";
@@ -65,8 +65,8 @@ const Message = UiSchema.TaggedEnum({
   Failed: { generation: Schema.Number, retry: outgoing, error: Schema.String },
 });
 
-const list = Effect.tryPromise(async () => (await api("marcus/tickets")).json()).pipe(
-  Effect.flatMap(Schema.decodeUnknownEffect(tickets)),
+const list = api("marcus/tickets").pipe(
+  Effect.flatMap(responseBody(tickets)),
   Effect.map((tickets) => Message.ReceivedList({ tickets })),
 );
 
@@ -79,8 +79,8 @@ function conversations(ticketId: string | null) {
 
   if (!ticketId) return refresh;
 
-  const detail = Effect.tryPromise(async () => (await api(`marcus/tickets/${ticketId}`)).json()).pipe(
-    Effect.flatMap(Schema.decodeUnknownEffect(TicketDetailSchema)),
+  const detail = api(`marcus/tickets/${ticketId}`).pipe(
+    Effect.flatMap(responseBody(TicketDetailSchema)),
     Effect.map((detail) => Message.ReceivedDetail({ detail })),
   );
 
@@ -107,17 +107,12 @@ class Send extends Command.Service<Send>()("Marcus/Send", {
 
         const { messageId, newTicketId } = message;
 
-        return yield* Effect.tryPromise({
-          try: async () => {
-            const response = ticketId
-              ? await api(`marcus/tickets/${ticketId}/messages`, "POST", { messageId, text })
-              : await api("marcus/tickets", "POST", { ticketId: newTicketId, messageId, text });
-
-            return response.json();
-          },
-          catch: (failure) => failure,
-        }).pipe(
-          Effect.flatMap(Schema.decodeUnknownEffect(TicketDetailSchema)),
+        return yield* (
+          ticketId
+            ? api(`marcus/tickets/${ticketId}/messages`, "POST", { messageId, text })
+            : api("marcus/tickets", "POST", { ticketId: newTicketId, messageId, text })
+        ).pipe(
+          Effect.flatMap(responseBody(TicketDetailSchema)),
           Effect.match({
             onSuccess: (detail) => Message.Sent({ generation, detail }),
             onFailure: (failure) =>
@@ -125,7 +120,7 @@ class Send extends Command.Service<Send>()("Marcus/Send", {
                 generation,
                 retry: message,
                 error:
-                  failure instanceof ApiError
+                  failure._tag === "ApiError"
                     ? failure.message
                     : "Your message couldn’t be confirmed. Send it again; Marcus won’t get it twice.",
               }),

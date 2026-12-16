@@ -1,7 +1,7 @@
 import { Effect, Schema } from "effect";
 import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
-import { api, ApiError } from "../../api";
+import { api, responseBody } from "../../api";
 import { RecipeSchema } from "../../domain";
 import { icon } from "../../icons";
 import { Action, type Builder, type State } from "../State";
@@ -19,17 +19,14 @@ const Message = UiSchema.TaggedEnum({ ...importMessages, EditedUrl: { value: Sch
 
 /** Reads a draft for review. Closing the initiating editor discards late responses. */
 export const ImportRecipe = Command.make("editor/ImportRecipe", { args: { url: Schema.String } }, ({ url }) =>
-  Effect.tryPromise({
-    try: async () => (await api("recipes/import", "POST", { url })).json(),
-    catch: (failure) => failure,
-  }).pipe(
-    Effect.flatMap(Schema.decodeUnknownEffect(imported)),
+  api("recipes/import", "POST", { url }).pipe(
+    Effect.flatMap(responseBody(imported)),
     Effect.match({
       onSuccess: Message.Imported,
       onFailure: (failure) =>
         Message.FailedImport({
           error:
-            failure instanceof ApiError
+            failure._tag === "ApiError"
               ? failure.message
               : "The recipe couldn’t be imported. Check the link or add the recipe manually.",
         }),

@@ -1,6 +1,6 @@
 import { Effect, Schema } from "effect";
 import { Command, UiSchema } from "effect/ui";
-import { api, ApiError } from "../api";
+import { api, ApiUnavailable, responseBody } from "../api";
 import { browserEvent, browserOperation, browserResponse } from "../browser-observability";
 import { dateKey, HouseholdSchema, MatchReportSchema } from "../domain";
 import { Action, LocationState, ShoppingEdit } from "./State";
@@ -18,16 +18,66 @@ const id = Schema.TemplateLiteral([
   Schema.String,
 ]);
 
-/** An optimistic edit stays pending through read-back, so navigation cannot change the target list. */
-export const Job = Schema.Struct({
-  action: Action,
+/** Shopping taps that become an optimistic edit before they are written. */
+const ShoppingAction = Schema.Union([
+  Action.cases.Undid,
+  Action.cases.Reordered,
+  Action.cases.ChangedPackages,
+  Action.cases.ToggledChecked,
+  Action.cases.RemovedFromList,
+  Action.cases.AddedToList,
+  Action.cases.AddedExisting,
+  Action.cases.AddedFromMeals,
+  Action.cases.CarriedOver,
+]).pipe(Schema.toTaggedUnion("_tag"));
+
+/** Actions that write one household request without an optimistic edit. */
+const Mutation = Schema.Union([
+  Action.cases.RequestedSample,
+  Action.cases.RequestedMatch,
+  Action.cases.SubmittedGrocery,
+  Action.cases.DeletedGrocery,
+  Action.cases.SubmittedCollection,
+  Action.cases.DeletedCollection,
+  Action.cases.SubmittedRecipe,
+  Action.cases.DeletedRecipe,
+  Action.cases.SubmittedMeal,
+  Action.cases.DeletedMeal,
+  Action.cases.SubmittedNote,
+  Action.cases.LinkedGrocery,
+  Action.cases.SubmittedList,
+  Action.cases.DeletedList,
+  Action.cases.RenamedAisle,
+]);
+
+/** A shopping tap that becomes an optimistic edit. */
+export type ShoppingAction = typeof ShoppingAction.Type;
+
+/** Every action the provider queues as a write. */
+export const Change = Schema.Union([ShoppingAction, Mutation]).pipe(Schema.toTaggedUnion("_tag"));
+
+/** Shopping taps are written as optimistic edits; every other change is a plain mutation. */
+export const isShoppingAction = Change.isAnyOf(ShoppingAction.discriminants);
+
+const queued = {
   entry: Schema.Number,
-  edit: Schema.optional(ShoppingEdit),
-  extraListId: Schema.optional(Schema.String),
-  notice: Schema.optional(Schema.String),
   depth: Schema.Number,
   started: Schema.Number,
-});
+};
+
+/**
+ * An optimistic edit stays pending through read-back, so navigation cannot change the target list.
+ * A job without an edit always carries a mutation, so every job maps to exactly one request.
+ */
+export const Job = Schema.Union([
+  Schema.Struct({
+    ...queued,
+    action: ShoppingAction,
+    edit: ShoppingEdit,
+    notice: Schema.optional(Schema.String),
+  }),
+  Schema.Struct({ ...queued, action: Mutation, extraListId: Schema.optional(Schema.String) }),
+]);
 
 const receipt = Schema.Struct({
   operationId: id,
@@ -74,62 +124,68 @@ export class Load extends Command.Service<Load>()("Hearth/Load", { args: read.fi
   /** Keep the operation ID of a write on its follow-up read for request correlation. */
   static readonly layer = this.toLayer(
     Effect.succeed((request) =>
-      Effect.promise(async () => {
+      Effect.gen(function* () {
         const started = performance.now();
         const operationId = request.receipt?.operationId ?? crypto.randomUUID();
+        const response = yield* api("household", "GET", undefined, operationId);
 
-        try {
-          const response = await api("household", "GET", undefined, operationId);
-          const body = await response.text();
-          const downloaded = performance.now();
-          let data: typeof HouseholdSchema.Type;
+        const body = yield* Effect.tryPromise({
+          try: () => response.text(),
+          catch: (cause) => new ApiUnavailable({ cause }),
+        });
 
-          try {
-            data = Schema.decodeUnknownSync(HouseholdSchema)(JSON.parse(body));
-          } catch (failure) {
-            browserEvent("browser_household", {
-              outcome: "error",
-              reason: "decode_error",
-              durationMs: performance.now() - started,
-              ...browserResponse(response, operationId),
-            });
-            throw failure;
-          }
+        const downloaded = performance.now();
 
-          const decoded = performance.now();
-          requestAnimationFrame(() =>
-            requestAnimationFrame(() =>
+        const data = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(HouseholdSchema))(body).pipe(
+          Effect.tapError(() =>
+            Effect.sync(() =>
               browserEvent("browser_household", {
-                outcome: "success",
-                initial: request.initial,
-                durationMs: performance.now() - (request.initial ? 0 : started),
-                downloadMs: downloaded - started,
-                decodeMs: decoded - downloaded,
-                bytes: new TextEncoder().encode(body).byteLength,
-                recipes: data.recipes.length,
-                meals: data.meals.length,
-                groceries: data.groceries.length,
+                outcome: "error",
+                reason: "decode_error",
+                durationMs: performance.now() - started,
                 ...browserResponse(response, operationId),
               }),
             ),
-          );
+          ),
+        );
 
-          return Message.Read({ read: request, data, error: "" });
-        } catch (failure) {
-          return Message.Read({
-            read: request,
-            error:
-              failure instanceof ApiError
-                ? failure.message
-                : "Household data couldn’t be loaded. Refresh to try loading it again.",
-          });
-        }
-      }),
+        const decoded = performance.now();
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() =>
+            browserEvent("browser_household", {
+              outcome: "success",
+              initial: request.initial,
+              durationMs: performance.now() - (request.initial ? 0 : started),
+              downloadMs: downloaded - started,
+              decodeMs: decoded - downloaded,
+              bytes: new TextEncoder().encode(body).byteLength,
+              recipes: data.recipes.length,
+              meals: data.meals.length,
+              groceries: data.groceries.length,
+              ...browserResponse(response, operationId),
+            }),
+          ),
+        );
+
+        return Message.Read({ read: request, data, error: "" });
+      }).pipe(
+        Effect.catch((failure) =>
+          Effect.succeed(
+            Message.Read({
+              read: request,
+              error:
+                failure._tag === "ApiError"
+                  ? failure.message
+                  : "Household data couldn’t be loaded. Refresh to try loading it again.",
+            }),
+          ),
+        ),
+      ),
     ),
   );
 }
 
-function requestFor({ action: a, edit, extraListId }: typeof Job.Type) {
+function requestFor(job: typeof Job.Type) {
   const request = (
     path: string,
     method: Parameters<typeof api>[1],
@@ -152,7 +208,9 @@ function requestFor({ action: a, edit, extraListId }: typeof Job.Type) {
       close,
     );
 
-  if (edit) {
+  if ("edit" in job) {
+    const { edit } = job;
+
     if (edit.kind === "order") return request("shopping-order", "PUT", edit.order, "Store route saved");
     const path = `shopping-lists/${encodeURIComponent(edit.listId)}/items`;
 
@@ -168,6 +226,8 @@ function requestFor({ action: a, edit, extraListId }: typeof Job.Type) {
         });
     }
   }
+
+  const { action: a, extraListId } = job;
 
   switch (a._tag) {
     case "RequestedSample":
@@ -232,54 +292,53 @@ function requestFor({ action: a, edit, extraListId }: typeof Job.Type) {
       return remove("shopping-lists", a.list, `Deleted ${listName(a.list)} list`, false);
     case "RenamedAisle":
       return request("shopping-aisles", "PUT", { from: a.from, to: a.to }, "Aisle renamed");
-    default:
-      throw new Error(`Not a household mutation: ${a._tag}`);
   }
 }
 
 /** Acknowledgement and refresh are distinct events: never retry an acknowledged mutation. */
 export class Write extends Command.Service<Write>()("Hearth/Write", {
-  args: Job.fields,
+  args: { job: Job },
   success: Message,
   mode: "queue",
 }) {
   /** Sends field-level edits or the original editor revision through the household adapter. */
   static readonly layer = this.toLayer(
-    Effect.succeed((job) =>
-      Effect.promise(async () => {
+    Effect.succeed(({ job }) =>
+      Effect.gen(function* () {
         const { path, method, body, close, toast } = requestFor(job);
         const operationId = crypto.randomUUID();
         const start = { path, close, toast, operationId, dequeued: performance.now() };
 
-        try {
-          const response = await api(path, method, body, operationId);
-
-          const report =
+        return yield* api(path, method, body, operationId).pipe(
+          Effect.flatMap((response) =>
             job.action._tag === "RequestedMatch"
-              ? Schema.decodeUnknownSync(Schema.Struct({ report: MatchReportSchema }))(await response.json())
-                  .report
-              : undefined;
-
-          return Message.Written({
-            receipt: { ...start, acknowledged: true, written: performance.now(), error: "", report },
-          });
-        } catch (failure) {
-          const error =
-            failure instanceof ApiError
-              ? failure.message
-              : job.edit
-                ? "Your shopping change couldn’t be confirmed. Refresh to check the current list before changing it again."
-                : "Your change couldn’t be confirmed. Refresh to check the current household before making it again.";
-
-          const status =
-            failure instanceof ApiError && Schema.is(Schema.Number)(failure.cause)
-              ? failure.cause
-              : undefined;
-
-          return Message.Written({
-            receipt: { ...start, acknowledged: false, written: performance.now(), error, status },
-          });
-        }
+              ? responseBody(Schema.Struct({ report: MatchReportSchema }))(response).pipe(
+                  Effect.map(({ report }) => report),
+                )
+              : Effect.succeed(undefined),
+          ),
+          Effect.match({
+            onSuccess: (report) =>
+              Message.Written({
+                receipt: { ...start, acknowledged: true, written: performance.now(), error: "", report },
+              }),
+            onFailure: (failure) =>
+              Message.Written({
+                receipt: {
+                  ...start,
+                  acknowledged: false,
+                  written: performance.now(),
+                  status: failure._tag === "ApiError" ? failure.status : undefined,
+                  error:
+                    failure._tag === "ApiError"
+                      ? failure.message
+                      : "edit" in job
+                        ? "Your shopping change couldn’t be confirmed. Refresh to check the current list before changing it again."
+                        : "Your change couldn’t be confirmed. Refresh to check the current household before making it again.",
+                },
+              }),
+          }),
+        );
       }),
     ),
   );
@@ -299,7 +358,7 @@ export const RecordSave = Command.make(
 
       const outcome = !r.acknowledged ? "error" : refreshFailed ? "saved_refresh_failed" : "success";
 
-      if (job.edit)
+      if ("edit" in job)
         browserEvent("browser_shopping_save", {
           ...common,
           outcome,

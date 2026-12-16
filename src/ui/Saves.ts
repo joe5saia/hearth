@@ -1,5 +1,14 @@
 import { Command } from "effect/ui";
-import { Job, Load, Message, RecordSave, Write } from "./Household";
+import {
+  type Change,
+  isShoppingAction,
+  type Job,
+  type ShoppingAction,
+  Load,
+  Message,
+  RecordSave,
+  Write,
+} from "./Household";
 import { applyShoppingEdit } from "./Optimistic";
 import { currentList, type Action, type ShoppingEdit } from "./State";
 import { base, focusExtra, go, open, openInitial, restore } from "./history";
@@ -39,13 +48,12 @@ export function openList(m: Next, commands: Commands, list: string) {
 }
 
 /** Capture the selected list and inverse edit at tap time, before another tap or navigation. */
-export function save(m: Next, commands: Commands, action: Action) {
+function shoppingChange(m: Next, action: ShoppingAction) {
   const list = currentList(m);
   const listId = list?.id;
   const entries = m.data.shoppingItems.filter((item) => item.listId === listId);
   let edit: typeof ShoppingEdit.Type | undefined;
   let notice: string | undefined;
-  let extraListId: string | undefined;
 
   switch (action._tag) {
     case "Undid":
@@ -136,44 +144,57 @@ export function save(m: Next, commands: Commands, action: Action) {
       notice = `Added ${items.length} ${items.length === 1 ? "item" : "items"} from ${listName(action.from)} to ${listName(list)}`;
       break;
     }
+  }
 
-    case "SubmittedGrocery":
-      if (m.modal?.kind === "grocery" && m.modal.addToList) {
-        if (!listId) return;
-        extraListId = listId;
-      }
+  return edit && { action, edit, notice };
+}
 
-      break;
+/** Queue a household write; a grocery added from a list keeps that list even if navigation changes it. */
+export function save(m: Next, commands: Commands, action: typeof Change.Type) {
+  let change;
+
+  if (isShoppingAction(action)) {
+    change = shoppingChange(m, action);
+
+    if (!change) return;
+  } else {
+    let extraListId: string | undefined;
+
+    if (action._tag === "SubmittedGrocery" && m.modal?.kind === "grocery" && m.modal.addToList) {
+      extraListId = currentList(m)?.id;
+
+      if (!extraListId) return;
+    }
+
+    change = { action, extraListId };
   }
 
   m.epoch++;
   m.error = "";
 
-  if (edit) {
+  if ("edit" in change) {
     m.revision++;
     m.shoppingPending++;
-    m.data = { ...m.data, ...applyShoppingEdit(m.data, edit) };
+    m.data = { ...m.data, ...applyShoppingEdit(m.data, change.edit) };
   }
 
-  if (!edit || action._tag === "AddedFromMeals") m.busy = true;
+  if (!("edit" in change) || action._tag === "AddedFromMeals") m.busy = true;
 
   const job: typeof Job.Type = {
-    action,
+    ...change,
     entry: m.entry,
-    edit,
-    notice,
-    extraListId,
     depth: m.shoppingPending,
     started: performance.now(),
   };
 
-  if (!m.pending.length) commands.push(Write.make(job));
+  if (!m.pending.length) commands.push(Write.make({ job }));
   m.pending = [...m.pending, job];
 }
 
 /** Only the last optimistic write in a burst needs a round trip for the authoritative snapshot. */
 export function written(m: Next, commands: Commands, receipt: Receipt) {
-  const { edit } = m.pending[0];
+  const job = m.pending[0];
+  const edit = "edit" in job ? job.edit : undefined;
   const { status, acknowledged } = receipt;
 
   if (acknowledged) {
@@ -196,30 +217,32 @@ export function written(m: Next, commands: Commands, receipt: Receipt) {
 
 function finish(m: Next, commands: Commands, receipt: Receipt, refreshFailed: boolean) {
   const [job, ...remaining] = m.pending;
-  const { action, edit, entry } = job;
+  const { action, entry } = job;
+  const edit = "edit" in job ? job.edit : undefined;
   const { acknowledged, close, status } = receipt;
   m.pending = remaining;
-  m.busy = remaining.some((next) => !next.edit || next.action._tag === "AddedFromMeals");
+  m.busy = remaining.some((next) => !("edit" in next) || next.action._tag === "AddedFromMeals");
 
   if (edit) {
     m.shoppingPending--;
     m.revision++;
 
     const shopping = remaining.reduce(
-      (current, next) => (next.edit ? applyShoppingEdit(current, next.edit) : current),
+      (current, next) => ("edit" in next ? applyShoppingEdit(current, next.edit) : current),
       m.confirmed,
     );
 
     m.data = { ...m.data, ...shopping };
 
     const superseded = remaining.some(
-      ({ edit: next }) =>
-        next?.kind === edit.kind &&
+      (other) =>
+        "edit" in other &&
+        other.edit.kind === edit.kind &&
         (edit.kind === "order" ||
           (edit.kind === "item" &&
-            next.kind === "item" &&
-            next.listId === edit.listId &&
-            next.groceryId === edit.groceryId)),
+            other.edit.kind === "item" &&
+            other.edit.listId === edit.listId &&
+            other.edit.groceryId === edit.groceryId)),
     );
 
     if (acknowledged) {
@@ -239,7 +262,7 @@ function finish(m: Next, commands: Commands, receipt: Receipt, refreshFailed: bo
         m.modal = null;
         m.drafts = {};
 
-        if (job.extraListId) {
+        if ("extraListId" in job && job.extraListId) {
           m.extra = "";
           commands.push(focusExtra);
         }
@@ -257,7 +280,7 @@ function finish(m: Next, commands: Commands, receipt: Receipt, refreshFailed: bo
         : "Your change was saved, but the latest household data is unavailable. Refresh the list before making further changes.";
   }
 
-  const notice = job.notice ?? receipt.toast;
+  const notice = ("notice" in job ? job.notice : undefined) ?? receipt.toast;
 
   if (acknowledged && notice) toast(m, notice);
   m.result = {
@@ -272,7 +295,7 @@ function finish(m: Next, commands: Commands, receipt: Receipt, refreshFailed: bo
   };
   commands.push(RecordSave.make({ job, receipt, refreshFailed }).pipe(Command.asNoop));
 
-  if (remaining.length) commands.push(Write.make(remaining[0]));
+  if (remaining.length) commands.push(Write.make({ job: remaining[0] }));
 }
 
 /** Even a stale read completes its own save; only a current snapshot may replace household data. */
@@ -287,7 +310,7 @@ export function received(m: Next, commands: Commands, { read, data, error }: Rea
     m.data = {
       ...data,
       ...m.pending.reduce(
-        (current, job) => (job.edit ? applyShoppingEdit(current, job.edit) : current),
+        (current, job) => ("edit" in job ? applyShoppingEdit(current, job.edit) : current),
         m.confirmed,
       ),
     };

@@ -1,7 +1,7 @@
 import { Effect, Schema, Stream } from "effect";
 import { Command, Component, Mount, UiSchema } from "effect/ui";
 import { Html, HtmlCommand, HtmlFiles } from "effect/ui/html";
-import { ApiError, api } from "../../api";
+import { api, responseBody } from "../../api";
 import {
   CollectionSchema,
   GroceryItemSchema,
@@ -109,19 +109,14 @@ export const Sync = Command.make(
   "editor/Sync",
   { args: { recipe: Schema.toEncoded(RecipeSchema) } },
   ({ recipe }) =>
-    Effect.tryPromise({
-      try: async () => (await api("recipes/match", "POST", recipe)).json(),
-      catch: (failure) => failure,
-    }).pipe(
-      Effect.flatMap(
-        Schema.decodeUnknownEffect(Schema.Struct({ recipe: RecipeSchema, report: MatchReportSchema })),
-      ),
+    api("recipes/match", "POST", recipe).pipe(
+      Effect.flatMap(responseBody(Schema.Struct({ recipe: RecipeSchema, report: MatchReportSchema }))),
       Effect.match({
         onSuccess: Message.Synced,
         onFailure: (failure) =>
           Message.FailedSync({
             error:
-              failure instanceof ApiError
+              failure._tag === "ApiError"
                 ? failure.message
                 : "Ingredient suggestions couldn’t be loaded. Try syncing again or choose groceries manually; save the recipe to keep your choices.",
           }),
