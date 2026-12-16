@@ -122,12 +122,12 @@ export function browserEvent(event: BrowserEvent["event"], fields: BrowserMeasur
 }
 
 /** Applies server telemetry opt-in and returns validated response correlation for a generated operation ID. */
-export function browserResponse(response: Response, operationId: string) {
-  enabled = response.headers.get("X-Hearth-Telemetry") === "1";
+export function browserResponse(headers: Headers, operationId: string) {
+  enabled = headers.get("X-Hearth-Telemetry") === "1";
 
   if (!enabled) queue.length = 0;
-  const requestId = response.headers.get("X-Hearth-Request-Id") ?? "";
-  const traceId = response.headers.get("X-Hearth-Trace-Id") ?? "";
+  const requestId = headers.get("X-Hearth-Request-Id") ?? "";
+  const traceId = headers.get("X-Hearth-Trace-Id") ?? "";
 
   return {
     relatedOperationId: operationId,

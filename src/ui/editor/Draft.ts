@@ -1,7 +1,7 @@
 import { Effect, Schema, Stream } from "effect";
 import { Command, Component, Mount, UiSchema } from "effect/ui";
 import { Html, HtmlCommand, HtmlFiles } from "effect/ui/html";
-import { api, responseBody } from "../../api";
+import { api, draft as recipeFrom } from "../../api";
 import {
   CollectionSchema,
   GroceryItemSchema,
@@ -109,8 +109,9 @@ export const Sync = Command.make(
   "editor/Sync",
   { args: { recipe: Schema.toEncoded(RecipeSchema) } },
   ({ recipe }) =>
-    api("recipes/match", "POST", recipe).pipe(
-      Effect.flatMap(responseBody(Schema.Struct({ recipe: RecipeSchema, report: MatchReportSchema }))),
+    api((h) =>
+      Effect.flatMap(recipeFrom(RecipeSchema)(recipe), (payload) => h.recipes.matchRecipe({ payload })),
+    ).pipe(
       Effect.match({
         onSuccess: Message.Synced,
         onFailure: (failure) =>

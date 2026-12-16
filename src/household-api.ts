@@ -61,6 +61,31 @@ export class UnavailableFailure extends Schema.Class<UnavailableFailure>("hearth
   },
 ) {}
 
+/** A failure the server explains to the household; `error` is safe to show. */
+export type PublicFailure =
+  | BadRequestFailure
+  | ForbiddenFailure
+  | NotFoundFailure
+  | ConflictFailure
+  | ServerFailure
+  | UnavailableFailure;
+
+const publicFailures = [
+  [BadRequestFailure, 400],
+  [ForbiddenFailure, 403],
+  [NotFoundFailure, 404],
+  [ConflictFailure, 409],
+  [ServerFailure, 500],
+  [UnavailableFailure, 503],
+] as const;
+
+/** Recognizes a failure the server explained, as the client decodes it from a declared status. */
+export const isPublicFailure = Schema.is(Schema.Union(publicFailures.map(([schema]) => schema)));
+
+/** The HTTP status a public failure is sent with. */
+export const failureStatus = (failure: PublicFailure) =>
+  publicFailures.find(([schema]) => failure instanceof schema)?.[1] ?? 500;
+
 /** The revision a guarded write was drafted from, or null to create; decoded before the body. */
 export class ExpectedRevision extends Context.Service<ExpectedRevision, typeof ExpectedRevisionSchema.Type>()(
   "hearth/ExpectedRevision",
@@ -100,7 +125,24 @@ export const operationHeader = "X-Hearth-Operation-Id";
 /** Header marking a client that keeps ingredient sections; saves from older tabs cannot drop them. */
 export const sectionsHeader = "X-Hearth-Ingredient-Sections";
 
-const errors = [BadRequestFailure, NotFoundFailure, ConflictFailure, ServerFailure, UnavailableFailure];
+const errors = [
+  BadRequestFailure,
+  ForbiddenFailure,
+  NotFoundFailure,
+  ConflictFailure,
+  ServerFailure,
+  UnavailableFailure,
+];
+
+/**
+ * A guarded write's body: the record plus the revision its draft was read at. `RevisionGuard` checks the
+ * revision before the record is validated; the record's own `revision` is the stored value it came from.
+ */
+const guarded = <Fields extends Schema.Struct.Fields>(fields: Fields) =>
+  Schema.Struct({ ...fields, expectedRevision: Schema.optional(ExpectedRevisionSchema) });
+
+/** A guarded delete's body names only the revision being deleted. */
+const RevisionOnly = guarded({});
 
 const Ok = Schema.Struct({ ok: Schema.Literal(true) });
 
@@ -134,26 +176,44 @@ const ticketId = Schema.String.check(Schema.isPattern(/^[0-9a-f-]{36}$/));
 
 /** The household snapshot both website families render. */
 export class HouseholdGroup extends HttpApiGroup.make("household").add(
-  HttpApiEndpoint.get("getHousehold", "/household", { success: HouseholdSchema, error: errors }),
-  HttpApiEndpoint.post("addSample", "/demo", { query: { today: DateSchema }, success: Ok, error: errors }),
+  HttpApiEndpoint.get("getHousehold", "/household", {
+    disableCodecs: true,
+    success: HouseholdSchema,
+    error: errors,
+  }),
+  HttpApiEndpoint.post("addSample", "/demo", {
+    disableCodecs: true,
+    query: { today: DateSchema },
+    success: Ok,
+    error: errors,
+  }),
 ) {}
 
 /** Recipes, their import from a link, and grocery matching for a draft. */
 export class RecipesGroup extends HttpApiGroup.make("recipes").add(
-  HttpApiEndpoint.put("saveRecipe", "/recipes", { payload: RecipeSchema, success: Ok, error: errors })
+  HttpApiEndpoint.put("saveRecipe", "/recipes", {
+    disableCodecs: true,
+    payload: guarded(RecipeSchema.fields),
+    success: Ok,
+    error: errors,
+  })
     .annotate(InvalidPayload, "The recipe is missing required fields.")
     .middleware(RevisionGuard),
   HttpApiEndpoint.delete("deleteRecipe", "/recipes/:id", {
+    disableCodecs: true,
+    payload: RevisionOnly,
     params: { id: RecipeId },
     success: Ok,
     error: errors,
   }).middleware(RevisionGuard),
   HttpApiEndpoint.post("importRecipe", "/recipes/import", {
+    disableCodecs: true,
     payload: Schema.Struct({ url: Schema.String }),
     success: ImportedRecipeSchema,
     error: errors,
   }).annotate(InvalidPayload, "Paste a NYT Cooking recipe URL."),
   HttpApiEndpoint.post("matchRecipe", "/recipes/match", {
+    disableCodecs: true,
     payload: RecipeSchema,
     success: RecipeMatchSchema,
     error: errors,
@@ -162,16 +222,24 @@ export class RecipesGroup extends HttpApiGroup.make("recipes").add(
 
 /** Planned meals; a note edit compares the note it replaces instead of the whole meal's revision. */
 export class MealsGroup extends HttpApiGroup.make("meals").add(
-  HttpApiEndpoint.put("saveMeal", "/meals", { payload: MealSchema, success: Ok, error: errors })
+  HttpApiEndpoint.put("saveMeal", "/meals", {
+    disableCodecs: true,
+    payload: guarded(MealSchema.fields),
+    success: Ok,
+    error: errors,
+  })
     .annotate(InvalidPayload, "The meal is missing required fields.")
     .middleware(RevisionGuard),
   HttpApiEndpoint.patch("saveMealNote", "/meals/:id", {
+    disableCodecs: true,
     params: { id: Schema.String },
     payload: Schema.Struct({ note: MealSchema.fields.note, expectedNote: MealSchema.fields.note }),
     success: Ok,
     error: errors,
   }).annotate(InvalidPayload, "Send the note and the previously read note."),
   HttpApiEndpoint.delete("deleteMeal", "/meals/:id", {
+    disableCodecs: true,
+    payload: RevisionOnly,
     params: { id: Schema.String },
     success: Ok,
     error: errors,
@@ -181,26 +249,35 @@ export class MealsGroup extends HttpApiGroup.make("meals").add(
 /** The grocery catalog, aisles, and catalog-wide ingredient matching. */
 export class GroceriesGroup extends HttpApiGroup.make("groceries").add(
   HttpApiEndpoint.put("saveGrocery", "/groceries", {
-    payload: GroceryItemSchema,
+    disableCodecs: true,
+    payload: guarded(GroceryItemSchema.fields),
     success: Ok,
     error: errors,
   })
     .annotate(InvalidPayload, "Invalid grocery item.")
     .middleware(RevisionGuard),
   HttpApiEndpoint.delete("deleteGrocery", "/groceries/:id", {
+    disableCodecs: true,
+    payload: RevisionOnly,
     params: { id: GroceryId },
     success: Ok,
     error: errors,
   }).middleware(RevisionGuard),
-  HttpApiEndpoint.post("matchGroceries", "/groceries/match", { success: GroceryMatchSchema, error: errors }),
+  HttpApiEndpoint.post("matchGroceries", "/groceries/match", {
+    disableCodecs: true,
+    success: GroceryMatchSchema,
+    error: errors,
+  }),
   HttpApiEndpoint.put("saveGroceryToList", "/shopping-items", {
-    payload: Schema.Struct({ ...GroceryItemSchema.fields, listId: ShoppingListSchema.fields.id }),
+    disableCodecs: true,
+    payload: guarded({ ...GroceryItemSchema.fields, listId: ShoppingListSchema.fields.id }),
     success: Ok,
     error: errors,
   })
     .annotate(InvalidPayload, "Invalid grocery item.")
     .middleware(RevisionGuard),
   HttpApiEndpoint.put("renameAisle", "/shopping-aisles", {
+    disableCodecs: true,
     payload: RenameAisleSchema,
     success: Ok,
     error: errors,
@@ -210,13 +287,16 @@ export class GroceriesGroup extends HttpApiGroup.make("groceries").add(
 /** Recipe collections, referenced from recipes by name. */
 export class CollectionsGroup extends HttpApiGroup.make("collections").add(
   HttpApiEndpoint.put("saveCollection", "/collections", {
-    payload: CollectionSchema,
+    disableCodecs: true,
+    payload: guarded(CollectionSchema.fields),
     success: Ok,
     error: errors,
   })
     .annotate(InvalidPayload, "Add a collection name.")
     .middleware(RevisionGuard),
   HttpApiEndpoint.delete("deleteCollection", "/collections/:id", {
+    disableCodecs: true,
+    payload: RevisionOnly,
     params: { id: Schema.String },
     success: Ok,
     error: errors,
@@ -226,37 +306,44 @@ export class CollectionsGroup extends HttpApiGroup.make("collections").add(
 /** Dated shopping lists, their items as field-scoped edits, and the household store route. */
 export class ShoppingGroup extends HttpApiGroup.make("shopping").add(
   HttpApiEndpoint.put("saveShoppingOrder", "/shopping-order", {
-    payload: ShoppingOrderSchema,
+    disableCodecs: true,
+    payload: guarded(ShoppingOrderSchema.fields),
     success: Ok,
     error: errors,
   })
     .annotate(InvalidPayload, "Invalid shopping order.")
     .middleware(RevisionGuard),
   HttpApiEndpoint.put("saveShoppingList", "/shopping-lists", {
-    payload: ShoppingListSchema,
+    disableCodecs: true,
+    payload: guarded(ShoppingListSchema.fields),
     success: Ok,
     error: errors,
   })
     .annotate(InvalidPayload, "Choose a list date and a label of 100 characters or less.")
     .middleware(RevisionGuard),
   HttpApiEndpoint.delete("deleteShoppingList", "/shopping-lists/:listId", {
+    disableCodecs: true,
+    payload: RevisionOnly,
     params: { listId: Schema.String },
     success: Ok,
     error: errors,
   }).middleware(RevisionGuard),
   HttpApiEndpoint.post("addShoppingItems", "/shopping-lists/:listId/items", {
+    disableCodecs: true,
     params: { listId: Schema.String },
     payload: Schema.Struct({ items: ShoppingAdditionsSchema }),
     success: ShoppingAdditionResultSchema,
     error: errors,
   }).annotate(InvalidPayload, "Add between 1 and 500 groceries, each once, with whole package counts."),
   HttpApiEndpoint.delete("removeShoppingItems", "/shopping-lists/:listId/items", {
+    disableCodecs: true,
     params: { listId: Schema.String },
     payload: Schema.Struct({ groceryIds: Schema.Array(GroceryId).check(Schema.isBetweenLength(1, 500)) }),
     success: ShoppingRemovalResultSchema,
     error: errors,
   }).annotate(InvalidPayload, "Choose between 1 and 500 groceries to remove."),
   HttpApiEndpoint.patch("setShoppingItem", "/shopping-lists/:listId/items/:groceryId", {
+    disableCodecs: true,
     params: { listId: Schema.String, groceryId: GroceryId },
     payload: ShoppingItemPatchSchema,
     success: Ok,
@@ -267,15 +354,18 @@ export class ShoppingGroup extends HttpApiGroup.make("shopping").add(
 /** Conversations with Marcus; the author always comes from the verified caller, never the body. */
 export class MarcusGroup extends HttpApiGroup.make("marcus").add(
   HttpApiEndpoint.get("listTickets", "/marcus/tickets", {
+    disableCodecs: true,
     success: Schema.Array(TicketSummarySchema),
     error: errors,
   }),
   HttpApiEndpoint.get("getTicket", "/marcus/tickets/:ticketId", {
+    disableCodecs: true,
     params: { ticketId },
     success: TicketDetailSchema,
     error: errors,
   }),
   HttpApiEndpoint.post("openTicket", "/marcus/tickets", {
+    disableCodecs: true,
     payload: NewTicketSchema,
     success: TicketDetailSchema,
     error: errors,
@@ -283,6 +373,7 @@ export class MarcusGroup extends HttpApiGroup.make("marcus").add(
     .annotate(InvalidPayload, "Write a message of up to 4,000 characters.")
     .middleware(RequireAuthor),
   HttpApiEndpoint.post("addTicketMessage", "/marcus/tickets/:ticketId/messages", {
+    disableCodecs: true,
     params: { ticketId },
     payload: NewTicketMessageSchema,
     success: TicketDetailSchema,

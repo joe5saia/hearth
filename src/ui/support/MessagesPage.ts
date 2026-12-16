@@ -1,7 +1,7 @@
 import { Effect, Schema, Stream } from "effect";
 import { Command, Component, Subscription, UiSchema } from "effect/ui";
 import { Html, HtmlCommand } from "effect/ui/html";
-import { api, responseBody } from "../../api";
+import { api } from "../../api";
 import { icon } from "../../icons";
 import { TicketDetailSchema, TicketSummarySchema, type TicketStatus } from "../../tickets-contract";
 import type { Builder, State } from "../State";
@@ -65,8 +65,7 @@ const Message = UiSchema.TaggedEnum({
   Failed: { generation: Schema.Number, retry: outgoing, error: Schema.String },
 });
 
-const list = api("marcus/tickets").pipe(
-  Effect.flatMap(responseBody(tickets)),
+const list = api((h) => h.marcus.listTickets(), { read: true }).pipe(
   Effect.map((tickets) => Message.ReceivedList({ tickets })),
 );
 
@@ -79,8 +78,7 @@ function conversations(ticketId: string | null) {
 
   if (!ticketId) return refresh;
 
-  const detail = api(`marcus/tickets/${ticketId}`).pipe(
-    Effect.flatMap(responseBody(TicketDetailSchema)),
+  const detail = api((h) => h.marcus.getTicket({ params: { ticketId } }), { read: true }).pipe(
     Effect.map((detail) => Message.ReceivedDetail({ detail })),
   );
 
@@ -107,12 +105,11 @@ class Send extends Command.Service<Send>()("Marcus/Send", {
 
         const { messageId, newTicketId } = message;
 
-        return yield* (
+        return yield* api((h) =>
           ticketId
-            ? api(`marcus/tickets/${ticketId}/messages`, "POST", { messageId, text })
-            : api("marcus/tickets", "POST", { ticketId: newTicketId, messageId, text })
+            ? h.marcus.addTicketMessage({ params: { ticketId }, payload: { messageId, text } })
+            : h.marcus.openTicket({ payload: { ticketId: newTicketId, messageId, text } }),
         ).pipe(
-          Effect.flatMap(responseBody(TicketDetailSchema)),
           Effect.match({
             onSuccess: (detail) => Message.Sent({ generation, detail }),
             onFailure: (failure) =>

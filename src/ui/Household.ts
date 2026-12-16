@@ -1,8 +1,16 @@
-import { Effect, Schema } from "effect";
+import { Effect, Predicate, Schema } from "effect";
 import { Command, UiSchema } from "effect/ui";
-import { api, ApiUnavailable, responseBody } from "../api";
+import { api, ApiUnavailable, draft } from "../api";
 import { browserEvent, browserOperation, browserResponse } from "../browser-observability";
-import { dateKey, HouseholdSchema, MatchReportSchema } from "../domain";
+import {
+  dateKey,
+  GroceryItemSchema,
+  HouseholdSchema,
+  MatchReportSchema,
+  MealSchema,
+  RecipeSchema,
+  ShoppingListSchema,
+} from "../domain";
 import { Action, LocationState, ShoppingEdit } from "./State";
 import { listName } from "./lists/format";
 
@@ -127,12 +135,15 @@ export class Load extends Command.Service<Load>()("Hearth/Load", { args: read.fi
       Effect.gen(function* () {
         const started = performance.now();
         const operationId = request.receipt?.operationId ?? crypto.randomUUID();
-        const response = yield* api("household", "GET", undefined, operationId);
 
-        const body = yield* Effect.tryPromise({
-          try: () => response.text(),
-          catch: (cause) => new ApiUnavailable({ cause }),
+        // The raw response, so download and decode time are measured separately.
+        const response = yield* api((h) => h.household.getHousehold({ responseMode: "response-only" }), {
+          operationId,
+          read: true,
         });
+
+        const body = yield* response.text.pipe(Effect.mapError((cause) => new ApiUnavailable({ cause })));
+        const headers = new Headers(response.headers);
 
         const downloaded = performance.now();
 
@@ -143,7 +154,7 @@ export class Load extends Command.Service<Load>()("Hearth/Load", { args: read.fi
                 outcome: "error",
                 reason: "decode_error",
                 durationMs: performance.now() - started,
-                ...browserResponse(response, operationId),
+                ...browserResponse(headers, operationId),
               }),
             ),
           ),
@@ -162,7 +173,7 @@ export class Load extends Command.Service<Load>()("Hearth/Load", { args: read.fi
               recipes: data.recipes.length,
               meals: data.meals.length,
               groceries: data.groceries.length,
-              ...browserResponse(response, operationId),
+              ...browserResponse(headers, operationId),
             }),
           ),
         );
@@ -185,45 +196,54 @@ export class Load extends Command.Service<Load>()("Hearth/Load", { args: read.fi
   );
 }
 
+type Client = Parameters<Parameters<typeof api>[0]>[0];
+
+const grocery = draft(GroceryItemSchema);
+
+const recipeDraft = draft(RecipeSchema);
+
+const mealDraft = draft(MealSchema);
+
+const listDraft = draft(ShoppingListSchema);
+
+// `path` labels the write for telemetry and conflict recovery; the client builds the real URL from the API.
 function requestFor(job: typeof Job.Type) {
   const request = (
     path: string,
-    method: Parameters<typeof api>[1],
-    body: Parameters<typeof api>[2],
+    call: (household: Client) => Effect.Effect<unknown, unknown>,
     toast = "",
     close = false,
-  ) => ({ path, method, body, toast, close });
+  ) => ({ path, call, toast, close });
 
-  const remove = (
-    path: string,
-    record: { id: string; revision?: string | undefined },
-    toast: string,
-    close = true,
-  ) =>
-    request(
-      `${path}/${encodeURIComponent(record.id)}`,
-      "DELETE",
-      { expectedRevision: record.revision ?? null },
-      toast,
-      close,
-    );
+  const guard = (record: { readonly revision?: string | undefined }) => record.revision ?? null;
 
   if ("edit" in job) {
     const { edit } = job;
 
-    if (edit.kind === "order") return request("shopping-order", "PUT", edit.order, "Store route saved");
+    if (edit.kind === "order")
+      return request(
+        "shopping-order",
+        (h) =>
+          h.shopping.saveShoppingOrder({ payload: { ...edit.order, expectedRevision: guard(edit.order) } }),
+        "Store route saved",
+      );
     const path = `shopping-lists/${encodeURIComponent(edit.listId)}/items`;
+    const params = { listId: edit.listId };
 
     switch (edit.kind) {
       case "add":
-        return request(path, "POST", { items: edit.items });
+        return request(path, (h) => h.shopping.addShoppingItems({ params, payload: { items: edit.items } }));
       case "remove":
-        return request(path, "DELETE", { groceryIds: edit.groceryIds });
+        return request(path, (h) =>
+          h.shopping.removeShoppingItems({ params, payload: { groceryIds: edit.groceryIds } }),
+        );
       case "item":
-        return request(`${path}/${encodeURIComponent(edit.groceryId)}`, "PATCH", {
-          checked: edit.checked,
-          packages: edit.packages,
-        });
+        return request(`${path}/${encodeURIComponent(edit.groceryId)}`, (h) =>
+          h.shopping.setShoppingItem({
+            params: { ...params, groceryId: edit.groceryId },
+            payload: { checked: edit.checked, packages: edit.packages },
+          }),
+        );
     }
   }
 
@@ -231,67 +251,184 @@ function requestFor(job: typeof Job.Type) {
 
   switch (a._tag) {
     case "RequestedSample":
-      return request(`demo?today=${dateKey(new Date())}`, "POST", undefined, "Your sample week is ready");
+      return request(
+        "demo",
+        (h) => h.household.addSample({ query: { today: dateKey(new Date()) } }),
+        "Your sample week is ready",
+      );
     case "RequestedMatch":
-      return request("groceries/match", "POST", undefined);
+      return request("groceries/match", (h) => h.groceries.matchGroceries());
     case "SubmittedGrocery":
       return extraListId
-        ? request("shopping-items", "PUT", { ...a.item, listId: extraListId }, `Added ${a.item.name}`, true)
-        : request("groceries", "PUT", a.item, "Grocery item saved", !a.nested);
+        ? request(
+            "shopping-items",
+            (h) =>
+              Effect.flatMap(grocery(a.item), (item) =>
+                h.groceries.saveGroceryToList({
+                  payload: { ...item, listId: extraListId, expectedRevision: guard(item) },
+                }),
+              ),
+            `Added ${a.item.name}`,
+            true,
+          )
+        : request(
+            "groceries",
+            (h) =>
+              Effect.flatMap(grocery(a.item), (item) =>
+                h.groceries.saveGrocery({ payload: { ...item, expectedRevision: guard(item) } }),
+              ),
+            "Grocery item saved",
+            !a.nested,
+          );
     case "DeletedGrocery":
-      return remove("groceries", a.item, "Grocery item deleted");
+      return request(
+        `groceries/${encodeURIComponent(a.item.id)}`,
+        (h) =>
+          Effect.flatMap(grocery(a.item), (item) =>
+            h.groceries.deleteGrocery({
+              params: { id: item.id },
+              payload: { expectedRevision: guard(item) },
+            }),
+          ),
+        "Grocery item deleted",
+        true,
+      );
     case "SubmittedCollection":
-      return request("collections", "PUT", a.collection, "Collection saved");
+      return request(
+        "collections",
+        (h) =>
+          h.collections.saveCollection({
+            payload: { ...a.collection, expectedRevision: guard(a.collection) },
+          }),
+        "Collection saved",
+      );
     case "DeletedCollection":
-      return remove("collections", a.collection, "Collection deleted; recipes kept", false);
-    case "SubmittedRecipe":
-      return a.meal
-        ? request("meals", "PUT", { ...a.meal, recipe: a.recipe }, "Meal saved", true)
+      return request(
+        `collections/${encodeURIComponent(a.collection.id)}`,
+        (h) =>
+          h.collections.deleteCollection({
+            params: { id: a.collection.id },
+            payload: { expectedRevision: guard(a.collection) },
+          }),
+        "Collection deleted; recipes kept",
+      );
+    case "SubmittedRecipe": {
+      const { meal, recipe } = a;
+
+      return meal
+        ? request(
+            "meals",
+            (h) =>
+              Effect.flatMap(mealDraft({ ...meal, recipe }), (saved) =>
+                h.meals.saveMeal({ payload: { ...saved, expectedRevision: guard(saved) } }),
+              ),
+            "Meal saved",
+            true,
+          )
         : request(
             "recipes",
-            "PUT",
-            a.recipe,
+            (h) =>
+              Effect.flatMap(recipeDraft(recipe), (saved) =>
+                h.recipes.saveRecipe({ payload: { ...saved, expectedRevision: guard(saved) } }),
+              ),
             a.isNew
               ? "Recipe saved. Automatic grocery matches appear after refresh."
               : "Recipe saved to your collection",
             true,
           );
+    }
+
     case "DeletedRecipe":
-      return remove("recipes", a.recipe, "Recipe deleted");
+      return request(
+        `recipes/${encodeURIComponent(a.recipe.id)}`,
+        (h) =>
+          Effect.flatMap(recipeDraft(a.recipe), (recipe) =>
+            h.recipes.deleteRecipe({
+              params: { id: recipe.id },
+              payload: { expectedRevision: guard(recipe) },
+            }),
+          ),
+        "Recipe deleted",
+        true,
+      );
     case "SubmittedMeal":
-      return request("meals", "PUT", a.meal, "Meal plan updated", true);
+      return request(
+        "meals",
+        (h) =>
+          Effect.flatMap(mealDraft(a.meal), (meal) =>
+            h.meals.saveMeal({ payload: { ...meal, expectedRevision: guard(meal) } }),
+          ),
+        "Meal plan updated",
+        true,
+      );
     case "DeletedMeal":
-      return remove("meals", a.meal, "Meal removed", a.close);
+      return request(
+        `meals/${encodeURIComponent(a.meal.id)}`,
+        (h) =>
+          h.meals.deleteMeal({ params: { id: a.meal.id }, payload: { expectedRevision: guard(a.meal) } }),
+        "Meal removed",
+        a.close,
+      );
     case "SubmittedNote":
       return request(
         `meals/${encodeURIComponent(a.meal.id)}`,
-        "PATCH",
-        { note: a.note, expectedNote: a.expectedNote },
+        (h) =>
+          h.meals.saveMealNote({
+            params: { id: a.meal.id },
+            payload: { note: a.note, expectedNote: a.expectedNote },
+          }),
         "Meal note saved",
       );
     case "LinkedGrocery": {
+      const { meal } = a;
+
       const ingredients = a.recipe.ingredients.map((item, index) =>
         index === a.index ? { ...item, groceryItemId: a.id, grocerySuggestions: undefined } : item,
       );
 
       const recipe = { ...a.recipe, ingredients };
 
-      return a.meal
-        ? request("meals", "PUT", { ...a.meal, recipe }, "Grocery item linked")
-        : request("recipes", "PUT", recipe, "Grocery item linked");
+      return meal
+        ? request(
+            "meals",
+            (h) =>
+              Effect.flatMap(mealDraft(meal), (saved) =>
+                h.meals.saveMeal({ payload: { ...saved, recipe, expectedRevision: guard(saved) } }),
+              ),
+            "Grocery item linked",
+          )
+        : request(
+            "recipes",
+            (h) => h.recipes.saveRecipe({ payload: { ...recipe, expectedRevision: guard(recipe) } }),
+            "Grocery item linked",
+          );
     }
 
     case "SubmittedList":
       return request(
         "shopping-lists",
-        "PUT",
-        a.list,
+        (h) =>
+          Effect.flatMap(listDraft(a.list), (list) =>
+            h.shopping.saveShoppingList({ payload: { ...list, expectedRevision: guard(list) } }),
+          ),
         a.list.revision ? "List saved" : `Created ${listName(a.list)} list`,
       );
     case "DeletedList":
-      return remove("shopping-lists", a.list, `Deleted ${listName(a.list)} list`, false);
+      return request(
+        `shopping-lists/${encodeURIComponent(a.list.id)}`,
+        (h) =>
+          h.shopping.deleteShoppingList({
+            params: { listId: a.list.id },
+            payload: { expectedRevision: guard(a.list) },
+          }),
+        `Deleted ${listName(a.list)} list`,
+      );
     case "RenamedAisle":
-      return request("shopping-aisles", "PUT", { from: a.from, to: a.to }, "Aisle renamed");
+      return request(
+        "shopping-aisles",
+        (h) => h.groceries.renameAisle({ payload: { from: a.from, to: a.to } }),
+        "Aisle renamed",
+      );
   }
 }
 
@@ -305,17 +442,15 @@ export class Write extends Command.Service<Write>()("Hearth/Write", {
   static readonly layer = this.toLayer(
     Effect.succeed(({ job }) =>
       Effect.gen(function* () {
-        const { path, method, body, close, toast } = requestFor(job);
+        const { path, call, close, toast } = requestFor(job);
         const operationId = crypto.randomUUID();
         const start = { path, close, toast, operationId, dequeued: performance.now() };
 
-        return yield* api(path, method, body, operationId).pipe(
-          Effect.flatMap((response) =>
-            job.action._tag === "RequestedMatch"
-              ? responseBody(Schema.Struct({ report: MatchReportSchema }))(response).pipe(
-                  Effect.map(({ report }) => report),
-                )
-              : Effect.succeed(undefined),
+        return yield* api(call, { operationId }).pipe(
+          Effect.map((result) =>
+            Predicate.hasProperty(result, "report") && Schema.is(MatchReportSchema)(result.report)
+              ? result.report
+              : undefined,
           ),
           Effect.match({
             onSuccess: (report) =>

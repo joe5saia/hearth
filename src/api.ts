@@ -1,16 +1,14 @@
-import { Effect, Option, Schema } from "effect";
+import { Context, Effect, Schema } from "effect";
+import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
+import { HttpApi, HttpApiClient, HttpApiClientError } from "effect/http-api";
 import { browserEvent, browserOperation, browserResponse } from "./browser-observability";
 import {
-  type Collection,
-  type MealDraft,
-  type RecipeDraft,
-  type GroceryDraft,
-  type GroceryId,
-  type ShoppingAddition,
-  type ShoppingListSchema,
-  type ShoppingOrder,
-} from "./domain";
-import type { NewTicketMessageSchema, NewTicketSchema } from "./tickets-contract";
+  failureStatus,
+  HouseholdApi,
+  isPublicFailure,
+  operationHeader,
+  sectionsHeader,
+} from "./household-api";
 
 /** A household request the server answered with a failure; `message` is safe to show and `status` drives recovery. */
 export class ApiError extends Schema.TaggedError<ApiError>()("ApiError", {
@@ -23,113 +21,101 @@ export class ApiUnavailable extends Schema.TaggedError<ApiUnavailable>()("ApiUna
   cause: Schema.Defect(),
 }) {}
 
-const failureBody = Schema.Struct({ error: Schema.String });
+/** Operation ID for requests in its scope; a write's follow-up read repeats the write's ID for correlation. */
+export const OperationId = Context.Reference<string | undefined>("hearth/OperationId", {
+  defaultValue: () => undefined,
+});
 
-const guardedPaths = [
-  "recipes",
-  "meals",
-  "groceries",
-  "shopping-items",
-  "collections",
-  "shopping-lists",
-  "shopping-order",
-];
+const methods = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
 
-/** Sends one household API request with telemetry; a non-2xx response fails with displayable `ApiError` text. */
-export const api = Effect.fn("api.request")(function* (
-  path: string,
-  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE" = "GET",
-  body?:
-    | RecipeDraft
-    | Collection
-    | MealDraft
-    | GroceryDraft
-    | ShoppingOrder
-    | { url: string }
-    | (GroceryDraft & { listId: string })
-    | typeof ShoppingListSchema.Encoded
-    | { items: readonly ShoppingAddition[] }
-    | { groceryIds: readonly GroceryId[] }
-    | { checked?: 0 | 1 | undefined; packages?: number | undefined }
-    | { from: string; to: string }
-    | { expectedRevision: string | null }
-    | { note: string; expectedNote: string }
-    | { checked: 0 | 1 }
-    | typeof NewTicketSchema.Encoded
-    | typeof NewTicketMessageSchema.Encoded,
-  relatedOperationId?: string,
-) {
-  // Each run gets its own ID, even when one Effect value is reused for repeated requests.
-  const operationId = relatedOperationId ?? crypto.randomUUID();
-  const started = performance.now();
-
-  const init: RequestInit = {
-    method,
-    // Marks a client that keeps ingredient sections; the server stops older tabs from dropping them.
-    headers: {
-      "Content-Type": "application/json",
-      "X-Hearth-Operation-Id": operationId,
-      "X-Hearth-Ingredient-Sections": "1",
-    },
-  };
-
-  if (body && method !== "GET") {
-    // The token belongs to the draft being saved, never to a newer background refresh.
-    const guarded = method === "PUT" && guardedPaths.includes(path);
-
-    init.body = JSON.stringify(
-      guarded ? { ...body, expectedRevision: "revision" in body ? (body.revision ?? null) : null } : body,
-    );
-  }
-
-  // Not abortable: a write the browser already sent must still report its outcome.
-  const response = yield* Effect.tryPromise({
-    try: () => fetch(`/api/${path}`, init),
-    catch: (cause) => new ApiUnavailable({ cause }),
-  }).pipe(
-    Effect.tapError(() =>
-      Effect.sync(() =>
-        browserEvent("browser_request", {
-          operation: browserOperation(path),
-          method,
-          outcome: "network_error",
-          durationMs: performance.now() - started,
-          relatedOperationId: operationId,
+// Records each request's outcome with the server's correlation headers; failures pass through unchanged.
+const observed = (client: HttpClient.HttpClient) =>
+  client.pipe(
+    HttpClient.mapRequestEffect((request) =>
+      Effect.map(OperationId, (id) =>
+        HttpClientRequest.setHeaders(request, {
+          "Content-Type": "application/json",
+          [operationHeader]: id ?? crypto.randomUUID(),
+          // Marks a client that keeps ingredient sections; the server stops older tabs from dropping them.
+          [sectionsHeader]: "1",
         }),
       ),
     ),
+    HttpClient.transform((effect, request) => {
+      const started = performance.now();
+      const operationId = request.headers[operationHeader.toLowerCase()] ?? "";
+      const operation = browserOperation(request.url.replace(/^\/api\//, ""));
+      const method = methods.find((method) => method === request.method);
+
+      return effect.pipe(
+        Effect.tapError(() =>
+          Effect.sync(() =>
+            browserEvent("browser_request", {
+              operation,
+              method,
+              outcome: "network_error",
+              durationMs: performance.now() - started,
+              relatedOperationId: operationId,
+            }),
+          ),
+        ),
+        Effect.tap((response) =>
+          Effect.sync(() =>
+            browserEvent("browser_request", {
+              operation,
+              method,
+              status: response.status,
+              outcome: response.status < 300 ? "success" : "error",
+              durationMs: performance.now() - started,
+              ...browserResponse(new Headers(response.headers), operationId),
+            }),
+          ),
+        ),
+      );
+    }),
   );
 
-  browserEvent("browser_request", {
-    operation: browserOperation(path),
-    method,
-    status: response.status,
-    outcome: response.ok ? "success" : "error",
-    durationMs: performance.now() - started,
-    ...browserResponse(response, operationId),
-  });
+// Built once per page. The server alone validates request bodies, so an invalid draft still gets the server's
+// specific message; the browser skips payload checks. Trace propagation stays off: no trace context leaves.
+const client = Effect.runSync(
+  HttpApiClient.make(HouseholdApi.annotate(HttpApi.PayloadParseOptions, { disableChecks: true }), {
+    transformClient: observed,
+  }).pipe(Effect.provide(FetchHttpClient.layer)),
+);
 
-  if (response.ok) return response;
+/**
+ * Reads an editor draft, which holds a record's encoded form, as the record the API takes. Checks are left to
+ * the server so validation messages stay in one place.
+ */
+export const draft = <S extends Schema.Constraint>(schema: S) =>
+  Schema.decodeEffect(schema, { disableChecks: true });
 
-  const failure = Schema.decodeUnknownOption(failureBody)(
-    yield* Effect.promise(() => response.json().catch(() => null)),
+/**
+ * Calls the household API through its shared definition. A failure the server explains arrives as `ApiError`
+ * with its text; a lost request or an unreadable response is `ApiUnavailable`, because a write may have
+ * committed. `read` picks the wording for a failure status the API does not declare.
+ */
+export const api = <A, E>(
+  call: (household: typeof client) => Effect.Effect<A, E>,
+  options: { readonly operationId?: string | undefined; readonly read?: boolean } = {},
+) =>
+  call(client).pipe(
+    Effect.catch((error): Effect.Effect<never, ApiError | ApiUnavailable> => {
+      if (isPublicFailure(error))
+        return Effect.fail(new ApiError({ status: failureStatus(error), message: error.error }));
+
+      if (error instanceof HttpApiClientError.HttpApiClientError && error.status !== undefined)
+        return Effect.fail(
+          new ApiError({
+            status: error.status,
+            message: options.read
+              ? "Household data couldn’t be loaded. Refresh to try loading it again."
+              : "The household request couldn’t be confirmed. Refresh to check the current state before making the change again.",
+          }),
+        );
+
+      return Effect.fail(new ApiUnavailable({ cause: error }));
+    }),
+    Effect.provideService(OperationId, options.operationId),
+    Effect.provideService(HttpClient.TracerPropagationEnabled, false),
   );
-
-  return yield* new ApiError({
-    status: response.status,
-    message: Option.isSome(failure)
-      ? failure.value.error
-      : method === "GET"
-        ? "Household data couldn’t be loaded. Refresh to try loading it again."
-        : "The household request couldn’t be confirmed. Refresh to check the current state before making the change again.",
-  });
-});
-
-/** Reads and decodes a successful response body; an unreadable body is as uncertain as a lost response. */
-export const responseBody =
-  <S extends Schema.Constraint>(schema: S) =>
-  (response: Response) =>
-    Effect.tryPromise({
-      try: () => response.json(),
-      catch: (cause) => new ApiUnavailable({ cause }),
-    }).pipe(Effect.flatMap(Schema.decodeUnknownEffect(schema)));

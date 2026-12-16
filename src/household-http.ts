@@ -1,4 +1,4 @@
-import { Context, Effect, Layer, Option, Schema, Tracer, type Types } from "effect";
+import { Context, Effect, Layer, Option, Schema, Struct, Tracer, type Types } from "effect";
 import { HttpMiddleware, HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { HttpApiBuilder, HttpApiError } from "effect/http-api";
 import {
@@ -92,20 +92,6 @@ export const publicFailure = (error: HouseholdError | AiUnavailable) =>
       ),
     ),
   );
-
-/** The status an endpoint answers a public failure with, for the few routes served outside the API definition. */
-export const failureStatus = (
-  failure: BadRequestFailure | NotFoundFailure | ConflictFailure | ServerFailure | UnavailableFailure,
-) =>
-  failure instanceof BadRequestFailure
-    ? 400
-    : failure instanceof NotFoundFailure
-      ? 404
-      : failure instanceof ConflictFailure
-        ? 409
-        : failure instanceof UnavailableFailure
-          ? 503
-          : 500;
 
 const respond = <A, R>(effect: Effect.Effect<A, HouseholdError | AiUnavailable, R>) =>
   Effect.catch(effect, publicFailure);
@@ -243,6 +229,7 @@ const RequireAuthorLive = Layer.succeed(RequireAuthor)((httpEffect) =>
   }),
 );
 
+// Guarded handlers drop `expectedRevision` from the record: `RevisionGuard` already read it, before the body.
 const HouseholdHandlers = HttpApiBuilder.group(HouseholdApi, "household", (handlers) =>
   handlers
     .handle("getHousehold", () =>
@@ -267,8 +254,9 @@ const HouseholdHandlers = HttpApiBuilder.group(HouseholdApi, "household", (handl
 
 const RecipesHandlers = HttpApiBuilder.group(HouseholdApi, "recipes", (handlers) =>
   handlers
-    .handle("saveRecipe", ({ payload: recipe, request }) =>
+    .handle("saveRecipe", ({ payload, request }) =>
       Effect.gen(function* () {
+        const recipe = Struct.omit(payload, ["expectedRevision"]);
         const { db, ai, ctx } = yield* bindings;
         yield* keepSections(request.headers, "recipe", recipe.id, recipe.ingredients);
         const saved = yield* saveRecipe(db, recipe, yield* ExpectedRevision);
@@ -303,8 +291,9 @@ const RecipesHandlers = HttpApiBuilder.group(HouseholdApi, "recipes", (handlers)
 
 const MealsHandlers = HttpApiBuilder.group(HouseholdApi, "meals", (handlers) =>
   handlers
-    .handle("saveMeal", ({ payload: meal, request }) =>
+    .handle("saveMeal", ({ payload, request }) =>
       Effect.gen(function* () {
+        const meal = Struct.omit(payload, ["expectedRevision"]);
         const { db } = yield* bindings;
 
         if (meal.recipe) yield* keepSections(request.headers, "meal", meal.id, meal.recipe.ingredients);
@@ -333,8 +322,9 @@ const GroceriesHandlers = HttpApiBuilder.group(HouseholdApi, "groceries", (handl
   handlers
     .handle("saveGrocery", ({ payload }) =>
       Effect.gen(function* () {
+        const grocery = Struct.omit(payload, ["expectedRevision"]);
         const { db } = yield* bindings;
-        yield* saveGrocery(db, payload, yield* ExpectedRevision);
+        yield* saveGrocery(db, grocery, yield* ExpectedRevision);
 
         return ok;
       }).pipe(respond),
@@ -353,8 +343,9 @@ const GroceriesHandlers = HttpApiBuilder.group(HouseholdApi, "groceries", (handl
         Effect.map(({ ok, report }) => ({ ok, report })),
       ),
     )
-    .handle("saveGroceryToList", ({ payload: { listId, ...grocery } }) =>
+    .handle("saveGroceryToList", ({ payload }) =>
       Effect.gen(function* () {
+        const { listId, ...grocery } = Struct.omit(payload, ["expectedRevision"]);
         const { db } = yield* bindings;
         yield* saveGroceryToList(db, grocery, listId, yield* ExpectedRevision);
 
@@ -370,8 +361,9 @@ const CollectionsHandlers = HttpApiBuilder.group(HouseholdApi, "collections", (h
   handlers
     .handle("saveCollection", ({ payload }) =>
       Effect.gen(function* () {
+        const collection = Struct.omit(payload, ["expectedRevision"]);
         const { db } = yield* bindings;
-        yield* saveCollection(db, payload, yield* ExpectedRevision);
+        yield* saveCollection(db, collection, yield* ExpectedRevision);
 
         return ok;
       }).pipe(respond),
@@ -390,16 +382,18 @@ const ShoppingHandlers = HttpApiBuilder.group(HouseholdApi, "shopping", (handler
   handlers
     .handle("saveShoppingOrder", ({ payload }) =>
       Effect.gen(function* () {
+        const order = Struct.omit(payload, ["expectedRevision"]);
         const { db } = yield* bindings;
-        yield* setShoppingOrder(db, payload, yield* ExpectedRevision);
+        yield* setShoppingOrder(db, order, yield* ExpectedRevision);
 
         return ok;
       }).pipe(respond),
     )
     .handle("saveShoppingList", ({ payload }) =>
       Effect.gen(function* () {
+        const list = Struct.omit(payload, ["expectedRevision"]);
         const { db } = yield* bindings;
-        yield* saveShoppingList(db, payload, yield* ExpectedRevision);
+        yield* saveShoppingList(db, list, yield* ExpectedRevision);
 
         return ok;
       }).pipe(respond),
