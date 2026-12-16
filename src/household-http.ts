@@ -1,0 +1,526 @@
+import { Context, Effect, Layer, Option, Schema, Tracer, type Types } from "effect";
+import { HttpMiddleware, HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
+import { HttpApiBuilder, HttpApiError } from "effect/http-api";
+import {
+  ApiBoundary,
+  BadRequestFailure,
+  ConflictFailure,
+  ExpectedRevision,
+  ForbiddenFailure,
+  HouseholdApi,
+  InvalidPayload,
+  NotFoundFailure,
+  RequireAuthor,
+  RevisionGuard,
+  sectionsHeader,
+  ServerFailure,
+  TicketAuthor,
+  UnavailableFailure,
+} from "./household-api";
+import { ExpectedRevisionSchema } from "./domain";
+import { deliverEvents, type EventsEnv } from "./events";
+import { deleteGrocery, renameAisle, saveGrocery, saveGroceryToList } from "./groceries";
+import {
+  addDemoData,
+  addShoppingItems,
+  deleteCollection,
+  deleteMeal,
+  deleteShoppingList,
+  getHousehold,
+  patchMealNote,
+  removeShoppingItems,
+  saveCollection,
+  saveMeal,
+  saveShoppingList,
+  setShoppingItem,
+  setShoppingOrder,
+} from "./household";
+import { matchGroceries, matchNewRecipes, type AiUnavailable } from "./matching-run";
+import { CurrentObservation, record, type Observation } from "./observability";
+import { deleteRecipe, hasStoredSections, importRecipeDraft, saveRecipe } from "./recipes";
+import { Conflict, requireRevision, type HouseholdError } from "./storage";
+import { addTicketMessage, getTicket, listTickets, openTicket, type TicketAuthor as Author } from "./tickets";
+
+/** Current bindings and verified caller for one website request; never retained across requests. */
+export type WebsiteBindings = {
+  readonly db: D1Database;
+  readonly ai: Ai | undefined;
+  readonly ctx: ExecutionContext | undefined;
+  readonly events: Omit<EventsEnv, "DB">;
+  readonly author: Author | null;
+};
+
+// HttpApi handlers are built once per isolate, so per-request bindings arrive in the request's context.
+const CurrentBindings = Context.Reference<WebsiteBindings | undefined>("hearth/WebsiteBindings", {
+  defaultValue: () => undefined,
+});
+
+const bindings = Effect.flatMap(CurrentBindings, (value) =>
+  value
+    ? Effect.succeed(value)
+    : Effect.die(new Error("Website bindings were not provided for this request.")),
+);
+
+const unknownPage = "That page couldn’t be found.";
+
+/** Records the expected failure, then translates it into the public `{ error }` response with its status. */
+export const publicFailure = (error: HouseholdError | AiUnavailable) =>
+  record("api_failure", { reason: error._tag, outcome: "error" }).pipe(
+    Effect.andThen(
+      Effect.fail(error).pipe(
+        Effect.catchTags({
+          ValidationError: ({ message }) => Effect.fail(new BadRequestFailure({ error: message })),
+          MissingReference: ({ message }) => Effect.fail(new BadRequestFailure({ error: message })),
+          NotFound: ({ message }) => Effect.fail(new NotFoundFailure({ error: message })),
+          Conflict: ({ message }) => Effect.fail(new ConflictFailure({ error: message })),
+          AiUnavailable: ({ message }) => Effect.fail(new UnavailableFailure({ error: message })),
+          StorageError: () =>
+            Effect.fail(
+              new ServerFailure({
+                error:
+                  "Household data is unavailable. Refresh to check the current state before retrying any changes.",
+              }),
+            ),
+          StoredDataError: () =>
+            Effect.fail(
+              new ServerFailure({
+                error:
+                  "Some saved household data couldn’t be read. Refresh to check the current state before retrying any changes. If this continues, report it with the request ID.",
+              }),
+            ),
+        }),
+      ),
+    ),
+  );
+
+/** The status an endpoint answers a public failure with, for the few routes served outside the API definition. */
+export const failureStatus = (
+  failure: BadRequestFailure | NotFoundFailure | ConflictFailure | ServerFailure | UnavailableFailure,
+) =>
+  failure instanceof BadRequestFailure
+    ? 400
+    : failure instanceof NotFoundFailure
+      ? 404
+      : failure instanceof ConflictFailure
+        ? 409
+        : failure instanceof UnavailableFailure
+          ? 503
+          : 500;
+
+const respond = <A, R>(effect: Effect.Effect<A, HouseholdError | AiUnavailable, R>) =>
+  Effect.catch(effect, publicFailure);
+
+const ok = { ok: true as const };
+
+// A request from a validated decoder is the only kind of failure here, so its record is always ValidationError.
+const invalid = (error: string) =>
+  record("api_failure", { reason: "ValidationError", outcome: "error" }).pipe(
+    Effect.andThen(Effect.fail(new BadRequestFailure({ error }))),
+  );
+
+// Browser tabs loaded before ingredient sections existed silently drop the field when they save.
+// Their saves cannot remove sections; current clients send the marker header and may.
+const keepSections = Effect.fn("api.keepSections")(function* (
+  headers: Readonly<Record<string, string | undefined>>,
+  kind: "recipe" | "meal",
+  id: string,
+  ingredients: readonly { readonly section?: string | undefined }[],
+) {
+  const { db } = yield* bindings;
+
+  if (
+    headers[sectionsHeader.toLowerCase()] !== undefined ||
+    ingredients.some((item) => item.section !== undefined) ||
+    !(yield* hasStoredSections(db, kind, id))
+  )
+    return;
+
+  return yield* new Conflict({
+    message:
+      "This recipe has ingredient sections that this version of Hearth can’t keep. Nothing was saved. Reload Hearth, then make your change again.",
+  });
+});
+
+// The request body is read once and cached, so the guard, the decoder and this check share it.
+const HttpServerRequestText = Effect.flatMap(HttpServerRequest.HttpServerRequest, (request) =>
+  Effect.orDie(request.text),
+);
+
+const parsesAsJson = (text: string) => {
+  try {
+    JSON.parse(text);
+
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const ApiBoundaryLive = Layer.succeed(ApiBoundary)((httpEffect, { endpoint, group }) =>
+  httpEffect.pipe(
+    // Only decoding failures are translated here; endpoint failures are already public.
+    Effect.catch(
+      (
+        error,
+      ): Effect.Effect<never, Types.unhandled | BadRequestFailure | NotFoundFailure, HttpRouter.Provided> => {
+        if (!HttpApiError.HttpApiSchemaError.is(error)) return Effect.fail(error);
+
+        switch (error.kind) {
+          case "Params":
+            if (group.identifier !== "marcus") return invalid("Invalid item ID.");
+
+            return record("api_failure", { reason: "NotFound", outcome: "error" }).pipe(
+              Effect.andThen(Effect.fail(new NotFoundFailure({ error: unknownPage }))),
+            );
+          case "Query":
+            return invalid("Choose a valid sample week.");
+          case "Payload":
+            return Effect.flatMap(HttpServerRequestText, (text) =>
+              invalid(
+                text !== "" && !parsesAsJson(text)
+                  ? "Please send valid JSON."
+                  : Option.getOrElse(
+                      Context.getOption(endpoint.annotations, InvalidPayload),
+                      () => "Invalid request.",
+                    ),
+              ),
+            );
+          default:
+            return Effect.fail(error);
+        }
+      },
+    ),
+    // Unexpected failures stay private; the caller learns only that the state may need a refresh.
+    Effect.catchDefect(() =>
+      record("api_failure", { reason: "internal_error", outcome: "error" }).pipe(
+        Effect.andThen(
+          Effect.fail(
+            new ServerFailure({
+              error:
+                "We couldn’t complete this household request. Refresh to check the current state before retrying any changes. If this continues, report it with the request ID.",
+            }),
+          ),
+        ),
+      ),
+    ),
+    Effect.withSpan("api.operation", {}, { captureStackTrace: false }),
+  ),
+);
+
+const guard = Schema.Struct({ expectedRevision: Schema.optional(ExpectedRevisionSchema) });
+
+const RevisionGuardLive = Layer.succeed(RevisionGuard)((httpEffect) =>
+  Effect.gen(function* () {
+    const text = yield* HttpServerRequestText;
+    let body: unknown;
+
+    try {
+      body = text === "" ? {} : JSON.parse(text);
+    } catch {
+      return yield* invalid("Please send valid JSON.");
+    }
+
+    const { expectedRevision } = yield* Schema.decodeUnknownEffect(guard)(body).pipe(
+      Effect.catch(() => invalid("Reload before saving.")),
+    );
+
+    const revision = yield* respond(requireRevision(expectedRevision));
+
+    return yield* Effect.provideService(httpEffect, ExpectedRevision, revision);
+  }),
+);
+
+const RequireAuthorLive = Layer.succeed(RequireAuthor)((httpEffect) =>
+  Effect.gen(function* () {
+    const { author } = yield* bindings;
+
+    if (!author)
+      return yield* Effect.fail(
+        new ForbiddenFailure({ error: "Sign in as a household member to message Marcus." }),
+      );
+
+    return yield* Effect.provideService(httpEffect, TicketAuthor, author);
+  }),
+);
+
+const HouseholdHandlers = HttpApiBuilder.group(HouseholdApi, "household", (handlers) =>
+  handlers
+    .handle("getHousehold", () =>
+      Effect.gen(function* () {
+        const { db } = yield* bindings;
+        const household = yield* getHousehold(db);
+        const started = performance.now();
+        const body = JSON.stringify(household);
+        yield* record("household_response", {
+          bytes: new TextEncoder().encode(body).byteLength,
+          durationMs: performance.now() - started,
+        });
+
+        // Already serialized for the size measurement, so it is sent as is rather than encoded again.
+        return HttpServerResponse.text(body, { contentType: "application/json" });
+      }).pipe(respond),
+    )
+    .handle("addSample", ({ query }) =>
+      Effect.flatMap(bindings, ({ db }) => addDemoData(db, query.today)).pipe(respond, Effect.as(ok)),
+    ),
+);
+
+const RecipesHandlers = HttpApiBuilder.group(HouseholdApi, "recipes", (handlers) =>
+  handlers
+    .handle("saveRecipe", ({ payload: recipe, request }) =>
+      Effect.gen(function* () {
+        const { db, ai, ctx } = yield* bindings;
+        yield* keepSections(request.headers, "recipe", recipe.id, recipe.ingredients);
+        const saved = yield* saveRecipe(db, recipe, yield* ExpectedRevision);
+
+        if (saved.created) matchNewRecipes(db, ai, ctx, [recipe.id]);
+
+        return ok;
+      }).pipe(respond),
+    )
+    .handle("deleteRecipe", ({ params }) =>
+      Effect.gen(function* () {
+        const { db } = yield* bindings;
+        yield* deleteRecipe(db, params.id, yield* ExpectedRevision);
+
+        return ok;
+      }).pipe(respond),
+    )
+    .handle("importRecipe", ({ payload }) => respond(importRecipeDraft(payload.url)))
+    .handle("matchRecipe", ({ payload, request }) =>
+      Effect.flatMap(bindings, ({ db, ai }) =>
+        matchGroceries(db, ai, request.headers["cf-ray"], undefined, payload),
+      ).pipe(
+        respond,
+        Effect.flatMap(({ ok, report, recipe }) =>
+          recipe
+            ? Effect.succeed({ ok, report, recipe })
+            : Effect.die(new Error("Matching a recipe draft returned no recipe.")),
+        ),
+      ),
+    ),
+);
+
+const MealsHandlers = HttpApiBuilder.group(HouseholdApi, "meals", (handlers) =>
+  handlers
+    .handle("saveMeal", ({ payload: meal, request }) =>
+      Effect.gen(function* () {
+        const { db } = yield* bindings;
+
+        if (meal.recipe) yield* keepSections(request.headers, "meal", meal.id, meal.recipe.ingredients);
+        yield* saveMeal(db, meal, yield* ExpectedRevision);
+
+        return ok;
+      }).pipe(respond),
+    )
+    .handle("saveMealNote", ({ params, payload }) =>
+      Effect.flatMap(bindings, ({ db }) => patchMealNote(db, params.id, payload)).pipe(
+        respond,
+        Effect.as(ok),
+      ),
+    )
+    .handle("deleteMeal", ({ params }) =>
+      Effect.gen(function* () {
+        const { db } = yield* bindings;
+        yield* deleteMeal(db, params.id, yield* ExpectedRevision);
+
+        return ok;
+      }).pipe(respond),
+    ),
+);
+
+const GroceriesHandlers = HttpApiBuilder.group(HouseholdApi, "groceries", (handlers) =>
+  handlers
+    .handle("saveGrocery", ({ payload }) =>
+      Effect.gen(function* () {
+        const { db } = yield* bindings;
+        yield* saveGrocery(db, payload, yield* ExpectedRevision);
+
+        return ok;
+      }).pipe(respond),
+    )
+    .handle("deleteGrocery", ({ params }) =>
+      Effect.gen(function* () {
+        const { db } = yield* bindings;
+        yield* deleteGrocery(db, params.id, yield* ExpectedRevision);
+
+        return ok;
+      }).pipe(respond),
+    )
+    .handle("matchGroceries", ({ request }) =>
+      Effect.flatMap(bindings, ({ db, ai }) => matchGroceries(db, ai, request.headers["cf-ray"])).pipe(
+        respond,
+        Effect.map(({ ok, report }) => ({ ok, report })),
+      ),
+    )
+    .handle("saveGroceryToList", ({ payload: { listId, ...grocery } }) =>
+      Effect.gen(function* () {
+        const { db } = yield* bindings;
+        yield* saveGroceryToList(db, grocery, listId, yield* ExpectedRevision);
+
+        return ok;
+      }).pipe(respond),
+    )
+    .handle("renameAisle", ({ payload }) =>
+      Effect.flatMap(bindings, ({ db }) => renameAisle(db, payload)).pipe(respond, Effect.as(ok)),
+    ),
+);
+
+const CollectionsHandlers = HttpApiBuilder.group(HouseholdApi, "collections", (handlers) =>
+  handlers
+    .handle("saveCollection", ({ payload }) =>
+      Effect.gen(function* () {
+        const { db } = yield* bindings;
+        yield* saveCollection(db, payload, yield* ExpectedRevision);
+
+        return ok;
+      }).pipe(respond),
+    )
+    .handle("deleteCollection", ({ params }) =>
+      Effect.gen(function* () {
+        const { db } = yield* bindings;
+        yield* deleteCollection(db, params.id, yield* ExpectedRevision);
+
+        return ok;
+      }).pipe(respond),
+    ),
+);
+
+const ShoppingHandlers = HttpApiBuilder.group(HouseholdApi, "shopping", (handlers) =>
+  handlers
+    .handle("saveShoppingOrder", ({ payload }) =>
+      Effect.gen(function* () {
+        const { db } = yield* bindings;
+        yield* setShoppingOrder(db, payload, yield* ExpectedRevision);
+
+        return ok;
+      }).pipe(respond),
+    )
+    .handle("saveShoppingList", ({ payload }) =>
+      Effect.gen(function* () {
+        const { db } = yield* bindings;
+        yield* saveShoppingList(db, payload, yield* ExpectedRevision);
+
+        return ok;
+      }).pipe(respond),
+    )
+    .handle("deleteShoppingList", ({ params }) =>
+      Effect.gen(function* () {
+        const { db } = yield* bindings;
+        yield* deleteShoppingList(db, params.listId, yield* ExpectedRevision);
+
+        return ok;
+      }).pipe(respond),
+    )
+    .handle("addShoppingItems", ({ params, payload }) =>
+      respond(Effect.flatMap(bindings, ({ db }) => addShoppingItems(db, params.listId, payload.items))),
+    )
+    .handle("removeShoppingItems", ({ params, payload }) =>
+      respond(
+        Effect.flatMap(bindings, ({ db }) => removeShoppingItems(db, params.listId, payload.groceryIds)),
+      ),
+    )
+    .handle("setShoppingItem", ({ params, payload }) =>
+      Effect.flatMap(bindings, ({ db }) =>
+        setShoppingItem(db, params.listId, params.groceryId, payload),
+      ).pipe(respond, Effect.as(ok)),
+    ),
+);
+
+// A new human message is announced to subscribers after its batch commits.
+const announce = Effect.flatMap(bindings, ({ ctx, db, events }) =>
+  Effect.sync(() => ctx?.waitUntil(Effect.runPromise(deliverEvents({ ...events, DB: db })))),
+);
+
+const MarcusHandlers = HttpApiBuilder.group(HouseholdApi, "marcus", (handlers) =>
+  handlers
+    .handle("listTickets", () => respond(Effect.flatMap(bindings, ({ db }) => listTickets(db))))
+    .handle("getTicket", ({ params }) =>
+      respond(Effect.flatMap(bindings, ({ db }) => getTicket(db, params.ticketId))),
+    )
+    .handle("openTicket", ({ payload }) =>
+      Effect.gen(function* () {
+        const { db } = yield* bindings;
+        const ticket = yield* openTicket(db, yield* TicketAuthor, payload);
+        yield* announce;
+
+        return ticket;
+      }).pipe(respond),
+    )
+    .handle("addTicketMessage", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const { db } = yield* bindings;
+        const ticket = yield* addTicketMessage(db, yield* TicketAuthor, params.ticketId, payload);
+        yield* announce;
+
+        return ticket;
+      }).pipe(respond),
+    ),
+);
+
+// Unknown paths and methods under /api keep the household's `{ error }` 404 instead of an empty body.
+// Unknown paths and methods under /api keep the household's `{ error }` 404 instead of an empty body.
+const UnknownRoutes = HttpRouter.add(
+  "*",
+  "/api/*",
+  record("api_failure", { reason: "NotFound", outcome: "error" }).pipe(
+    Effect.as(HttpServerResponse.jsonUnsafe({ error: unknownPage }, { status: 404 })),
+    Effect.withSpan("api.operation", {}, { captureStackTrace: false }),
+  ),
+);
+
+const { handler } = HttpRouter.toWebHandler(
+  Layer.mergeAll(
+    HttpApiBuilder.layer(HouseholdApi).pipe(
+      Layer.provide([
+        HouseholdHandlers,
+        RecipesHandlers,
+        MealsHandlers,
+        GroceriesHandlers,
+        CollectionsHandlers,
+        ShoppingHandlers,
+        MarcusHandlers,
+      ]),
+      Layer.provide([ApiBoundaryLive, RevisionGuardLive, RequireAuthorLive]),
+    ),
+    UnknownRoutes,
+  ).pipe(Layer.provide(HttpServer.layerServices)),
+  { disableLogger: true },
+);
+
+/**
+ * Serves one `/api` request from the shared household API definition, after the caller is authenticated.
+ * Runs under the request's observation and tracer; the router's own spans are off because they export URLs.
+ */
+export async function serveHouseholdApi(
+  request: Request,
+  website: WebsiteBindings,
+  observation: Observation,
+  tracer: Tracer.Tracer,
+) {
+  // The router cannot match a path whose percent-encoding is malformed; it names an invalid ID, not a missing page.
+  try {
+    decodeURIComponent(new URL(request.url).pathname);
+  } catch {
+    observation.event("api_failure", { reason: "ValidationError", outcome: "error" });
+
+    return Response.json(
+      { error: "Invalid item ID." },
+      { status: 400, headers: { "Cache-Control": "no-store" } },
+    );
+  }
+
+  const response = await handler(
+    request,
+    Context.make(CurrentBindings, website).pipe(
+      Context.add(CurrentObservation, observation),
+      Context.add(Tracer.Tracer, tracer),
+      Context.add(Tracer.ParentSpan, observation.root),
+      Context.add(HttpMiddleware.TracerDisabledWhen, () => true),
+    ),
+  );
+
+  if (!response.headers.has("Cache-Control")) response.headers.set("Cache-Control", "no-store");
+
+  return response;
+}

@@ -21,6 +21,7 @@ import {
   ShoppingListItemSchema,
   ShoppingSourceSchema,
   PackageCountSchema,
+  ExpectedRevisionSchema,
 } from "./domain";
 import { mcpSchema } from "./mcp-schema";
 import { createRecipes, getRecipes, updateRecipes, deleteRecipe, importRecipeDraft } from "./recipes";
@@ -44,13 +45,7 @@ import {
 import { matchGroceries, matchNewRecipes, type AiUnavailable } from "./matching-run";
 import { deliverFeedback, FeedbackUnavailable, type FeedbackEnv } from "./feedback";
 import { AgentFeedbackInputSchema } from "./feedback-contract";
-import {
-  database,
-  decodeStored,
-  ValidationError,
-  ExpectedRevisionSchema,
-  type HouseholdError,
-} from "./storage";
+import { database, decodeStored, ValidationError, type HouseholdError } from "./storage";
 import { supportMessages, supportUpdate } from "./tickets";
 import { TicketPersonSchema, TicketResourceSchema, TicketTextSchema } from "./tickets-contract";
 import { attachEvents, forbidEvents, type EventsEnv } from "./events";

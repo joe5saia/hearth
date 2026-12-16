@@ -689,11 +689,13 @@ export const matchIngredients = Effect.fn("matching.matchIngredients")(function*
           if (id) report.matched++;
           else report.unmatched++;
 
-          recipe.ingredients[index] = {
-            ...ingredient,
-            groceryItemId: id ?? undefined,
-            grocerySuggestions: suggestions.length ? suggestions : undefined,
-          };
+          // Absent keys stay absent: on the wire, a null groceryItemId means "keep unlinked".
+          const { groceryItemId: _link, grocerySuggestions: _suggestions, ...matched } = ingredient;
+          const linked: typeof ingredient = id ? { ...matched, groceryItemId: id } : matched;
+
+          recipe.ingredients[index] = suggestions.length
+            ? { ...linked, grocerySuggestions: suggestions }
+            : linked;
         }).pipe(
           Effect.catchTags({
             MatchingError: ingredientFailure,

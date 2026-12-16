@@ -17,9 +17,6 @@ export class NotFound extends Schema.TaggedError<NotFound>()("NotFound", { messa
 /** Current household state prevents the operation; message describes the public conflict. */
 export class Conflict extends Schema.TaggedError<Conflict>()("Conflict", { message: Schema.String }) {}
 
-/** Separate write precondition; omission is rejected rather than interpreted as creation. */
-export const ExpectedRevisionSchema = Schema.NullOr(Schema.NonEmptyString);
-
 /** Safe recovery for stale, deleted, and duplicate-create writes. */
 export const staleWrite = () =>
   new Conflict({

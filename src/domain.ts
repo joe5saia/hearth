@@ -22,6 +22,9 @@ export const units = [
 /** Shared identifier length constraint; whitespace is allowed unless refined by its owner. */
 export const IdSchema = Schema.String.check(Schema.isBetweenLength(1, 100));
 
+/** Separate write precondition: the revision a draft was read at, or null to create; omission is rejected rather than interpreted as creation. */
+export const ExpectedRevisionSchema = Schema.NullOr(Schema.NonEmptyString);
+
 /** Recipe identifiers retain the shared identifier contract. */
 export const RecipeId = IdSchema.pipe(Schema.brand("RecipeId"));
 

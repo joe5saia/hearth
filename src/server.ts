@@ -4,394 +4,45 @@ import type { WebsiteEnv } from "../alchemy.run";
 import { publicInstallPaths } from "./install-assets";
 import { observedFetch, record, type Observation, type TelemetryEnv } from "./observability";
 import { apiOperation, BrowserBatchSchema } from "./telemetry-contract";
-import {
-  MealSchema,
-  RecipeSchema,
-  ShoppingListSchema,
-  ShoppingAdditionsSchema,
-  ShoppingItemPatchSchema,
-  CollectionSchema,
-  GroceryItemSchema,
-  RenameAisleSchema,
-  ShoppingOrderSchema,
-  DateSchema,
-  RecipeId,
-  GroceryId,
-} from "./domain";
-import { ValidationError, NotFound, Conflict, ExpectedRevisionSchema, requireRevision } from "./storage";
-import { saveRecipe, deleteRecipe, importRecipeDraft, hasStoredSections } from "./recipes";
-import { saveGrocery, saveGroceryToList, deleteGrocery, renameAisle } from "./groceries";
-import {
-  getHousehold,
-  saveCollection,
-  deleteCollection,
-  saveMeal,
-  deleteMeal,
-  patchMealNote,
-  saveShoppingList,
-  deleteShoppingList,
-  addShoppingItems,
-  setShoppingItem,
-  removeShoppingItems,
-  setShoppingOrder,
-  addDemoData,
-} from "./household";
-import { matchGroceries, matchNewRecipes } from "./matching-run";
+import { failureStatus, publicFailure, serveHouseholdApi } from "./household-http";
 import { submitFeedback, type FeedbackEnv } from "./feedback";
 import { FeedbackIdentitySchema, type Feedback } from "./feedback-contract";
 import { photoResponse } from "./photos";
-import { addTicketMessage, getTicket, listTickets, openTicket, type TicketAuthor } from "./tickets";
-import { NewTicketMessageSchema, NewTicketSchema } from "./tickets-contract";
-import { deliverEvents, type EventsEnv } from "./events";
+import type { EventsEnv } from "./events";
 
-/**
- * Household conversations with Marcus. The author is always the Access-verified caller; a new human
- * message is announced to subscribers after its batch commits.
- */
-function ticketsApi(
-  request: Request,
-  env: Omit<EventsEnv, "DB"> & { DB: D1Database },
-  author: TicketAuthor | null,
-  ctx?: ExecutionContext,
-) {
-  return Effect.gen(function* () {
-    const path = new URL(request.url).pathname;
-    const method = request.method;
-    const announce = () => ctx?.waitUntil(Effect.runPromise(deliverEvents(env)));
-
-    if (method === "GET" && path === "/api/marcus/tickets") return Response.json(yield* listTickets(env.DB));
-
-    const ticketPath = path.match(/^\/api\/marcus\/tickets\/([0-9a-f-]{36})(\/messages)?$/);
-
-    if (method === "GET" && ticketPath && !ticketPath[2])
-      return Response.json(yield* getTicket(env.DB, ticketPath[1]));
-
-    if (method !== "POST" || (!ticketPath?.[2] && path !== "/api/marcus/tickets"))
-      return yield* new NotFound({ message: "That page couldn’t be found." });
-
-    if (!author)
-      return Response.json({ error: "Sign in as a household member to message Marcus." }, { status: 403 });
-
-    const ticket = ticketPath?.[2]
-      ? yield* addTicketMessage(
-          env.DB,
-          author,
-          ticketPath[1],
-          yield* readJson(request, NewTicketMessageSchema, "Write a message of up to 4,000 characters."),
-        )
-      : yield* openTicket(
-          env.DB,
-          author,
-          yield* readJson(request, NewTicketSchema, "Write a message of up to 4,000 characters."),
-        );
-
-    announce();
-
-    return Response.json(ticket);
-  });
-}
-
-const invalid = (message: string) => new ValidationError({ message });
-
-const readJson = <S extends Schema.Constraint>(request: Pick<Request, "json">, schema: S, message: string) =>
-  Effect.gen(function* () {
-    const body = yield* Effect.tryPromise({
-      try: () => request.json(),
-      catch: () => invalid("Please send valid JSON."),
-    });
-
-    return yield* Schema.decodeUnknownEffect(schema)(body).pipe(Effect.mapError(() => invalid(message)));
-  });
-
-const decodeId = (path: string, prefix: string) =>
-  Effect.try({
-    try: () => decodeURIComponent(path.slice(prefix.length)),
-    catch: () => invalid("Invalid item ID."),
-  });
-
-const brandedId = <S extends Schema.Constraint>(path: string, prefix: string, schema: S) =>
-  Effect.gen(function* () {
-    const id = yield* decodeId(path, prefix);
-
-    return yield* Schema.decodeUnknownEffect(schema)(id).pipe(
-      Effect.mapError(() => invalid("Invalid item ID.")),
-    );
-  });
-
-// Browser tabs loaded before ingredient sections existed silently drop the field when they save.
-// Their saves cannot remove sections; current clients send the marker header and may.
-const keepSections = (
-  request: Request,
-  db: D1Database,
-  kind: "recipe" | "meal",
-  id: string,
-  ingredients: readonly { readonly section?: string | undefined }[],
-) =>
-  Effect.gen(function* () {
-    if (
-      request.headers.has("X-Hearth-Ingredient-Sections") ||
-      ingredients.some((item) => item.section !== undefined) ||
-      !(yield* hasStoredSections(db, kind, id))
-    )
-      return;
-
-    return yield* new Conflict({
-      message:
-        "This recipe has ingredient sections that this version of Hearth can’t keep. Nothing was saved. Reload Hearth, then make your change again.",
-    });
-  });
-
-function api(
-  request: Request,
-  db: D1Database,
-  ai?: Ai,
-  ctx?: ExecutionContext,
-  marcus?: { env: Omit<EventsEnv, "DB">; author: TicketAuthor | null },
-) {
-  return Effect.gen(function* () {
-    const url = new URL(request.url);
-    const path = url.pathname;
-    const method = request.method;
-
-    if (path.startsWith("/api/marcus/"))
-      return yield* ticketsApi(request, { ...marcus?.env, DB: db }, marcus?.author ?? null, ctx);
-
-    if (path.startsWith("/photos/upload-")) return yield* photoResponse(db, request);
-
-    const guarded =
-      (method === "PUT" &&
-        [
-          "/api/recipes",
-          "/api/meals",
-          "/api/groceries",
-          "/api/shopping-items",
-          "/api/collections",
-          "/api/shopping-lists",
-          "/api/shopping-order",
-        ].includes(path)) ||
-      (method === "DELETE" && /^\/api\/(recipes|meals|groceries|collections)\//.test(path)) ||
-      (method === "DELETE" && /^\/api\/shopping-lists\/[^/]+$/.test(path));
-
-    let expectedRevision: string | null | undefined;
-
-    if (guarded) {
-      const guard =
-        request.body === null
-          ? { expectedRevision: undefined }
-          : yield* readJson(
-              request.clone(),
-              Schema.Struct({ expectedRevision: Schema.optional(ExpectedRevisionSchema) }),
-              "Reload before saving.",
-            );
-
-      expectedRevision = yield* requireRevision(guard.expectedRevision);
-    }
-
-    if (method === "GET" && path === "/api/household") {
-      const household = yield* getHousehold(db);
-      const started = performance.now();
-      const body = JSON.stringify(household);
-      yield* record("household_response", {
-        bytes: new TextEncoder().encode(body).byteLength,
-        durationMs: performance.now() - started,
-      });
-
-      return new Response(body, { headers: { "Content-Type": "application/json" } });
-    }
-
-    if (method === "PUT" && path === "/api/groceries") {
-      yield* saveGrocery(
-        db,
-        yield* readJson(request, GroceryItemSchema, "Invalid grocery item."),
-        expectedRevision,
-      );
-    } else if (method === "DELETE" && path.startsWith("/api/groceries/")) {
-      yield* deleteGrocery(db, yield* brandedId(path, "/api/groceries/", GroceryId), expectedRevision);
-    } else if (method === "PUT" && path === "/api/shopping-items") {
-      const { listId, ...grocery } = yield* readJson(
-        request,
-        Schema.Struct({ ...GroceryItemSchema.fields, listId: ShoppingListSchema.fields.id }),
-        "Invalid grocery item.",
-      );
-
-      yield* saveGroceryToList(db, grocery, listId, expectedRevision);
-    } else if (method === "PUT" && path === "/api/shopping-aisles") {
-      yield* renameAisle(db, yield* readJson(request, RenameAisleSchema, "Enter a valid aisle name."));
-    } else if (method === "PUT" && path === "/api/shopping-order") {
-      yield* setShoppingOrder(
-        db,
-        yield* readJson(request, ShoppingOrderSchema, "Invalid shopping order."),
-        expectedRevision,
-      );
-    } else if (method === "POST" && path === "/api/groceries/match") {
-      return Response.json(yield* matchGroceries(db, ai, request.headers.get("Cf-Ray")));
-    } else if (method === "PUT" && path === "/api/collections") {
-      yield* saveCollection(
-        db,
-        yield* readJson(request, CollectionSchema, "Add a collection name."),
-        expectedRevision,
-      );
-    } else if (method === "DELETE" && path.startsWith("/api/collections/")) {
-      yield* deleteCollection(db, yield* decodeId(path, "/api/collections/"), expectedRevision);
-    } else if (method === "POST" && path === "/api/recipes/import") {
-      const input = yield* readJson(
-        request,
-        Schema.Struct({ url: Schema.String }),
-        "Paste a NYT Cooking recipe URL.",
-      );
-
-      return Response.json(yield* importRecipeDraft(input.url));
-    } else if (method === "POST" && path === "/api/recipes/match") {
-      const draft = yield* readJson(request, RecipeSchema, "The recipe is missing required fields.");
-
-      return Response.json(yield* matchGroceries(db, ai, request.headers.get("Cf-Ray"), undefined, draft));
-    } else if (method === "PUT" && path === "/api/recipes") {
-      const recipe = yield* readJson(request, RecipeSchema, "The recipe is missing required fields.");
-
-      yield* keepSections(request, db, "recipe", recipe.id, recipe.ingredients);
-
-      const saved = yield* saveRecipe(db, recipe, expectedRevision);
-
-      if (saved.created) matchNewRecipes(db, ai, ctx, [recipe.id]);
-    } else if (method === "DELETE" && path.startsWith("/api/recipes/")) {
-      yield* deleteRecipe(db, yield* brandedId(path, "/api/recipes/", RecipeId), expectedRevision);
-    } else if (method === "PUT" && path === "/api/meals") {
-      const meal = yield* readJson(request, MealSchema, "The meal is missing required fields.");
-
-      if (meal.recipe) yield* keepSections(request, db, "meal", meal.id, meal.recipe.ingredients);
-      yield* saveMeal(db, meal, expectedRevision);
-    } else if (method === "PATCH" && path.startsWith("/api/meals/")) {
-      yield* patchMealNote(
-        db,
-        yield* decodeId(path, "/api/meals/"),
-        yield* readJson(
-          request,
-          Schema.Struct({ note: MealSchema.fields.note, expectedNote: MealSchema.fields.note }),
-          "Send the note and the previously read note.",
-        ),
-      );
-    } else if (method === "DELETE" && path.startsWith("/api/meals/")) {
-      yield* deleteMeal(db, yield* decodeId(path, "/api/meals/"), expectedRevision);
-    } else if (method === "PUT" && path === "/api/shopping-lists") {
-      yield* saveShoppingList(
-        db,
-        yield* readJson(
-          request,
-          ShoppingListSchema,
-          "Choose a list date and a label of 100 characters or less.",
-        ),
-        expectedRevision,
-      );
-    } else if (path.startsWith("/api/shopping-lists/")) {
-      // /api/shopping-lists/{listId}[/items[/{groceryId}]]
-      const [listPart, items, groceryPart, ...extra] = path.slice("/api/shopping-lists/".length).split("/");
-
-      const listId = yield* Effect.try({
-        try: () => decodeURIComponent(listPart),
-        catch: () => invalid("Invalid item ID."),
-      });
-
-      if (extra.length || (items !== undefined && items !== "items"))
-        return yield* new NotFound({ message: "That page couldn’t be found." });
-
-      if (method === "DELETE" && items === undefined) yield* deleteShoppingList(db, listId, expectedRevision);
-      else if (method === "POST" && items === "items" && groceryPart === undefined) {
-        const { items: additions } = yield* readJson(
-          request,
-          Schema.Struct({ items: ShoppingAdditionsSchema }),
-          "Add between 1 and 500 groceries, each once, with whole package counts.",
-        );
-
-        return Response.json(yield* addShoppingItems(db, listId, additions));
-      } else if (method === "DELETE" && items === "items" && groceryPart === undefined) {
-        const { groceryIds } = yield* readJson(
-          request,
-          Schema.Struct({ groceryIds: Schema.Array(GroceryId).check(Schema.isBetweenLength(1, 500)) }),
-          "Choose between 1 and 500 groceries to remove.",
-        );
-
-        return Response.json(yield* removeShoppingItems(db, listId, groceryIds));
-      } else if (method === "PATCH" && items === "items" && groceryPart !== undefined) {
-        yield* setShoppingItem(
-          db,
-          listId,
-          yield* brandedId(groceryPart, "", GroceryId),
-          yield* readJson(
-            request,
-            ShoppingItemPatchSchema,
-            "Choose checked or unchecked and a whole package count.",
+/** Serves an uploaded photo; failures keep the household's `{ error }` response, and nothing is cached. */
+async function photoApi(request: Request, db: D1Database, observation: Observation, tracer: Tracer.Tracer) {
+  const response = await observation.run(
+    photoResponse(db, request).pipe(
+      Effect.catch((error) =>
+        publicFailure(error).pipe(
+          Effect.catch((failure) =>
+            Effect.succeed(Response.json({ error: failure.error }, { status: failureStatus(failure) })),
           ),
-        );
-      } else return yield* new NotFound({ message: "That page couldn’t be found." });
-    } else if (method === "POST" && path === "/api/demo") {
-      const today = yield* Schema.decodeUnknownEffect(DateSchema)(url.searchParams.get("today") ?? "").pipe(
-        Effect.mapError(() => invalid("Choose a valid sample week.")),
-      );
-
-      yield* addDemoData(db, today);
-    } else return yield* new NotFound({ message: "That page couldn’t be found." });
-
-    return Response.json({ ok: true });
-  });
-}
-
-/** Serve household JSON with no-store responses; callers must authenticate before dispatch. */
-export function householdApi(
-  request: Request,
-  db: D1Database,
-  ai?: Ai,
-  observation?: Observation,
-  tracer = Tracer.nativeTracer,
-  ctx?: ExecutionContext,
-  marcus?: { env: Omit<EventsEnv, "DB">; author: TicketAuthor | null },
-): Promise<Response> {
-  const failure = (message: string, status: number) =>
-    Effect.succeed(Response.json({ error: message }, { status }));
-
-  const program = api(request, db, ai, ctx, marcus).pipe(
-    Effect.tapError((error) => record("api_failure", { reason: error._tag, outcome: "error" })),
-    Effect.withSpan("api.operation", {}, { captureStackTrace: false }),
-    Effect.catchTags({
-      ValidationError: (error) => failure(error.message, 400),
-      MissingReference: (error) => failure(error.message, 400),
-      NotFound: (error) => failure(error.message, 404),
-      Conflict: (error) => failure(error.message, 409),
-      AiUnavailable: (error) => failure(error.message, 503),
-      StorageError: () =>
-        failure(
-          "Household data is unavailable. Refresh to check the current state before retrying any changes.",
-          500,
         ),
-      StoredDataError: () =>
-        failure(
-          "Some saved household data couldn’t be read. Refresh to check the current state before retrying any changes. If this continues, report it with the request ID.",
-          500,
-        ),
-    }),
-    Effect.satisfiesErrorType<never>(),
-    Effect.catchCause(() =>
-      record("api_failure", {
-        reason: request.signal.aborted ? "aborted" : "internal_error",
-        outcome: "error",
-      }).pipe(
-        Effect.andThen(
-          failure(
-            "We couldn’t complete this household request. Refresh to check the current state before retrying any changes. If this continues, report it with the request ID.",
-            500,
+      ),
+      Effect.withSpan("api.operation", {}, { captureStackTrace: false }),
+      Effect.catchCause(() =>
+        record("api_failure", { reason: "internal_error", outcome: "error" }).pipe(
+          Effect.as(
+            Response.json(
+              {
+                error:
+                  "We couldn’t complete this household request. Refresh to check the current state before retrying any changes. If this continues, report it with the request ID.",
+              },
+              { status: 500 },
+            ),
           ),
         ),
       ),
     ),
-    Effect.tap((response) =>
-      Effect.sync(() => {
-        if (!response.headers.has("Cache-Control")) response.headers.set("Cache-Control", "no-store");
-      }),
-    ),
+    tracer,
+    request.signal,
   );
 
-  return observation
-    ? observation.run(program, tracer, request.signal)
-    : Effect.runPromise(program, { signal: request.signal });
+  if (!response.headers.has("Cache-Control")) response.headers.set("Cache-Control", "no-store");
+
+  return response;
 }
 
 const accessIssuer = "https://saiaai.cloudflareaccess.com";
@@ -581,7 +232,7 @@ export default {
         }
 
         if (new URL(request.url).pathname.startsWith("/photos/upload-"))
-          return householdApi(request, env.DB, env.AI, observation, tracer, ctx);
+          return photoApi(request, env.DB, observation, tracer);
 
         if (!new URL(request.url).pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
 
@@ -616,7 +267,12 @@ export default {
               ? { id: "local", name: "You" }
               : null;
 
-        return householdApi(request, env.DB, env.AI, observation, tracer, ctx, { env, author });
+        return serveHouseholdApi(
+          request,
+          { db: env.DB, ai: env.AI, ctx, events: env, author },
+          observation,
+          tracer,
+        );
       },
     );
   },

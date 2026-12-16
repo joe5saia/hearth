@@ -1,0 +1,302 @@
+import { Context, Schema } from "effect";
+import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiMiddleware } from "effect/http-api";
+import {
+  CollectionSchema,
+  DateSchema,
+  ExpectedRevisionSchema,
+  GroceryId,
+  GroceryItemSchema,
+  HouseholdSchema,
+  MatchReportSchema,
+  MealSchema,
+  RecipeId,
+  RecipeSchema,
+  RenameAisleSchema,
+  ShoppingAdditionsSchema,
+  ShoppingItemPatchSchema,
+  ShoppingListSchema,
+  ShoppingOrderSchema,
+} from "./domain";
+import {
+  NewTicketMessageSchema,
+  NewTicketSchema,
+  TicketDetailSchema,
+  TicketPersonSchema,
+  TicketSummarySchema,
+} from "./tickets-contract";
+
+// Every failure keeps Hearth's `{ error }` body. The text is safe to show to a household member.
+const failure = { error: Schema.String };
+
+/** 400: the request was malformed or failed validation; nothing was written. */
+export class BadRequestFailure extends Schema.Class<BadRequestFailure>("hearth/BadRequestFailure")(failure, {
+  httpApiStatus: 400,
+}) {}
+
+/** 403: the caller may not make this change. */
+export class ForbiddenFailure extends Schema.Class<ForbiddenFailure>("hearth/ForbiddenFailure")(failure, {
+  httpApiStatus: 403,
+}) {}
+
+/** 404: the route or the requested household record does not exist. */
+export class NotFoundFailure extends Schema.Class<NotFoundFailure>("hearth/NotFoundFailure")(failure, {
+  httpApiStatus: 404,
+}) {}
+
+/** 409: current household state, usually a newer revision, prevents the change; reload before retrying. */
+export class ConflictFailure extends Schema.Class<ConflictFailure>("hearth/ConflictFailure")(failure, {
+  httpApiStatus: 409,
+}) {}
+
+/** 500: storage or an unexpected failure; a write may or may not have committed, so refresh before retrying. */
+export class ServerFailure extends Schema.Class<ServerFailure>("hearth/ServerFailure")(failure, {
+  httpApiStatus: 500,
+}) {}
+
+/** 503: a dependency such as AI matching is temporarily unavailable. */
+export class UnavailableFailure extends Schema.Class<UnavailableFailure>("hearth/UnavailableFailure")(
+  failure,
+  {
+    httpApiStatus: 503,
+  },
+) {}
+
+/** The revision a guarded write was drafted from, or null to create; decoded before the body. */
+export class ExpectedRevision extends Context.Service<ExpectedRevision, typeof ExpectedRevisionSchema.Type>()(
+  "hearth/ExpectedRevision",
+) {}
+
+/**
+ * Reads `expectedRevision` from a guarded write's body before the body itself is validated, so a stale or
+ * outdated client always learns to reload first. A missing guard is a 409, never an implicit create.
+ */
+export class RevisionGuard extends HttpApiMiddleware.Service<RevisionGuard, { provides: ExpectedRevision }>()(
+  "hearth/RevisionGuard",
+  { error: [BadRequestFailure, ConflictFailure] },
+) {}
+
+/** The Access-verified household member writing to Marcus; checked before the message is read. */
+export class TicketAuthor extends Context.Service<TicketAuthor, typeof TicketPersonSchema.Type>()(
+  "hearth/TicketAuthor",
+) {}
+
+/** Requires a signed-in household member for Marcus writes. */
+export class RequireAuthor extends HttpApiMiddleware.Service<RequireAuthor, { provides: TicketAuthor }>()(
+  "hearth/RequireAuthor",
+  { error: ForbiddenFailure },
+) {}
+
+/** Every endpoint answers validation failures with its own message and hides unexpected failures behind a 500. */
+export class ApiBoundary extends HttpApiMiddleware.Service<ApiBoundary>()("hearth/ApiBoundary", {
+  error: [BadRequestFailure, NotFoundFailure, ServerFailure],
+}) {}
+
+/** The `{ error }` text a request body that fails validation receives; part of each endpoint's public contract. */
+export class InvalidPayload extends Context.Service<InvalidPayload, string>()("hearth/InvalidPayload") {}
+
+/** Header naming one browser operation; a write's follow-up read repeats it for correlation. */
+export const operationHeader = "X-Hearth-Operation-Id";
+
+/** Header marking a client that keeps ingredient sections; saves from older tabs cannot drop them. */
+export const sectionsHeader = "X-Hearth-Ingredient-Sections";
+
+const errors = [BadRequestFailure, NotFoundFailure, ConflictFailure, ServerFailure, UnavailableFailure];
+
+const Ok = Schema.Struct({ ok: Schema.Literal(true) });
+
+/** A household-wide matching run's outcome. */
+export const GroceryMatchSchema = Schema.Struct({ ok: Schema.Literal(true), report: MatchReportSchema });
+
+/** A recipe draft with grocery links and suggestions filled in; nothing is saved. */
+export const RecipeMatchSchema = Schema.Struct({ ...GroceryMatchSchema.fields, recipe: RecipeSchema });
+
+/** A recipe draft read from a link, for review before saving. */
+export const ImportedRecipeSchema = Schema.Struct({
+  recipe: RecipeSchema,
+  warnings: Schema.Array(Schema.String),
+});
+
+/** How each requested grocery fared; a conflict reports the row that was kept. */
+export const ShoppingAdditionResultSchema = Schema.Struct({
+  added: Schema.Array(GroceryId),
+  updated: Schema.Array(GroceryId),
+  unchanged: Schema.Array(GroceryId),
+  conflicts: Schema.Array(
+    Schema.Struct({ groceryId: GroceryId, checked: Schema.Literals([0, 1]), packages: Schema.Number }),
+  ),
+});
+
+/** How many of the requested groceries were on the list. */
+export const ShoppingRemovalResultSchema = Schema.Struct({ removed: Schema.Number });
+
+// Ticket paths accept the same 36-character form as before; anything else is an unknown page.
+const ticketId = Schema.String.check(Schema.isPattern(/^[0-9a-f-]{36}$/));
+
+/** The household snapshot both website families render. */
+export class HouseholdGroup extends HttpApiGroup.make("household").add(
+  HttpApiEndpoint.get("getHousehold", "/household", { success: HouseholdSchema, error: errors }),
+  HttpApiEndpoint.post("addSample", "/demo", { query: { today: DateSchema }, success: Ok, error: errors }),
+) {}
+
+/** Recipes, their import from a link, and grocery matching for a draft. */
+export class RecipesGroup extends HttpApiGroup.make("recipes").add(
+  HttpApiEndpoint.put("saveRecipe", "/recipes", { payload: RecipeSchema, success: Ok, error: errors })
+    .annotate(InvalidPayload, "The recipe is missing required fields.")
+    .middleware(RevisionGuard),
+  HttpApiEndpoint.delete("deleteRecipe", "/recipes/:id", {
+    params: { id: RecipeId },
+    success: Ok,
+    error: errors,
+  }).middleware(RevisionGuard),
+  HttpApiEndpoint.post("importRecipe", "/recipes/import", {
+    payload: Schema.Struct({ url: Schema.String }),
+    success: ImportedRecipeSchema,
+    error: errors,
+  }).annotate(InvalidPayload, "Paste a NYT Cooking recipe URL."),
+  HttpApiEndpoint.post("matchRecipe", "/recipes/match", {
+    payload: RecipeSchema,
+    success: RecipeMatchSchema,
+    error: errors,
+  }).annotate(InvalidPayload, "The recipe is missing required fields."),
+) {}
+
+/** Planned meals; a note edit compares the note it replaces instead of the whole meal's revision. */
+export class MealsGroup extends HttpApiGroup.make("meals").add(
+  HttpApiEndpoint.put("saveMeal", "/meals", { payload: MealSchema, success: Ok, error: errors })
+    .annotate(InvalidPayload, "The meal is missing required fields.")
+    .middleware(RevisionGuard),
+  HttpApiEndpoint.patch("saveMealNote", "/meals/:id", {
+    params: { id: Schema.String },
+    payload: Schema.Struct({ note: MealSchema.fields.note, expectedNote: MealSchema.fields.note }),
+    success: Ok,
+    error: errors,
+  }).annotate(InvalidPayload, "Send the note and the previously read note."),
+  HttpApiEndpoint.delete("deleteMeal", "/meals/:id", {
+    params: { id: Schema.String },
+    success: Ok,
+    error: errors,
+  }).middleware(RevisionGuard),
+) {}
+
+/** The grocery catalog, aisles, and catalog-wide ingredient matching. */
+export class GroceriesGroup extends HttpApiGroup.make("groceries").add(
+  HttpApiEndpoint.put("saveGrocery", "/groceries", {
+    payload: GroceryItemSchema,
+    success: Ok,
+    error: errors,
+  })
+    .annotate(InvalidPayload, "Invalid grocery item.")
+    .middleware(RevisionGuard),
+  HttpApiEndpoint.delete("deleteGrocery", "/groceries/:id", {
+    params: { id: GroceryId },
+    success: Ok,
+    error: errors,
+  }).middleware(RevisionGuard),
+  HttpApiEndpoint.post("matchGroceries", "/groceries/match", { success: GroceryMatchSchema, error: errors }),
+  HttpApiEndpoint.put("saveGroceryToList", "/shopping-items", {
+    payload: Schema.Struct({ ...GroceryItemSchema.fields, listId: ShoppingListSchema.fields.id }),
+    success: Ok,
+    error: errors,
+  })
+    .annotate(InvalidPayload, "Invalid grocery item.")
+    .middleware(RevisionGuard),
+  HttpApiEndpoint.put("renameAisle", "/shopping-aisles", {
+    payload: RenameAisleSchema,
+    success: Ok,
+    error: errors,
+  }).annotate(InvalidPayload, "Enter a valid aisle name."),
+) {}
+
+/** Recipe collections, referenced from recipes by name. */
+export class CollectionsGroup extends HttpApiGroup.make("collections").add(
+  HttpApiEndpoint.put("saveCollection", "/collections", {
+    payload: CollectionSchema,
+    success: Ok,
+    error: errors,
+  })
+    .annotate(InvalidPayload, "Add a collection name.")
+    .middleware(RevisionGuard),
+  HttpApiEndpoint.delete("deleteCollection", "/collections/:id", {
+    params: { id: Schema.String },
+    success: Ok,
+    error: errors,
+  }).middleware(RevisionGuard),
+) {}
+
+/** Dated shopping lists, their items as field-scoped edits, and the household store route. */
+export class ShoppingGroup extends HttpApiGroup.make("shopping").add(
+  HttpApiEndpoint.put("saveShoppingOrder", "/shopping-order", {
+    payload: ShoppingOrderSchema,
+    success: Ok,
+    error: errors,
+  })
+    .annotate(InvalidPayload, "Invalid shopping order.")
+    .middleware(RevisionGuard),
+  HttpApiEndpoint.put("saveShoppingList", "/shopping-lists", {
+    payload: ShoppingListSchema,
+    success: Ok,
+    error: errors,
+  })
+    .annotate(InvalidPayload, "Choose a list date and a label of 100 characters or less.")
+    .middleware(RevisionGuard),
+  HttpApiEndpoint.delete("deleteShoppingList", "/shopping-lists/:listId", {
+    params: { listId: Schema.String },
+    success: Ok,
+    error: errors,
+  }).middleware(RevisionGuard),
+  HttpApiEndpoint.post("addShoppingItems", "/shopping-lists/:listId/items", {
+    params: { listId: Schema.String },
+    payload: Schema.Struct({ items: ShoppingAdditionsSchema }),
+    success: ShoppingAdditionResultSchema,
+    error: errors,
+  }).annotate(InvalidPayload, "Add between 1 and 500 groceries, each once, with whole package counts."),
+  HttpApiEndpoint.delete("removeShoppingItems", "/shopping-lists/:listId/items", {
+    params: { listId: Schema.String },
+    payload: Schema.Struct({ groceryIds: Schema.Array(GroceryId).check(Schema.isBetweenLength(1, 500)) }),
+    success: ShoppingRemovalResultSchema,
+    error: errors,
+  }).annotate(InvalidPayload, "Choose between 1 and 500 groceries to remove."),
+  HttpApiEndpoint.patch("setShoppingItem", "/shopping-lists/:listId/items/:groceryId", {
+    params: { listId: Schema.String, groceryId: GroceryId },
+    payload: ShoppingItemPatchSchema,
+    success: Ok,
+    error: errors,
+  }).annotate(InvalidPayload, "Choose checked or unchecked and a whole package count."),
+) {}
+
+/** Conversations with Marcus; the author always comes from the verified caller, never the body. */
+export class MarcusGroup extends HttpApiGroup.make("marcus").add(
+  HttpApiEndpoint.get("listTickets", "/marcus/tickets", {
+    success: Schema.Array(TicketSummarySchema),
+    error: errors,
+  }),
+  HttpApiEndpoint.get("getTicket", "/marcus/tickets/:ticketId", {
+    params: { ticketId },
+    success: TicketDetailSchema,
+    error: errors,
+  }),
+  HttpApiEndpoint.post("openTicket", "/marcus/tickets", {
+    payload: NewTicketSchema,
+    success: TicketDetailSchema,
+    error: errors,
+  })
+    .annotate(InvalidPayload, "Write a message of up to 4,000 characters.")
+    .middleware(RequireAuthor),
+  HttpApiEndpoint.post("addTicketMessage", "/marcus/tickets/:ticketId/messages", {
+    params: { ticketId },
+    payload: NewTicketMessageSchema,
+    success: TicketDetailSchema,
+    error: errors,
+  })
+    .annotate(InvalidPayload, "Write a message of up to 4,000 characters.")
+    .middleware(RequireAuthor),
+) {}
+
+/**
+ * The website's household API under `/api`, shared by the Worker that serves it and the browser that calls it.
+ * Telemetry, feedback, and photo routes are served outside it.
+ */
+export class HouseholdApi extends HttpApi.make("hearth")
+  .add(HouseholdGroup, RecipesGroup, MealsGroup, GroceriesGroup, CollectionsGroup, ShoppingGroup, MarcusGroup)
+  .prefix("/api")
+  .middleware(ApiBoundary) {}

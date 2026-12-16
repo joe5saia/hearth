@@ -10,7 +10,7 @@ import {
   Write,
 } from "./Household";
 import { applyShoppingEdit } from "./Optimistic";
-import { currentList, type Action, type ShoppingEdit } from "./State";
+import { currentList, type ShoppingEdit } from "./State";
 import { base, focusExtra, go, open, openInitial, restore } from "./history";
 import { listName } from "./lists/format";
 import type { Next, Commands } from "./model";
