@@ -4,35 +4,32 @@ import {
   isShoppingAction,
   type Job,
   type ShoppingAction,
-  Load,
   Message,
   RecordSave,
+  Refresh,
   Write,
 } from "./Household";
-import { applyShoppingEdit } from "./Optimistic";
 import { currentList, type ShoppingEdit } from "./State";
 import { base, focusExtra, go, open, openInitial, restore } from "./history";
 import { listName } from "./lists/format";
 import type { Next, Commands } from "./model";
 
-type Read = Extract<typeof Message.Type, { _tag: "Read" }>;
+type Refreshed = Extract<typeof Message.Type, { _tag: "Refreshed" }>;
 
 type Receipt = Extract<typeof Message.Type, { _tag: "Written" }>["receipt"];
 
-/** Tag reads with both their order and the mutations they started after. */
-export function refresh(
-  m: Next,
-  commands: Commands,
-  options: Pick<Read["read"], "receipt" | "resume" | "recovery"> = {},
-) {
+// The longest a save's result waits for the household it changed before it is reported anyway.
+const refetchBudget = "20 seconds";
+
+/** Rereads the household; the options come back in `Refreshed` once the new copy is in. */
+export function refresh(commands: Commands, options?: Omit<Refreshed, "_tag">) {
   commands.push(
-    Load.make({
-      sequence: ++m.sequence,
-      epoch: m.epoch,
-      revision: m.revision,
-      initial: !m.loaded,
-      ...options,
-    }),
+    options
+      ? Refresh.make().pipe(
+          Command.map(() => Message.Refreshed(options)),
+          Command.afterRefetch(refetchBudget),
+        )
+      : Refresh.make().pipe(Command.asNoop),
   );
 }
 
@@ -169,14 +166,9 @@ export function save(m: Next, commands: Commands, action: typeof Change.Type) {
     change = { action, extraListId };
   }
 
-  m.epoch++;
   m.error = "";
 
-  if ("edit" in change) {
-    m.revision++;
-    m.shoppingPending++;
-    m.data = { ...m.data, ...applyShoppingEdit(m.data, change.edit) };
-  }
+  if ("edit" in change) m.shoppingPending++;
 
   if (!("edit" in change) || action._tag === "AddedFromMeals") m.busy = true;
 
@@ -187,35 +179,13 @@ export function save(m: Next, commands: Commands, action: typeof Change.Type) {
     started: performance.now(),
   };
 
-  if (!m.pending.length) commands.push(Write.make({ job }));
+  // Writes run one at a time in issue order, and each result waits for the household it changed.
+  commands.push(Write.make({ job }).pipe(Command.afterRefetch(refetchBudget)));
   m.pending = [...m.pending, job];
 }
 
-/** Only the last optimistic write in a burst needs a round trip for the authoritative snapshot. */
-export function written(m: Next, commands: Commands, receipt: Receipt) {
-  const job = m.pending[0];
-  const edit = "edit" in job ? job.edit : undefined;
-  const { status, acknowledged } = receipt;
-
-  if (acknowledged) {
-    m.epoch++;
-
-    if (edit) {
-      m.confirmed = applyShoppingEdit(m.confirmed, edit);
-      m.revision++;
-    } else m.conflictPath = "";
-  }
-
-  if (
-    acknowledged
-      ? !edit || m.shoppingPending === 1
-      : status === 409 || (edit ? status === 400 && edit.kind !== "order" : status === 404)
-  )
-    refresh(m, commands, { receipt });
-  else finish(m, commands, receipt, false);
-}
-
-function finish(m: Next, commands: Commands, receipt: Receipt, refreshFailed: boolean) {
+/** Reports a save once the household has been reread; `refreshFailed` says the reread did not arrive. */
+export function written(m: Next, commands: Commands, receipt: Receipt, refreshFailed: boolean) {
   const [job, ...remaining] = m.pending;
   const { action, entry } = job;
   const edit = "edit" in job ? job.edit : undefined;
@@ -223,16 +193,10 @@ function finish(m: Next, commands: Commands, receipt: Receipt, refreshFailed: bo
   m.pending = remaining;
   m.busy = remaining.some((next) => !("edit" in next) || next.action._tag === "AddedFromMeals");
 
+  if (acknowledged && !edit) m.conflictPath = "";
+
   if (edit) {
     m.shoppingPending--;
-    m.revision++;
-
-    const shopping = remaining.reduce(
-      (current, next) => ("edit" in next ? applyShoppingEdit(current, next.edit) : current),
-      m.confirmed,
-    );
-
-    m.data = { ...m.data, ...shopping };
 
     const superseded = remaining.some(
       (other) =>
@@ -294,60 +258,49 @@ function finish(m: Next, commands: Commands, receipt: Receipt, refreshFailed: bo
         : undefined,
   };
   commands.push(RecordSave.make({ job, receipt, refreshFailed }).pipe(Command.asNoop));
-
-  if (remaining.length) commands.push(Write.make({ job: remaining[0] }));
 }
 
-/** Even a stale read completes its own save; only a current snapshot may replace household data. */
-export function received(m: Next, commands: Commands, { read, data, error }: Read) {
-  const { receipt, recovery, resume } = read;
+/** The first household opens the dialog in the URL; later copies leave open editors alone. */
+export function loaded(m: Next, commands: Commands) {
+  if (!m.loaded) openInitial(m, commands);
+  m.loaded = true;
+}
 
+/** A failed read during a save is reported with the save; a failed resume keeps any earlier error. */
+export function failed(m: Next, error: string) {
+  if (m.pending.length) return;
+
+  if (m.resuming) m.error ||= "Couldn’t refresh the household. Retry when you’re connected.";
+  else m.error = error;
+}
+
+/** "Load latest" replaces the drafts only with a household that arrived. */
+export function refreshed(m: Next, { resume, recovery }: Refreshed, ok: boolean) {
   if (resume) m.resuming = false;
 
-  if (data && read.sequence === m.sequence && read.epoch === m.epoch) {
-    if (read.revision === m.revision)
-      m.confirmed = { shoppingOrder: data.shoppingOrder, shoppingItems: data.shoppingItems };
-    m.data = {
-      ...data,
-      ...m.pending.reduce(
-        (current, job) => ("edit" in job ? applyShoppingEdit(current, job.edit) : current),
-        m.confirmed,
-      ),
+  if (!recovery) return;
+  m.busy = false;
+
+  if (recovery.entry !== m.entry) return;
+
+  if (recovery.id) {
+    const grocery = ok ? m.data.groceries.find((item) => item.id === recovery.id) : undefined;
+    m.result = {
+      action: "RecoveredGrocery",
+      ok: !!grocery,
+      grocery,
+      sequence: (m.result?.sequence ?? 0) + 1,
     };
 
-    if (!m.loaded) openInitial(m, commands);
-    m.loaded = true;
-  }
-
-  if (receipt) finish(m, commands, receipt, !data);
-  else if (recovery) {
-    m.busy = false;
-
-    if (recovery.entry !== m.entry) return;
-
-    if (recovery.id) {
-      const grocery = data?.groceries.find((item) => item.id === recovery.id);
-      m.result = {
-        action: "RecoveredGrocery",
-        ok: !!grocery,
-        grocery,
-        sequence: (m.result?.sequence ?? 0) + 1,
-      };
-
-      if (data) {
-        m.conflictPath = "";
-        m.error = grocery ? "" : "That grocery item no longer exists.";
-      }
-    } else if (data) {
-      m.drafts = {};
-      restore(m);
-      m.editorGeneration++;
+    if (ok) {
+      m.conflictPath = "";
+      m.error = grocery ? "" : "That grocery item no longer exists.";
     }
-
-    if (!data)
-      m.error = "Couldn’t load the latest version. Your draft is still here. Try again when connected.";
-  } else if (error && read.sequence === m.sequence && read.epoch === m.epoch) {
-    if (resume) m.error ||= "Couldn’t refresh the household. Retry when you’re connected.";
-    else m.error = error;
+  } else if (ok) {
+    m.drafts = {};
+    restore(m);
+    m.editorGeneration++;
   }
+
+  if (!ok) m.error = "Couldn’t load the latest version. Your draft is still here. Try again when connected.";
 }

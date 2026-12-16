@@ -1,6 +1,6 @@
-import { Effect, Predicate, Schema } from "effect";
-import { Command, UiSchema } from "effect/ui";
-import { api, ApiUnavailable, draft } from "../api";
+import { Context, Effect, Layer, Predicate, Schema } from "effect";
+import { Command, Query, UiSchema } from "effect/ui";
+import { api, ApiError, ApiUnavailable, draft } from "../api";
 import { browserEvent, browserOperation, browserResponse } from "../browser-observability";
 import {
   dateKey,
@@ -11,6 +11,7 @@ import {
   RecipeSchema,
   ShoppingListSchema,
 } from "../domain";
+import { applyShoppingEdit } from "./Optimistic";
 import { Action, LocationState, ShoppingEdit } from "./State";
 import { listName } from "./lists/format";
 
@@ -100,20 +101,15 @@ const receipt = Schema.Struct({
   report: Schema.optional(MatchReportSchema),
 });
 
-const read = Schema.Struct({
-  sequence: Schema.Number,
-  epoch: Schema.Number,
-  revision: Schema.Number,
-  initial: Schema.Boolean,
-  resume: Schema.optionalKey(Schema.Boolean),
-  receipt: Schema.optionalKey(receipt),
-  recovery: Schema.optionalKey(Schema.Struct({ entry: Schema.Number, id: Schema.optional(Schema.String) })),
-});
-
 /** Only the provider accepts I/O completions and browser notifications. */
 export const Message = UiSchema.TaggedEnum({
   Dispatched: { action: Action },
-  Read: { read, data: Schema.optional(HouseholdSchema), error: Schema.String },
+  Loaded: {},
+  LoadFailed: { error: Schema.String },
+  Refreshed: {
+    resume: Schema.optionalKey(Schema.Boolean),
+    recovery: Schema.optionalKey(Schema.Struct({ entry: Schema.Number, id: Schema.optional(Schema.String) })),
+  },
   Written: { receipt },
   Visited: {
     route: LocationState,
@@ -127,73 +123,110 @@ export const Message = UiSchema.TaggedEnum({
   Searched: { value: Schema.String },
 });
 
-/** Reads can overlap; the provider checks the issuing sequence and epoch before publishing. */
-export class Load extends Command.Service<Load>()("Hearth/Load", { args: read.fields, success: Message }) {
-  /** Keep the operation ID of a write on its follow-up read for request correlation. */
+/** What pages show before the first household arrives. */
+export const emptyHousehold: typeof HouseholdSchema.Type = {
+  recipes: [],
+  recipesAdded: [],
+  meals: [],
+  collections: [],
+  groceries: [],
+  shoppingLists: [],
+  shoppingItems: [],
+  shoppingOrder: { aisles: [], items: [] },
+};
+
+/** The words shown when the household can't be read. */
+export const loadError = (failure: ApiError | ApiUnavailable | undefined) =>
+  failure?._tag === "ApiError"
+    ? failure.message
+    : "Household data couldn’t be loaded. Refresh to try loading it again.";
+
+/**
+ * The operation ID of the last write, so the read it triggers repeats it and telemetry links the two. One cell
+ * backs both the household query and the writes.
+ */
+export class LastWrite extends Context.Service<LastWrite, { operationId: string | undefined }>()(
+  "Hearth/LastWrite",
+) {
+  static readonly layer = Layer.sync(LastWrite, () => ({ operationId: undefined }));
+}
+
+/**
+ * The whole household, cached for every component that shows it. It refetches only when a write or a resume
+ * invalidates it, so an open editor never sees a background read replace its base.
+ */
+export class HouseholdQuery extends Query.Service<HouseholdQuery>()("Hearth/Household", {
+  success: HouseholdSchema,
+  error: Schema.Union([ApiError, ApiUnavailable]),
+  staleTime: "Infinity",
+}) {
   static readonly layer = this.toLayer(
-    Effect.succeed((request) =>
-      Effect.gen(function* () {
-        const started = performance.now();
-        const operationId = request.receipt?.operationId ?? crypto.randomUUID();
+    Effect.gen(function* () {
+      const last = yield* LastWrite;
+      let initial = true;
 
-        // The raw response, so download and decode time are measured separately.
-        const response = yield* api((h) => h.household.getHousehold({ responseMode: "response-only" }), {
-          operationId,
-          read: true,
-        });
+      return () =>
+        Effect.gen(function* () {
+          const first = initial;
+          initial = false;
+          const started = performance.now();
+          const operationId = last.operationId ?? crypto.randomUUID();
+          last.operationId = undefined;
 
-        const body = yield* response.text.pipe(Effect.mapError((cause) => new ApiUnavailable({ cause })));
-        const headers = new Headers(response.headers);
+          // The raw response, so download and decode time are measured separately.
+          const response = yield* api((h) => h.household.getHousehold({ responseMode: "response-only" }), {
+            operationId,
+            read: true,
+          });
 
-        const downloaded = performance.now();
+          const body = yield* response.text.pipe(Effect.mapError((cause) => new ApiUnavailable({ cause })));
+          const headers = new Headers(response.headers);
 
-        const data = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(HouseholdSchema))(body).pipe(
-          Effect.tapError(() =>
-            Effect.sync(() =>
+          const downloaded = performance.now();
+
+          const data = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(HouseholdSchema))(body).pipe(
+            Effect.tapError(() =>
+              Effect.sync(() =>
+                browserEvent("browser_household", {
+                  outcome: "error",
+                  reason: "decode_error",
+                  durationMs: performance.now() - started,
+                  ...browserResponse(headers, operationId),
+                }),
+              ),
+            ),
+            Effect.mapError((cause) => new ApiUnavailable({ cause })),
+          );
+
+          const decoded = performance.now();
+          requestAnimationFrame(() =>
+            requestAnimationFrame(() =>
               browserEvent("browser_household", {
-                outcome: "error",
-                reason: "decode_error",
-                durationMs: performance.now() - started,
+                outcome: "success",
+                initial: first,
+                durationMs: performance.now() - (first ? 0 : started),
+                downloadMs: downloaded - started,
+                decodeMs: decoded - downloaded,
+                bytes: new TextEncoder().encode(body).byteLength,
+                recipes: data.recipes.length,
+                meals: data.meals.length,
+                groceries: data.groceries.length,
                 ...browserResponse(headers, operationId),
               }),
             ),
-          ),
-        );
+          );
 
-        const decoded = performance.now();
-        requestAnimationFrame(() =>
-          requestAnimationFrame(() =>
-            browserEvent("browser_household", {
-              outcome: "success",
-              initial: request.initial,
-              durationMs: performance.now() - (request.initial ? 0 : started),
-              downloadMs: downloaded - started,
-              decodeMs: decoded - downloaded,
-              bytes: new TextEncoder().encode(body).byteLength,
-              recipes: data.recipes.length,
-              meals: data.meals.length,
-              groceries: data.groceries.length,
-              ...browserResponse(headers, operationId),
-            }),
-          ),
-        );
-
-        return Message.Read({ read: request, data, error: "" });
-      }).pipe(
-        Effect.catch((failure) =>
-          Effect.succeed(
-            Message.Read({
-              read: request,
-              error:
-                failure._tag === "ApiError"
-                  ? failure.message
-                  : "Household data couldn’t be loaded. Refresh to try loading it again.",
-            }),
-          ),
-        ),
-      ),
-    ),
+          return data;
+        });
+    }),
   );
+}
+
+/** Rereads the household; mapped with `Command.afterRefetch`, its message arrives once the new copy is in. */
+export class Refresh extends Command.Service<Refresh>()("Hearth/Refresh", {
+  invalidates: () => [HouseholdQuery],
+}) {
+  static readonly layer = this.toLayer(() => Effect.void);
 }
 
 type Client = Parameters<Parameters<typeof api>[0]>[0];
@@ -437,45 +470,62 @@ export class Write extends Command.Service<Write>()("Hearth/Write", {
   args: { job: Job },
   success: Message,
   mode: "queue",
+  // A shopping tap shows at once. Its patch holds back the refetch until the burst ends, then one read
+  // replaces it with the server's copy, whether the write was accepted or not.
+  optimistic: ({ job }) =>
+    "edit" in job
+      ? [
+          HouseholdQuery.patch({}, (household) => ({
+            ...household,
+            ...applyShoppingEdit(household, job.edit),
+          })),
+        ]
+      : [],
+  invalidates: () => [HouseholdQuery],
 }) {
   /** Sends field-level edits or the original editor revision through the household adapter. */
   static readonly layer = this.toLayer(
-    Effect.succeed(({ job }) =>
-      Effect.gen(function* () {
-        const { path, call, close, toast } = requestFor(job);
-        const operationId = crypto.randomUUID();
-        const start = { path, close, toast, operationId, dequeued: performance.now() };
+    Effect.gen(function* () {
+      const last = yield* LastWrite;
 
-        return yield* api(call, { operationId }).pipe(
-          Effect.map((result) =>
-            Predicate.hasProperty(result, "report") && Schema.is(MatchReportSchema)(result.report)
-              ? result.report
-              : undefined,
-          ),
-          Effect.match({
-            onSuccess: (report) =>
-              Message.Written({
-                receipt: { ...start, acknowledged: true, written: performance.now(), error: "", report },
-              }),
-            onFailure: (failure) =>
-              Message.Written({
-                receipt: {
-                  ...start,
-                  acknowledged: false,
-                  written: performance.now(),
-                  status: failure._tag === "ApiError" ? failure.status : undefined,
-                  error:
-                    failure._tag === "ApiError"
-                      ? failure.message
-                      : "edit" in job
-                        ? "Your shopping change couldn’t be confirmed. Refresh to check the current list before changing it again."
-                        : "Your change couldn’t be confirmed. Refresh to check the current household before making it again.",
-                },
-              }),
-          }),
-        );
-      }),
-    ),
+      return ({ job }: { readonly job: typeof Job.Type }) =>
+        Effect.gen(function* () {
+          const { path, call, close, toast } = requestFor(job);
+          const operationId = crypto.randomUUID();
+          // Set before the run ends, because the refetch it invalidates starts then.
+          last.operationId = operationId;
+          const start = { path, close, toast, operationId, dequeued: performance.now() };
+
+          return yield* api(call, { operationId }).pipe(
+            Effect.map((result) =>
+              Predicate.hasProperty(result, "report") && Schema.is(MatchReportSchema)(result.report)
+                ? result.report
+                : undefined,
+            ),
+            Effect.match({
+              onSuccess: (report) =>
+                Message.Written({
+                  receipt: { ...start, acknowledged: true, written: performance.now(), error: "", report },
+                }),
+              onFailure: (failure) =>
+                Message.Written({
+                  receipt: {
+                    ...start,
+                    acknowledged: false,
+                    written: performance.now(),
+                    status: failure._tag === "ApiError" ? failure.status : undefined,
+                    error:
+                      failure._tag === "ApiError"
+                        ? failure.message
+                        : "edit" in job
+                          ? "Your shopping change couldn’t be confirmed. Refresh to check the current list before changing it again."
+                          : "Your change couldn’t be confirmed. Refresh to check the current household before making it again.",
+                  },
+                }),
+            }),
+          );
+        });
+    }),
   );
 }
 

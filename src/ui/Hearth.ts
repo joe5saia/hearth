@@ -1,11 +1,12 @@
-import { Effect, Schema, Stream } from "effect";
+import { Effect, Option, Schema, Stream, Struct } from "effect";
+import { AsyncResult } from "effect/reactivity";
 import { Command, Component, Router, Subscription } from "effect/ui";
 import { HtmlSubscription } from "effect/ui/html";
 import { measureCommit } from "../browser-observability";
 import { nextDinnerDate, weekStart } from "../domain";
 import { readRoute, routeHash } from "../navigation";
-import { Load, Message } from "./Household";
-import { openList, received, refresh, save, written } from "./Saves";
+import { emptyHousehold, HouseholdQuery, loadError, Message } from "./Household";
+import { failed, loaded, openList, refresh, refreshed, save, written } from "./Saves";
 import { type Action, currentList, LocationState, State } from "./State";
 import { Capture } from "./feedback";
 import { base, close, go, open, restore } from "./history";
@@ -25,7 +26,7 @@ function act(m: Next, commands: Commands, a: Action) {
     case "Retried":
       m.error = "";
 
-      return refresh(m, commands);
+      return refresh(commands);
     case "Navigated":
       m.modal = null;
       m.error = m.conflictPath = "";
@@ -84,7 +85,7 @@ function act(m: Next, commands: Commands, a: Action) {
     case "Recovered":
       m.busy = true;
 
-      return refresh(m, commands, {
+      return refresh(commands, {
         recovery: { entry: m.entry, id: a._tag === "RecoveredGrocery" ? a.id : undefined },
       });
     default:
@@ -116,7 +117,8 @@ const guard = Subscription.make(
   ),
 );
 
-const Measure = Command.make(
+/** Records how long the household and route took to render. */
+export const Measure = Command.make(
   "MeasureCommit",
   {
     args: {
@@ -127,14 +129,27 @@ const Measure = Command.make(
   ({ route, phase }) => Effect.sync(() => measureCommit(route, phase)),
 );
 
-/** A single headless provider keeps the same household and route across both presentation families. */
+/** A single headless provider keeps the same route, dialogs and saves across both presentation families. */
 export const Hearth = Component.define({
   name: "Hearth",
   props: Schema.Struct({ device: State.fields.device, mobileLayout: Schema.Boolean, route: LocationState }),
   model: Model,
   message: Message,
   restore: false,
-  shares: { value: ({ model }): State => model, receives: ["Dispatched"] },
+  queries: {
+    household: {
+      query: HouseholdQuery,
+      args: () => ({}),
+      restore: false,
+      onChange: (result) =>
+        AsyncResult.isSuccess(result)
+          ? Message.Loaded()
+          : AsyncResult.isFailure(result)
+            ? Message.LoadFailed({ error: loadError(Option.getOrUndefined(AsyncResult.error(result))) })
+            : undefined,
+    },
+  },
+  shares: { value: ({ model }): Omit<State, "data"> => model, receives: ["Dispatched"] },
 }).make({
   init: ($) =>
     $.set({
@@ -143,22 +158,8 @@ export const Hearth = Component.define({
       entry: 0,
       entries: {},
       drafts: {},
-      sequence: 1,
-      epoch: 0,
-      revision: 0,
       resuming: false,
       pending: [],
-      confirmed: { shoppingItems: [], shoppingOrder: { aisles: [], items: [] } },
-      data: {
-        recipes: [],
-        recipesAdded: [],
-        meals: [],
-        collections: [],
-        groceries: [],
-        shoppingLists: [],
-        shoppingItems: [],
-        shoppingOrder: { aisles: [], items: [] },
-      },
       loaded: false,
       busy: false,
       modal: null,
@@ -172,23 +173,28 @@ export const Hearth = Component.define({
       debouncedBuilderSearch: "",
       jump: null,
       result: null,
-    }).run(
-      Measure.make({ route: $.props.route, phase: "loading" }).pipe(Command.asNoop),
-      Load.make({ sequence: 1, epoch: 0, revision: 0, initial: true }),
-    ),
+    }).run(Measure.make({ route: $.props.route, phase: "loading" }).pipe(Command.asNoop)),
   update: ($, message) => {
-    const m: Next = { ...$.model };
+    const household = $.queries.household;
+    const m: Next = { ...$.model, data: AsyncResult.getOrElse(household, () => emptyHousehold) };
     const commands: Commands = [];
+    const current = AsyncResult.isSuccess(household) && !household.waiting;
 
     switch (message._tag) {
       case "Dispatched":
         act(m, commands, message.action);
         break;
-      case "Read":
-        received(m, commands, message);
+      case "Loaded":
+        loaded(m, commands);
+        break;
+      case "LoadFailed":
+        failed(m, message.error);
+        break;
+      case "Refreshed":
+        refreshed(m, message, current);
         break;
       case "Written":
-        written(m, commands, message.receipt);
+        written(m, commands, message.receipt, !current);
         break;
       case "Visited": {
         const { route, index, action } = message;
@@ -212,10 +218,9 @@ export const Hearth = Component.define({
       }
 
       case "Resumed":
-        if (!m.loaded || m.resuming || document.visibilityState !== "visible" || !navigator.onLine)
-          return $.model;
+        if (!m.loaded || m.resuming) return $.model;
         m.resuming = true;
-        refresh(m, commands, { resume: true });
+        refresh(commands, { resume: true });
         break;
       case "Resized":
         m.mobileLayout = message.mobileLayout;
@@ -237,9 +242,9 @@ export const Hearth = Component.define({
       ? "loading"
       : !prior.loaded
         ? "initial"
-        : prior.data.recipes !== m.data.recipes
+        : message._tag === "Loaded"
           ? "refresh"
-          : prior.data.shoppingItems !== m.data.shoppingItems
+          : m.shoppingPending > prior.shoppingPending
             ? "shopping-edit"
             : "navigation";
 
@@ -255,18 +260,18 @@ export const Hearth = Component.define({
     )
       commands.push(Measure.make({ route: m.route, phase }).pipe(Command.asNoop));
 
-    return $.set(m).run(...commands);
+    return $.set(Struct.omit(m, ["data"])).run(...commands);
   },
   subscriptions: ({ model: m }) => [
     historyChanges,
     m.shoppingPending > 0 && guard,
-    HtmlSubscription.onWindow("focus", Message.Resumed()),
     HtmlSubscription.onMediaQuery(mobileViewport, (mobileLayout) => Message.Resized({ mobileLayout })),
-    // Refresh on each resume signal, even when the browser reports the same visible/online state.
+    // Refresh on each focus or resume signal, even when the browser reports the same visible/online state.
     Subscription.make(
       "resume",
       Stream.mergeAll(
         [
+          Stream.fromEventListener(window, "focus"),
           Stream.fromEventListener(document, "visibilitychange"),
           Stream.fromEventListener(window, "online"),
           Stream.fromEventListener<PageTransitionEvent>(window, "pageshow").pipe(
@@ -274,7 +279,11 @@ export const Hearth = Component.define({
           ),
         ],
         { concurrency: "unbounded" },
-      ).pipe(Stream.as(Message.Resumed())),
+      ).pipe(
+        // Only a visible, connected page can reach the household.
+        Stream.filter(() => document.visibilityState === "visible" && navigator.onLine),
+        Stream.as(Message.Resumed()),
+      ),
     ),
     !!m.toast &&
       Subscription.make("toast", m.toast, () =>

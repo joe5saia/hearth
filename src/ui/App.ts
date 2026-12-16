@@ -1,4 +1,5 @@
 import { Effect, Layer, Schema, Stream } from "effect";
+import { AsyncResult } from "effect/reactivity";
 import { Component, Mount } from "effect/ui";
 import { BrowserHost, BrowserRouter, Html } from "effect/ui/html";
 import { browserEvent } from "../browser-observability";
@@ -7,7 +8,7 @@ import { dateKey, newGrocery } from "../domain";
 import { icon } from "../icons";
 import { readRoute, type Page } from "../navigation";
 import { dispatch, Hearth, mobileViewport } from "./Hearth";
-import { Load, Write } from "./Household";
+import { emptyHousehold, HouseholdQuery, LastWrite, Refresh, Write } from "./Household";
 import { ShareLink } from "./ShareLink";
 import { Action, type Builder, LocationState, Routes, State } from "./State";
 import { Timers, timerLayer, TimersPanel } from "./timers";
@@ -125,12 +126,17 @@ const Shell = Html.component({
   model: Schema.Null,
   message: Action,
   reads: { hearth: Hearth },
+  queries: { household: { query: HouseholdQuery, args: () => ({}), restore: false } },
   props: Schema.Struct({ device: State.fields.device, mobileLayout: Schema.Boolean, route: LocationState }),
 }).make({
   init: () => null,
   update: ($, action) => $.send(Hearth, dispatch(action)),
   view: (h) => {
-    const state = h.reads.hearth;
+    // The cached household, with any shopping taps still on their way already applied.
+    const state: State = {
+      ...h.reads.hearth,
+      data: AsyncResult.getOrElse(h.queries.household, () => emptyHousehold),
+    };
 
     const {
       route: { page, mode },
@@ -277,8 +283,8 @@ const Shell = Html.component({
 
 const App = Component.provide(Shell, [
   { provider: Hearth, props: (props) => props },
-  Load.layer,
-  Write.layer,
+  Layer.mergeAll(HouseholdQuery.layer, Write.layer).pipe(Layer.provide(LastWrite.layer)),
+  Refresh.layer,
   Timers,
   timerLayer,
 ]);
