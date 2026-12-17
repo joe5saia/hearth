@@ -3,17 +3,38 @@ set -euo pipefail
 
 node_version="$(cat .node-version)"
 if [[ "$(node --version)" != "v${node_version}" ]]; then
-  echo "Installing Node ${node_version}"
+  # The npm package `node` ships only the binary, and the image's older npm
+  # rejects package-lock.json, so also install the npm this Node release bundles.
+  npm_version="$(curl -fsSL https://nodejs.org/dist/index.json |
+    node -e 'const v = JSON.parse(require("fs").readFileSync(0, "utf8")).find((r) => r.version === process.argv[1]); if (!v) process.exit(1); console.log(v.npm)' "v${node_version}")"
+  # Images that run as root, such as Amp's built-in orbs, install over /usr/local.
+  # Images whose /usr/local is root-owned while the orb runs as a user, such as
+  # Kitten-orbs, install into ~/.local, which precedes /usr/local/bin on PATH.
+  prefix=/usr/local
+  if [[ ! -w "${prefix}/bin" ]]; then
+    prefix="${HOME}/.local"
+  fi
+  echo "Installing Node ${node_version} and npm ${npm_version} into ${prefix}"
   # The orb image's preinstalled node is a plain binary npm did not install, so
   # replacing it with the pinned version requires --force (otherwise EEXIST).
-  # Once npm has installed node, /usr/local/bin/node links into the package
+  # Once npm has installed node, the global node link points into the package
   # npm replaces, and the new package's preinstall script runs `node` before
   # its binary exists. Run npm on a copy of the current binary instead.
+  # No --prefer-offline: the image's npm cache can hold package lists older
+  # than the pinned versions, which then fail with ETARGET.
   bootstrap_node="$(mktemp -d)"
   cp "$(readlink -f "$(command -v node)")" "${bootstrap_node}/node"
-  time PATH="${bootstrap_node}:${PATH}" npm install --global --prefix /usr/local --force --prefer-offline --no-audit --no-fund "node@${node_version}"
+  time PATH="${bootstrap_node}:${PATH}" npm install --global --prefix "${prefix}" --force --no-audit --no-fund "node@${node_version}"
   rm -rf "${bootstrap_node}"
   hash -r
+  # Separately: the node package's install step runs npm, which an npm upgrade
+  # in the same command has already moved aside.
+  time npm install --global --prefix "${prefix}" --force --no-audit --no-fund "npm@${npm_version}"
+  hash -r
+  if [[ "$(node --version)" != "v${node_version}" || "$(npm --version)" != "${npm_version}" ]]; then
+    echo "Installed Node ${node_version} and npm ${npm_version} into ${prefix}/bin, but PATH resolves node $(node --version) at $(command -v node) and npm $(npm --version) at $(command -v npm)" >&2
+    exit 1
+  fi
 fi
 
 # npm ci spends ~34s rebuilding even a warm, unchanged dependency tree.
@@ -30,10 +51,26 @@ dependency_fingerprint() {
   } | sha256sum
 }
 
+# Check the installed tree with npm's own Arborist. `npm ls --all` cannot serve:
+# npm 11 also reports the peer requirements that npm ci deliberately overrides
+# (effect, typescript), so it would never reuse a tree. Missing dependencies and
+# wrong versions of regular dependencies still fail.
+dependency_tree_valid() {
+  local npm_dir
+  npm_dir="$(dirname "$(dirname "$(readlink -f "$(command -v npm)")")")"
+  node -e '
+    const Arborist = require(`${process.argv[1]}/node_modules/@npmcli/arborist`);
+    new Arborist({ path: process.cwd() }).loadActual().then((tree) => {
+      for (const node of tree.inventory.values())
+        for (const edge of node.edgesOut.values())
+          if ((edge.missing && !edge.optional) || (edge.invalid && !edge.peer)) process.exit(1);
+    });
+  ' "$npm_dir" >/dev/null 2>&1
+}
+
 stamp=node_modules/.hearth-orb-setup
 fingerprint="$(dependency_fingerprint)"
-if [[ -f "$stamp" && "$(cat "$stamp")" == "$fingerprint" ]] &&
-  npm ls --all --offline >/dev/null 2>&1; then
+if [[ -f "$stamp" && "$(cat "$stamp")" == "$fingerprint" ]] && dependency_tree_valid; then
   echo "Reusing pinned dependencies (setup inputs unchanged; dependency tree validated)"
 else
   echo "Installing pinned dependencies"

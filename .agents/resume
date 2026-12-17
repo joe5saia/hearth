@@ -4,4 +4,9 @@ set -euo pipefail
 # Resume also runs on initial activation when an exact snapshot skips setup.
 # Keep household data out of setup snapshots; service startup repeats this gate
 # because Amp can continue while a longer export is still running here.
+if [[ ! -x node_modules/.bin/task ]]; then
+  # Without it, npx runs an unrelated registry package named `task`, which crashes.
+  echo "node_modules/.bin/task is missing; .agents/setup did not finish installing dependencies" >&2
+  exit 1
+fi
 npx task data:prepare
