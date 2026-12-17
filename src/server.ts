@@ -5,7 +5,7 @@ import type { WebsiteEnv } from "../alchemy.run";
 import { publicInstallPaths } from "./install-assets";
 import { observedFetch, record, type Observation, type TelemetryEnv } from "./observability";
 import { apiOperation, BrowserBatchSchema } from "./telemetry-contract";
-import { failureStatus } from "./household-api";
+import { failureStatus, unexpectedFailure } from "./household-api";
 import { publicFailure, serveHouseholdApi } from "./household-http";
 import { submitFeedback, type FeedbackEnv } from "./feedback";
 import { FeedbackIdentitySchema, type Feedback } from "./feedback-contract";
@@ -26,15 +26,7 @@ async function photoApi(request: Request, db: D1Database, observation: Observati
       Effect.withSpan("api.operation", {}, { captureStackTrace: false }),
       Effect.catchCause(() =>
         record("api_failure", { reason: "internal_error", outcome: "error" }).pipe(
-          Effect.as(
-            Response.json(
-              {
-                error:
-                  "We couldn’t complete this household request. Refresh to check the current state before retrying any changes. If this continues, report it with the request ID.",
-              },
-              { status: 500 },
-            ),
-          ),
+          Effect.as(Response.json({ error: unexpectedFailure().error }, { status: 500 })),
         ),
       ),
     ),
@@ -177,31 +169,24 @@ const authenticate = Effect.fn("auth.website")(function* (
 /** Website composition root: Access authentication precedes household and asset dispatch. */
 export default {
   /** Allow only exact public install reads without Access; protect API writes against cross-site requests. */
-  async fetch(
-    request: Request,
-    env: WebsiteEnv & TelemetryEnv & FeedbackEnv & Omit<EventsEnv, "DB"> & { PREVIEW_CLIENT_ID?: string },
-    ctx?: ExecutionContext,
-  ): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     const receivedAt = new Date().toISOString();
+    const { pathname } = new URL(request.url);
+    const read = ["GET", "HEAD"].includes(request.method);
 
     return observedFetch(
       request,
       env,
       ctx,
       "hearth-web",
-      apiOperation(new URL(request.url).pathname),
+      apiOperation(pathname),
       /** Dispatch within the current request's observation and binding lifetime. */
       async (observation, tracer) => {
         let identity: Feedback["delivery"]["identity"] = null;
 
         // Home-screen installers may fetch these without the browser's Access session.
         // Access path rules also match descendants; only exact read-only files bypass JWT verification here.
-        if (
-          ["GET", "HEAD"].includes(request.method) &&
-          publicInstallPaths.includes(new URL(request.url).pathname)
-        ) {
-          return env.ASSETS.fetch(request);
-        }
+        if (read && publicInstallPaths.includes(pathname)) return env.ASSETS.fetch(request);
 
         if (env.LOCAL_DEV !== "true") {
           const checked = await observation.run(
@@ -214,34 +199,29 @@ export default {
           identity = checked;
         }
 
-        if (
-          request.headers.get("Sec-Fetch-Site") === "cross-site" &&
-          !["GET", "HEAD"].includes(request.method)
-        ) {
+        if (!read && request.headers.get("Sec-Fetch-Site") === "cross-site")
           return Response.json({ error: "Cross-site changes are not allowed." }, { status: 403 });
-        }
 
-        if (new URL(request.url).pathname.startsWith("/photos/upload-"))
-          return photoApi(request, env.DB, observation, tracer);
+        if (pathname.startsWith("/photos/upload-")) return photoApi(request, env.DB, observation, tracer);
 
-        if (!new URL(request.url).pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
+        if (!pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
 
         if (
-          !["GET", "HEAD"].includes(request.method) &&
+          !read &&
           // The media type itself, ignoring parameters such as charset, which is the one the API decodes.
           request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json"
         ) {
           return Response.json({ error: "Use application/json." }, { status: 415 });
         }
 
-        if (new URL(request.url).pathname === "/api/telemetry")
+        if (pathname === "/api/telemetry")
           return observation.run(
             browserTelemetry(request, observation, env.LOCAL_DEV === "true"),
             tracer,
             request.signal,
           );
 
-        if (new URL(request.url).pathname === "/api/feedback")
+        if (pathname === "/api/feedback")
           return observation.run(
             submitFeedback(request, env, {
               receivedAt,

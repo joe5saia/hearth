@@ -12,10 +12,10 @@ import {
   RequireAuthor,
   RevisionGuard,
   sectionsHeader,
-  ServerFailure,
   TicketAuthor,
   ticketId,
   toPublicFailure,
+  unexpectedFailure,
 } from "./household-api";
 import { ExpectedRevisionSchema } from "./domain";
 import { deliverEvents, type EventsEnv } from "./events";
@@ -73,6 +73,18 @@ const respond = <A, R>(effect: Effect.Effect<A, HouseholdError | AiUnavailable, 
   Effect.catch(effect, publicFailure);
 
 const ok = { ok: true as const };
+
+// A guarded write answers `{ ok: true }` once storage accepts the revision its draft was read at, which
+// `RevisionGuard` read before the body.
+const guarded = <R>(
+  write: (db: D1Database, revision: string | null) => Effect.Effect<unknown, HouseholdError, R>,
+) =>
+  Effect.gen(function* () {
+    const { db } = yield* bindings;
+    yield* write(db, yield* ExpectedRevision);
+
+    return ok;
+  }).pipe(respond);
 
 // A request from a validated decoder is the only kind of failure here, so its record is always ValidationError.
 const invalid = (error: string) =>
@@ -161,16 +173,7 @@ const ApiBoundaryLive = Layer.succeed(ApiBoundary)((httpEffect, { endpoint, grou
           reason: source instanceof Request && source.signal.aborted ? "aborted" : "internal_error",
           outcome: "error",
         }),
-      ).pipe(
-        Effect.andThen(
-          Effect.fail(
-            new ServerFailure({
-              error:
-                "We couldn’t complete this household request. Refresh to check the current state before retrying any changes. If this continues, report it with the request ID.",
-            }),
-          ),
-        ),
-      ),
+      ).pipe(Effect.andThen(Effect.fail(unexpectedFailure()))),
     ),
     Effect.withSpan("api.operation", {}, { captureStackTrace: false }),
   ),
@@ -254,14 +257,7 @@ const RecipesHandlers = HttpApiBuilder.group(HouseholdApi, "recipes", (handlers)
         return ok;
       }).pipe(respond),
     )
-    .handle("deleteRecipe", ({ params }) =>
-      Effect.gen(function* () {
-        const { db } = yield* bindings;
-        yield* deleteRecipe(db, params.id, yield* ExpectedRevision);
-
-        return ok;
-      }).pipe(respond),
-    )
+    .handle("deleteRecipe", ({ params }) => guarded((db, revision) => deleteRecipe(db, params.id, revision)))
     .handle("importRecipe", ({ payload }) => respond(importRecipeDraft(payload.url)))
     .handle("matchRecipe", ({ payload, request }) =>
       Effect.flatMap(bindings, ({ db, ai }) =>
@@ -296,34 +292,16 @@ const MealsHandlers = HttpApiBuilder.group(HouseholdApi, "meals", (handlers) =>
         Effect.as(ok),
       ),
     )
-    .handle("deleteMeal", ({ params }) =>
-      Effect.gen(function* () {
-        const { db } = yield* bindings;
-        yield* deleteMeal(db, params.id, yield* ExpectedRevision);
-
-        return ok;
-      }).pipe(respond),
-    ),
+    .handle("deleteMeal", ({ params }) => guarded((db, revision) => deleteMeal(db, params.id, revision))),
 );
 
 const GroceriesHandlers = HttpApiBuilder.group(HouseholdApi, "groceries", (handlers) =>
   handlers
     .handle("saveGrocery", ({ payload }) =>
-      Effect.gen(function* () {
-        const grocery = Struct.omit(payload, ["expectedRevision"]);
-        const { db } = yield* bindings;
-        yield* saveGrocery(db, grocery, yield* ExpectedRevision);
-
-        return ok;
-      }).pipe(respond),
+      guarded((db, revision) => saveGrocery(db, Struct.omit(payload, ["expectedRevision"]), revision)),
     )
     .handle("deleteGrocery", ({ params }) =>
-      Effect.gen(function* () {
-        const { db } = yield* bindings;
-        yield* deleteGrocery(db, params.id, yield* ExpectedRevision);
-
-        return ok;
-      }).pipe(respond),
+      guarded((db, revision) => deleteGrocery(db, params.id, revision)),
     )
     .handle("matchGroceries", ({ request }) =>
       Effect.flatMap(bindings, ({ db, ai }) => matchGroceries(db, ai, request.headers["cf-ray"])).pipe(
@@ -331,15 +309,11 @@ const GroceriesHandlers = HttpApiBuilder.group(HouseholdApi, "groceries", (handl
         Effect.map(({ ok, report }) => ({ ok, report })),
       ),
     )
-    .handle("saveGroceryToList", ({ payload }) =>
-      Effect.gen(function* () {
-        const { listId, ...grocery } = Struct.omit(payload, ["expectedRevision"]);
-        const { db } = yield* bindings;
-        yield* saveGroceryToList(db, grocery, listId, yield* ExpectedRevision);
+    .handle("saveGroceryToList", ({ payload }) => {
+      const { listId, ...grocery } = Struct.omit(payload, ["expectedRevision"]);
 
-        return ok;
-      }).pipe(respond),
-    )
+      return guarded((db, revision) => saveGroceryToList(db, grocery, listId, revision));
+    })
     .handle("renameAisle", ({ payload }) =>
       Effect.flatMap(bindings, ({ db }) => renameAisle(db, payload)).pipe(respond, Effect.as(ok)),
     ),
@@ -348,51 +322,23 @@ const GroceriesHandlers = HttpApiBuilder.group(HouseholdApi, "groceries", (handl
 const CollectionsHandlers = HttpApiBuilder.group(HouseholdApi, "collections", (handlers) =>
   handlers
     .handle("saveCollection", ({ payload }) =>
-      Effect.gen(function* () {
-        const collection = Struct.omit(payload, ["expectedRevision"]);
-        const { db } = yield* bindings;
-        yield* saveCollection(db, collection, yield* ExpectedRevision);
-
-        return ok;
-      }).pipe(respond),
+      guarded((db, revision) => saveCollection(db, Struct.omit(payload, ["expectedRevision"]), revision)),
     )
     .handle("deleteCollection", ({ params }) =>
-      Effect.gen(function* () {
-        const { db } = yield* bindings;
-        yield* deleteCollection(db, params.id, yield* ExpectedRevision);
-
-        return ok;
-      }).pipe(respond),
+      guarded((db, revision) => deleteCollection(db, params.id, revision)),
     ),
 );
 
 const ShoppingHandlers = HttpApiBuilder.group(HouseholdApi, "shopping", (handlers) =>
   handlers
     .handle("saveShoppingOrder", ({ payload }) =>
-      Effect.gen(function* () {
-        const order = Struct.omit(payload, ["expectedRevision"]);
-        const { db } = yield* bindings;
-        yield* setShoppingOrder(db, order, yield* ExpectedRevision);
-
-        return ok;
-      }).pipe(respond),
+      guarded((db, revision) => setShoppingOrder(db, Struct.omit(payload, ["expectedRevision"]), revision)),
     )
     .handle("saveShoppingList", ({ payload }) =>
-      Effect.gen(function* () {
-        const list = Struct.omit(payload, ["expectedRevision"]);
-        const { db } = yield* bindings;
-        yield* saveShoppingList(db, list, yield* ExpectedRevision);
-
-        return ok;
-      }).pipe(respond),
+      guarded((db, revision) => saveShoppingList(db, Struct.omit(payload, ["expectedRevision"]), revision)),
     )
     .handle("deleteShoppingList", ({ params }) =>
-      Effect.gen(function* () {
-        const { db } = yield* bindings;
-        yield* deleteShoppingList(db, params.listId, yield* ExpectedRevision);
-
-        return ok;
-      }).pipe(respond),
+      guarded((db, revision) => deleteShoppingList(db, params.listId, revision)),
     )
     .handle("addShoppingItems", ({ params, payload }) =>
       respond(Effect.flatMap(bindings, ({ db }) => addShoppingItems(db, params.listId, payload.items))),

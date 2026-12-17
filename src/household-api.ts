@@ -75,6 +75,7 @@ export type PublicFailure =
   | ServerFailure
   | UnavailableFailure;
 
+// The one list of public failures: every endpoint declares them, and the status each is sent with.
 const publicFailures = [
   [BadRequestFailure, 400],
   [ForbiddenFailure, 403],
@@ -84,8 +85,10 @@ const publicFailures = [
   [UnavailableFailure, 503],
 ] as const;
 
+const errors = publicFailures.map(([schema]) => schema);
+
 /** Recognizes a failure the server explained, as the client decodes it from a declared status. */
-export const isPublicFailure = Schema.is(Schema.Union(publicFailures.map(([schema]) => schema)));
+export const isPublicFailure = Schema.is(Schema.Union(errors));
 
 /** The HTTP status a public failure is sent with. */
 export const failureStatus = (failure: PublicFailure) =>
@@ -112,6 +115,16 @@ export const toPublicFailure = (error: HouseholdError | AiUnavailable): PublicFa
       });
   }
 };
+
+/**
+ * What a caller is told after an unexpected failure. Its cause stays private, and a write may or may not have
+ * committed, so the advice is to look before trying again.
+ */
+export const unexpectedFailure = () =>
+  new ServerFailure({
+    error:
+      "We couldn’t complete this household request. Refresh to check the current state before retrying any changes. If this continues, report it with the request ID.",
+  });
 
 /** What a caller is told when storage failed and a write may or may not have committed. */
 export const storageUnavailable =
@@ -155,15 +168,6 @@ export const operationHeader = "X-Hearth-Operation-Id";
 
 /** Header marking a client that keeps ingredient sections; saves from older tabs cannot drop them. */
 export const sectionsHeader = "X-Hearth-Ingredient-Sections";
-
-const errors = [
-  BadRequestFailure,
-  ForbiddenFailure,
-  NotFoundFailure,
-  ConflictFailure,
-  ServerFailure,
-  UnavailableFailure,
-];
 
 /**
  * A guarded write's body: the record plus the revision its draft was read at. `RevisionGuard` checks the
