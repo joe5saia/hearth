@@ -63,6 +63,9 @@ function controls(page: Page, info: TestInfo, origin: string, screens: string[])
   const touch = info.project.name !== "desktop";
   const dialog = page.getByRole("dialog").and(page.locator(":not(.toast)")).last();
   const button = (name: string) => page.getByRole("button", { name, exact: true });
+  // Page options entries are menu items, and Arrange route is a checkbox item.
+  const item = (name: string) =>
+    page.getByRole("menuitem", { name, exact: true }).or(page.getByRole("menuitemcheckbox", { name, exact: true }));
   const press = async (target: Locator | string) => {
     const control = typeof target === "string" ? button(target) : target;
     if (touch) await control.tap();
@@ -81,6 +84,7 @@ function controls(page: Page, info: TestInfo, origin: string, screens: string[])
     origin,
     dialog,
     button,
+    item,
     press,
     shot,
     state: () => household(origin),
@@ -96,7 +100,7 @@ function controls(page: Page, info: TestInfo, origin: string, screens: string[])
     },
     menu: async (action: string) => {
       await press(page.getByLabel("Page options", { exact: true }));
-      await press(action);
+      await press(item(action));
     },
     // Shopping actions are optimistic. Wait for the UI's own read-back before the next action.
     save: async (control: Locator | string) => {

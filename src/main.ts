@@ -1,6 +1,5 @@
 import { initializeBrowserTelemetry } from "./browser-observability";
 import { device } from "./device";
-import { installDismissal } from "./dismiss";
 import { installSelectOnFocus } from "./select-on-focus";
 import { mount } from "./ui/App";
 import "@fontsource-variable/dm-sans";
@@ -15,8 +14,6 @@ const root = document.getElementById("root");
 document.documentElement.dataset.device = device;
 
 initializeBrowserTelemetry();
-
-installDismissal();
 
 installSelectOnFocus();
 

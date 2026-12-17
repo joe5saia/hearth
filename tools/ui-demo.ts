@@ -121,7 +121,7 @@ try {
   }
   async function menu(name: string) {
     await click(page.getByLabel("Page options", { exact: true }));
-    await click(page.getByRole("button", { name, exact: true }));
+    await click(page.getByRole("menuitem", { name, exact: true }).or(page.getByRole("menuitemcheckbox", { name, exact: true })));
   }
   const dialog = () => page.locator("dialog[open]").last();
   async function close() {

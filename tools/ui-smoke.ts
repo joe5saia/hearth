@@ -233,14 +233,14 @@ async function commonNavigation(page: Page, touch: boolean, label: string, captu
     if (capture) await screenshot(page, `${label}-week-picker`);
     await page.getByRole("button", { name: "Next month", exact: true }).focus();
     await page.keyboard.press("Escape");
-    assert.equal(await page.locator(".date-picker[open]").count(), 0);
+    await page.locator(".date-picker[open]").waitFor({ state: "detached" });
     assert(await trigger.evaluate((element: HTMLElement) => element === document.activeElement));
     await page.goto(`${root}/#/plan?week=2029-12-29`); await settle(page);
     await activate(trigger, touch);
     await activate(page.getByRole("button", { name: "Next month", exact: true }), touch);
     assert.equal(await page.locator(".date-picker-heading strong").textContent(), "January 2030");
     await activate(page.getByRole("button", { name: "Friday, January 4, 2030", exact: true }), touch);
-    assert.equal(await page.locator(".date-picker[open]").count(), 0);
+    await page.locator(".date-picker[open]").waitFor({ state: "detached" });
     assert.equal(await page.locator(".plan-week", { has: page.locator("#plan-2030-01-04") }).locator(".plan-week-heading").textContent(), "Dec 29, 2029 – Jan 4, 2030");
     assert(await weekInView("#plan-2030-01-04"), "the chosen date's week must be scrolled into view");
     assert(await page.locator("#plan-2030-01-04").evaluate(element => element === document.activeElement));
@@ -249,7 +249,8 @@ async function commonNavigation(page: Page, touch: boolean, label: string, captu
     assert(await weekInView(".day.is-today"), "Today must scroll the current week into view");
     await activate(trigger, touch);
     await activate(page.getByRole("button", { name: "Add a meal" }).first(), touch);
-    assert.equal(await page.locator(".date-picker[open]").count(), 0, "an outside tap must dismiss the picker");
+    // An outside tap must dismiss the picker; the kit closes it just after the tap.
+    await page.locator(".date-picker[open]").waitFor({ state: "detached" });
     }
     const dialog = page.getByRole("dialog", { name: "Add a meal" });
     await dialog.waitFor();
@@ -395,7 +396,7 @@ async function commonNavigation(page: Page, touch: boolean, label: string, captu
       for (const escape of [true, false]) {
         const options = page.getByLabel("Page options", { exact: true });
         await options.focus(); await page.keyboard.press("Enter");
-        await page.getByRole("button", { name, exact: true }).focus();
+        await menuItem(page, name).focus();
         await page.keyboard.press("Enter");
         await page.locator("dialog[open]").waitFor();
         if (escape) {
@@ -436,35 +437,37 @@ async function shoppingAndTimers(page: Page, touch: boolean, label: string, capt
         window.optionsEvents.push({ type, target: event.target instanceof Element ? event.target.tagName : null, related: event instanceof FocusEvent && event.relatedTarget instanceof Element ? event.relatedTarget.tagName : null });
       }, { capture: true });
     });
-    await activate(page.getByRole("button", { name: "Arrange route", exact: true }), touch);
+    await activate(menuItem(page, "Arrange route"), touch);
     assert(await page.locator(".route-editor").isVisible(), `Arrange route did not activate: ${JSON.stringify(await page.evaluate(() => window.optionsEvents))}`);
     await activate(options, touch);
-    await activate(page.getByRole("button", { name: "Done arranging", exact: true }), touch);
+    await activate(menuItem(page, "Done arranging"), touch);
     assert.equal(await page.locator(".route-editor").count(), 0);
     await options.focus();
     await page.keyboard.press("Enter");
     // Exercise browsers that clear focus rather than focusing a pointer-activated menu button.
     await page.evaluate(() => {
-      const button = document.querySelector(".page-options-menu button");
+      const button = document.querySelector('.page-options-menu [role^="menuitem"]');
       if (!button) throw new Error("Page options button is missing");
       button.addEventListener("pointerdown", event => {
         event.preventDefault();
         if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
       }, { once: true });
     });
-    await activate(page.getByRole("button", { name: "Arrange route", exact: true }), touch);
+    await activate(menuItem(page, "Arrange route"), touch);
     assert(await page.locator(".route-editor").isVisible(), `Focus loss swallowed Arrange route: ${JSON.stringify(await page.evaluate(() => window.optionsEvents))}`);
     await activate(options, touch);
-    await activate(page.getByRole("button", { name: "Done arranging", exact: true }), touch);
+    await activate(menuItem(page, "Done arranging"), touch);
     await activate(options, touch);
     // Tap outside the open menu; on touch it covers the count at the right, so use the heading's left edge.
     const outside = page.locator(".extras-panel h2");
     touch ? await outside.tap({ position: { x: 4, y: 4 } }) : await outside.click({ position: { x: 4, y: 4 } });
-    assert.equal(await page.locator(".page-options").getAttribute("open"), null, "outside pointer input must still dismiss the menu");
+    // Outside pointer input must dismiss the menu; the kit closes it just after the event.
+    await options.and(page.locator('[aria-expanded="false"]')).waitFor();
     await options.focus(); await page.keyboard.press("Enter");
-    await page.getByRole("button", { name: "Arrange route", exact: true }).focus();
+    await menuItem(page, "Arrange route").focus();
     await page.getByLabel("New household item").focus();
-    assert.equal(await page.locator(".page-options").getAttribute("open"), null, "moving keyboard focus outside must dismiss the menu");
+    // Moving keyboard focus outside must dismiss the menu; the kit closes it just after the event.
+    await options.and(page.locator('[aria-expanded="false"]')).waitFor();
   });
   await check(label, page.context().browser()?.browserType().name() ?? "webkit", `${viewport.width}×${viewport.height}`, "Add an item, details/grips, membership persistence and route recovery", async () => {
     await page.goto(`${root}/${shoppingHash}`); await settle(page);
@@ -564,7 +567,7 @@ async function shoppingAndTimers(page: Page, touch: boolean, label: string, capt
     await unlist();
     await page.reload(); await settle(page);
     await activate(page.getByLabel("Page options", { exact: true }), touch);
-    await activate(page.getByRole("button", { name: "Arrange route" }), touch);
+    await activate(menuItem(page, "Arrange route"), touch);
     assert(await page.locator(".route-editor").isVisible());
     // Arrange route shows only aisles; the list actions hide and Done in the sticky header returns.
     assert.equal(await page.locator(".shopping-controls, .route-aisle .purchase-row, .shopping-side").count(), 0, "route editor shows only aisles");
@@ -721,7 +724,7 @@ async function shoppingAndTimers(page: Page, touch: boolean, label: string, capt
   await check(label, page.context().browser()?.browserType().name() ?? "webkit", `${viewport.width}×${viewport.height}`, "whole-aisle dragging, rename, cancellation and reload persistence", async () => {
     await page.reload(); await settle(page);
     await activate(page.getByLabel("Page options", { exact: true }), touch);
-    await activate(page.getByRole("button", { name: "Arrange route" }), touch);
+    await activate(menuItem(page, "Arrange route"), touch);
     const before = await household();
     const sections = page.locator(".route-aisle");
     const names = () => sections.locator("h3").allTextContents();
@@ -842,7 +845,7 @@ async function shoppingAndTimers(page: Page, touch: boolean, label: string, capt
       await activate(page.getByRole("button", { name: "Done", exact: true }), touch);
     else if (await page.locator(".route-editor").count()) {
       await activate(page.getByLabel("Page options", { exact: true }), touch);
-      await activate(page.getByRole("button", { name: "Done arranging" }), touch);
+      await activate(menuItem(page, "Done arranging"), touch);
     }
     assert.equal(await page.locator(".purchase-group h3").first().textContent(), `Aisle ${newName}`);
     await unlist();
@@ -851,13 +854,17 @@ async function shoppingAndTimers(page: Page, touch: boolean, label: string, capt
     await api("shopping-order", "PUT", before.shoppingOrder);
     await page.reload(); await settle(page);
     await activate(page.getByLabel("Page options", { exact: true }), touch);
-    await activate(page.getByRole("button", { name: "Arrange route" }), touch);
+    await activate(menuItem(page, "Arrange route"), touch);
     await auditLayout(page, touch);
     if (capture) await screenshot(page, `${label}-aisle-controls`);
     await activate(page.getByLabel("Page options", { exact: true }), touch);
-    await activate(page.getByRole("button", { name: "Done arranging" }), touch);
+    await activate(menuItem(page, "Done arranging"), touch);
   });
 }
+
+/** A Page options entry; Arrange route is a checkbox item. */
+const menuItem = (page: Page, name: string) =>
+  page.getByRole("menuitem", { name, exact: true }).or(page.getByRole("menuitemcheckbox", { name, exact: true }));
 
 const consoleErrors: string[] = [];
 async function makeContext(browser: Browser, viewport: { width: number; height: number }, touch: boolean, mobile: boolean) {

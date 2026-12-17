@@ -4,6 +4,7 @@ import { Html } from "effect/ui/html";
 import { dateKey, DateSchema, ShoppingListSchema, type ShoppingList } from "../../domain";
 import { icon } from "../../icons";
 import { Action, type Builder, currentList, State } from "../State";
+import { DismissDisclosure } from "../Disclosure";
 import { listName, textRuns } from "./format";
 
 export { ShoppingRecipeForm } from "./ShoppingRecipeForm";
@@ -18,17 +19,19 @@ function groupedLists(lists: readonly ShoppingList[]) {
   };
 }
 
-// Leave open uncontrolled for installDismissal. Focus the summary before showModal captures its invoker.
+// Leave open uncontrolled for DismissDisclosure. Focus the summary before showModal captures its invoker.
 const CloseMenu = Mount.make(
   "CloseListSwitcher",
   { beforeCommit: true, args: { sequence: Schema.Number, focus: Schema.Boolean } },
-  (menu: HTMLDetailsElement, _, changes) =>
+  (summary: HTMLElement, _, changes) =>
     Stream.runForEach(changes, ({ sequence, focus }) =>
       Effect.sync(() => {
-        if (!sequence) return;
+        const menu = summary.closest("details");
+
+        if (!sequence || !menu) return;
         menu.open = false;
 
-        if (focus) menu.querySelector("summary")?.focus();
+        if (focus) summary.focus();
       }),
     ).pipe(Effect.as(Component.noop)),
 );
@@ -83,10 +86,10 @@ const Switcher = Html.component({
 
     return h.details
       .class("list-switcher")
-      .attr("data-dismiss", "true")
-      .onMount(CloseMenu({ sequence, focus }))
+      .onMount(DismissDisclosure())
       .children(
         h.summary
+          .onMount(CloseMenu({ sequence, focus }))
           .attr("aria-label", `Shopping list: ${listName(current)}. Switch or create a list`)
           .children(
             h.strong(listName(current)),

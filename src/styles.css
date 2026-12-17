@@ -240,28 +240,31 @@ main {
   position: relative;
   flex-shrink: 0;
 }
-.page-options > summary {
+.page-options > button {
   display: grid;
+  border: 0;
+  padding: 0;
+  background: transparent;
   place-items: center;
   width: 44px;
   min-height: 44px;
   cursor: pointer;
-  list-style: none;
   border-radius: 6px;
   color: var(--olive);
 }
-.page-options > summary::-webkit-details-marker {
-  display: none;
-}
-.page-options[open] > summary,
-.page-options > summary:hover {
+.page-options > button[data-popup-open],
+.page-options > button:hover {
   background: #e7e9dd;
 }
+/* The kit places the positioner in the top layer; reset the box the browser gives a popover. */
+.page-options-positioner {
+  margin: 0;
+  border: 0;
+  padding: 0;
+  background: none;
+  overflow: visible;
+}
 .page-options-menu {
-  position: absolute;
-  right: 0;
-  top: calc(100% + 4px);
-  z-index: 12;
   width: min(260px, calc(100vw - 24px));
   padding: 6px;
   background: #fffefa;
@@ -269,7 +272,8 @@ main {
   border-radius: 8px;
   box-shadow: 0 6px 20px #252e231a;
 }
-.page-options-menu button {
+.page-options-menu [role^="menuitem"] {
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -280,8 +284,11 @@ main {
   text-align: left;
   color: var(--olive);
   font-size: 0.875rem;
+  cursor: pointer;
+  outline: none;
 }
-.page-options-menu button:hover {
+.page-options-menu [role^="menuitem"]:hover,
+.page-options-menu [role^="menuitem"][data-highlighted] {
   background: #eef0e6;
 }
 .primary,

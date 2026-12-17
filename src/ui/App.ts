@@ -2,6 +2,7 @@ import { Effect, Layer, Schema, Stream } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { Component, Mount, UiSchema } from "effect/ui";
 import { BrowserHost, BrowserRouter, Html, HtmlCommand } from "effect/ui/html";
+import { Menu } from "effect/ui/kit";
 import { browserEvent } from "../browser-observability";
 import type { Device } from "../device";
 import { dateKey, newGrocery } from "../domain";
@@ -31,12 +32,11 @@ const labels = {
 const navigation = Mount.makeStream(
   "PageNavigation",
   { args: { page: LocationState.fields.page } },
-  (header: HTMLElement, _, changes) =>
+  (_header: HTMLElement, _, changes) =>
     changes.pipe(
       Stream.tap(() =>
         Effect.sync(() => {
           window.scrollTo({ top: 0 });
-          header.querySelector(".page-options")?.removeAttribute("open");
           const started = performance.now();
           requestAnimationFrame(() =>
             requestAnimationFrame(() =>
@@ -49,41 +49,111 @@ const navigation = Mount.makeStream(
     ),
 );
 
-const dismiss = Mount.makeStream("DismissOptions", {}, (menu: HTMLElement) =>
-  Stream.callback<never>(() => {
-    const close = () => menu.closest("details")?.removeAttribute("open");
-    menu.addEventListener("click", close);
+const Toggle = Html.ref("PageOptions", "button");
 
-    return Effect.addFinalizer(() => Effect.sync(() => menu.removeEventListener("click", close)));
-  }),
-);
+const Options = UiSchema.TaggedEnum({
+  RequestedOpen: {},
+  RequestedClose: {},
+  Picked: { value: Schema.String },
+  Refocused: { sequence: Schema.Number },
+});
 
-const Toggle = Html.ref("PageOptions", "summary");
-
-const Refocus = UiSchema.TaggedEnum({ Refocused: { sequence: Schema.Number } });
-
-/** The Page options trigger, which takes focus back when a dialog opened from its menu closes. */
-const PageOptionsToggle = Html.component({
-  name: "PageOptionsToggle",
-  // The last focus request it carried out.
-  model: Schema.Number,
-  message: Refocus,
+/**
+ * The Page options menu. It closes when the page changes, and its trigger takes focus back when a dialog opened
+ * from it closes.
+ */
+const PageOptions = Html.component({
+  name: "PageOptions",
+  props: Schema.Struct({ page: LocationState.fields.page, arranging: Schema.Boolean }),
+  // `focused` is the last focus request it carried out.
+  model: Schema.Struct({ open: Schema.Boolean, focused: Schema.Number }),
+  message: Options,
   reads: {
     hearth: {
       provider: Hearth,
       onChange: ({ focus }) =>
-        focus?.target === "options" ? Refocus.Refocused({ sequence: focus.sequence }) : undefined,
+        focus?.target === "options" ? Options.Refocused({ sequence: focus.sequence }) : undefined,
     },
   },
 }).make({
-  init: () => 0,
-  update: ($, { sequence }) =>
-    sequence === $.model ? $.model : $.set(sequence).run(HtmlCommand.focus(Toggle, () => Component.noop)),
-  view: (h) =>
-    h.summary
-      .ref(Toggle)
-      .attr("aria-label", "Page options")
-      .children(icon(h, "MoreHorizontal", 20)),
+  init: () => ({ open: false, focused: 0 }),
+  onPropsChange: ({ page }, previous) => (page === previous.page ? undefined : Options.RequestedClose()),
+  update: {
+    RequestedOpen: ($) => $.evolve({ open: true }),
+    RequestedClose: ($) => $.evolve({ open: false }),
+    Picked: ($, { value }) => {
+      const action =
+        value === "feedback"
+          ? Action.RequestedFeedback()
+          : value === "arrange"
+            ? Action.ChangedRoute({ patch: { mode: $.props.arranging ? "list" : "arrange" } })
+            : Action.Opened({ modal: { kind: value === "collections" ? "collections" : "chatgpt" } });
+
+      return $.evolve({ open: false }).send(Hearth, dispatch(action));
+    },
+    Refocused: ($, { sequence }) =>
+      sequence === $.model.focused
+        ? $.model
+        : $.evolve({ focused: sequence }).run(HtmlCommand.focus(Toggle, () => Component.noop)),
+  },
+  view: (h, { open }) => {
+    const { page, arranging } = h.props;
+    const arrange = arranging ? "Done arranging" : "Arrange route";
+
+    return Menu(h, {
+      props: {
+        open,
+        modal: false,
+        side: "bottom",
+        align: "end",
+        sideOffset: 4,
+        items: [
+          { value: "feedback", label: "File a ticket" },
+          ...(page === "shopping" ? [{ value: "arrange", label: arrange, checked: arranging }] : []),
+          ...(page === "recipes" ? [{ value: "collections", label: "Manage collections" }] : []),
+          { value: "chatgpt", label: "Use Hearth in ChatGPT" },
+        ],
+      },
+      onEmit: {
+        RequestedOpen: () => Options.RequestedOpen(),
+        RequestedClose: () => Options.RequestedClose(),
+        Picked: ({ value }) => Options.Picked({ value }),
+        Highlighted: () => undefined,
+        RequestedQuery: () => undefined,
+        Settled: () => undefined,
+      },
+      view: (menu) =>
+        h.div
+          .class("page-options")
+          .children(
+            menu
+              .trigger({ element: h.button.ref(Toggle).attr("aria-label", "Page options") })
+              .children(icon(h, "MoreHorizontal", 20)),
+            menu
+              .positioner(h.div.class("page-options-positioner"))
+              .children(
+                menu
+                  .popup(h.div.class("page-options-menu"))
+                  .children(
+                    menu
+                      .item({ element: h.div, value: "feedback" })
+                      .children(icon(h, "Pencil", 16), " File a ticket"),
+                    page === "shopping" &&
+                      menu
+                        .checkboxItem({ element: h.div, value: "arrange", closeOnClick: true })
+                        .children(icon(h, "SlidersHorizontal", 16), ` ${arrange}`),
+                    page === "recipes" &&
+                      menu
+                        .item({ element: h.div, value: "collections" })
+                        .children(icon(h, "SlidersHorizontal", 16), " Manage collections"),
+                    menu
+                      .item({ element: h.div.attr("aria-label", "Use Hearth in ChatGPT"), value: "chatgpt" })
+                      .children(icon(h, "MessageCircle", 18), " Use Hearth in ChatGPT"),
+                  ),
+              ),
+          ),
+    });
+  },
 });
 
 function HeaderActions(h: Builder, { route: { page, mode }, device, busy }: State) {
@@ -119,34 +189,7 @@ function HeaderActions(h: Builder, { route: { page, mode }, device, busy }: Stat
               .class("primary page-done")
               .on("click", Action.ChangedRoute({ patch: { mode: "list" } }))
               .children(icon(h, "Check", 17), " Done"),
-    h.details
-      .key("page-options")
-      .class("page-options")
-      .attr("data-dismiss", "true")
-      .children(
-        PageOptionsToggle(h, {}),
-        h.div
-          .class("page-options-menu")
-          .onMount(dismiss())
-          .children(
-            h.button
-              .on("click", Action.RequestedFeedback())
-              .children(icon(h, "Pencil", 16), " File a ticket"),
-            page === "shopping" &&
-              h.button
-                .attr("aria-pressed", `${arranging}`)
-                .on("click", Action.ChangedRoute({ patch: { mode: arranging ? "list" : "arrange" } }))
-                .children(icon(h, "SlidersHorizontal", 16), arranging ? " Done arranging" : " Arrange route"),
-            page === "recipes" &&
-              h.button
-                .on("click", Action.Opened({ modal: { kind: "collections" } }))
-                .children(icon(h, "SlidersHorizontal", 16), " Manage collections"),
-            h.button
-              .attr("aria-label", "Use Hearth in ChatGPT")
-              .on("click", Action.Opened({ modal: { kind: "chatgpt" } }))
-              .children(icon(h, "MessageCircle", 18), " Use Hearth in ChatGPT"),
-          ),
-      ),
+    PageOptions(h, { key: "page-options", props: { page, arranging } }),
   ];
 }
 

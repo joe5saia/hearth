@@ -48,7 +48,7 @@ try {
       await page.locator(".calendar,.recipe-list,.shopping-layout,.grocery-catalog").first().waitFor();
       const before = page.url();
       await page.getByLabel("Page options", { exact: true }).click();
-      await page.getByRole("button", { name: "File a ticket", exact: true }).click();
+      await page.getByRole("menuitem", { name: "File a ticket", exact: true }).click();
       await page.getByRole("dialog", { name: "File a ticket" }).waitFor();
       assert.equal(page.url(), before, "Feedback does not change routing/history");
       assert(!(await page.getByRole("dialog").and(page.locator(":not(.toast)")).innerText()).includes("http"), "Payload URL is not displayed in submission UI");

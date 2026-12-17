@@ -4,6 +4,7 @@ import { Html } from "effect/ui/html";
 import { addDays, dateKey, DateSchema } from "../../domain";
 import { readableDate } from "../../format";
 import { icon } from "../../icons";
+import { DismissDisclosure } from "../Disclosure";
 import { Action } from "../State";
 
 const Message = UiSchema.TaggedEnum({
@@ -41,7 +42,7 @@ export const DateJump = Html.component({
 
     return h.details
       .class("date-disclosure date-picker")
-      .attr("data-dismiss", "true")
+      .onMount(DismissDisclosure())
       .on("toggle", ({ open }) => (open ? Message.Opened() : undefined))
       .children(
         h.summary(icon(h, "CalendarDays", 18), " Jump to date"),

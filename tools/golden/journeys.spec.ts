@@ -350,7 +350,7 @@ test("support", async ({ app, page }) => {
   await expect(page.getByLabel("Search recipes")).toBeVisible();
   await press(page.getByLabel("Page options"));
   await shot("menu");
-  await press("Use Hearth in ChatGPT");
+  await press(app.item("Use Hearth in ChatGPT"));
   await expect(dialog.getByRole("link", { name: "Download ChatGPT ZIP" })).toBeVisible();
   await shot("chatgpt");
   await press("Close dialog");

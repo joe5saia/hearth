@@ -563,9 +563,9 @@ try {
         await shot("shopping");
         await page.getByRole("button", { name: "Exit shopping mode", exact: true }).click();
         await expect(page.getByRole("button", { name: /(Hide|Show) checked/ })).toHaveCount(0);
-        await expect(page.locator(".page-options summary")).toBeVisible();
-        await page.locator(".page-options summary").click();
-        await page.getByRole("button", { name: "Arrange route", exact: true }).click();
+        await expect(page.getByLabel("Page options", { exact: true })).toBeVisible();
+        await page.getByLabel("Page options", { exact: true }).click();
+        await page.getByRole("menuitemcheckbox", { name: "Arrange route", exact: true }).click();
         await expect(page).toHaveURL(/mode=arrange/);
         await page.goBack();
         await expect(page.getByRole("button", { name: "Shopping mode", exact: true })).toBeVisible();
@@ -575,9 +575,9 @@ try {
         await page.goForward();
         await expect(page).toHaveURL(/mode=arrange/);
         await page.reload();
-        await expect(page.locator(".page-options summary")).toBeVisible();
-        await page.locator(".page-options summary").click();
-        await expect(page.getByRole("button", { name: "Done arranging", exact: true })).toHaveAttribute("aria-pressed", "true");
+        await expect(page.getByLabel("Page options", { exact: true })).toBeVisible();
+        await page.getByLabel("Page options", { exact: true }).click();
+        await expect(page.getByRole("menuitemcheckbox", { name: "Done arranging", exact: true })).toHaveAttribute("aria-checked", "true");
       });
       await check("meal details, saved meal context, scaling and editor Back", async () => {
         await open(`#/plan?week=2026-10-31&view=recipe&id=${recipe.id}&meal=${meal.id}&scale=2`);

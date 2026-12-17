@@ -505,7 +505,7 @@ try {
   await removeFromList(...catalog);
   shopping();
   browser("click", '[aria-label="Page options"]');
-  browser("find", "role", "button", "click", "--name", "Arrange route", "--exact");
+  browser("find", "role", "menuitemcheckbox", "click", "--name", "Arrange route", "--exact");
   submit('[aria-label="Move Aisle Bakery up"]');
   browser("wait", "--fn", "!document.querySelector('[aria-label=\"Move Aisle Bakery up\"]').disabled");
   // Acknowledgment can precede the row's settling animation; wait before clicking its moving button.
@@ -702,7 +702,7 @@ try {
   await addToList({ groceryId: products[1].id });
   shopping();
   browser("click", '[aria-label="Page options"]');
-  browser("find", "role", "button", "click", "--name", "Arrange route", "--exact");
+  browser("find", "role", "menuitemcheckbox", "click", "--name", "Arrange route", "--exact");
   // Hold one failed order write; route controls stay locked until the optimistic order rolls back.
   browser("eval", "(() => { const originalFetch = window.fetch; window.fetch = (input, init) => { if (String(input).endsWith('/api/shopping-order')) { window.fetch = originalFetch; return new Promise(resolve => { window.rejectOrder = () => resolve(new Response(JSON.stringify({error:'Order rollback smoke'}), {status:503,headers:{'Content-Type':'application/json'}})); }); } return originalFetch(input, init); }; })()");
   submit('[aria-label="Move Aisle 10 up"]');
