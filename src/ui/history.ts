@@ -16,14 +16,10 @@ export const base = {
   scale: undefined,
 };
 
-const Focus = Command.make("RestoreFocus", { args: { selector: Schema.String } }, ({ selector }) =>
-  Effect.sync(() => {
-    requestAnimationFrame(() => document.querySelector<HTMLElement>(selector)?.focus());
-  }),
-);
-
-/** Restore focus after the dialog is gone and the background is no longer inert. */
-export const focusExtra = Focus.make({ selector: ".extra-form input" }).pipe(Command.asNoop);
+/** Asks the component that renders `target` to focus it; the provider has no elements of its own. */
+export function refocus(m: Next, target: "extra" | "options") {
+  m.focus = { target, sequence: (m.focus?.sequence ?? 0) + 1 };
+}
 
 // BrowserRouter batches same-page replacements for 200 ms. A link copied immediately after
 // changing scale or clearing a filter must already include that change. Keep the router's entry.
@@ -171,8 +167,7 @@ export function close(m: Next, commands: Commands) {
 
   if (!modal || (m.busy && ["shopping-lists", "shopping-recipes", "grocery"].includes(modal.kind))) return;
 
-  if (["feedback", "chatgpt", "import", "collections"].includes(modal.kind))
-    commands.push(Focus.make({ selector: ".page-options summary" }).pipe(Command.asNoop));
+  if (["feedback", "chatgpt", "import", "collections"].includes(modal.kind)) refocus(m, "options");
   open(
     m,
     commands,

@@ -10,7 +10,7 @@ import {
   Write,
 } from "./Household";
 import { currentList, type ShoppingEdit } from "./State";
-import { base, focusExtra, go, open, openInitial, restore } from "./history";
+import { base, go, open, openInitial, refocus, restore } from "./history";
 import { listName } from "./lists/format";
 import type { Next, Commands } from "./model";
 
@@ -228,7 +228,7 @@ export function written(m: Next, commands: Commands, receipt: Receipt, refreshFa
 
         if ("extraListId" in job && job.extraListId) {
           m.extra = "";
-          commands.push(focusExtra);
+          refocus(m, "extra");
         }
       } else if (!refreshFailed) {
         if (action._tag === "SubmittedList" && !action.list.revision) openList(m, commands, action.list.id);

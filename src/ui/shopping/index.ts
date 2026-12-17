@@ -83,7 +83,7 @@ function summary(h: Builder, state: State, total: number, completed: number) {
 
 /** The tab chooses one dated list for the builder, plan and shop views. Store order spans all lists. */
 export function ShoppingPage(h: Builder, state: State) {
-  const { data, busy, route, shoppingPending, debouncedBuilderSearch, extra, result } = state;
+  const { data, busy, route, shoppingPending, debouncedBuilderSearch, extra, result, focus } = state;
   const list = currentList(state);
 
   if (!list)
@@ -122,7 +122,14 @@ export function ShoppingPage(h: Builder, state: State) {
     !arranging &&
     route.mode !== "focus" &&
     Extras(h, {
-      props: { extra, groceries, entries, busy, pending: shoppingPending > 0 },
+      props: {
+        extra,
+        groceries,
+        entries,
+        busy,
+        pending: shoppingPending > 0,
+        refocus: focus?.target === "extra" ? focus.sequence : 0,
+      },
       onEmit: (action) => action,
     });
 

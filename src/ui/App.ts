@@ -1,7 +1,7 @@
 import { Effect, Layer, Schema, Stream } from "effect";
 import { AsyncResult } from "effect/reactivity";
-import { Component, Mount } from "effect/ui";
-import { BrowserHost, BrowserRouter, Html } from "effect/ui/html";
+import { Component, Mount, UiSchema } from "effect/ui";
+import { BrowserHost, BrowserRouter, Html, HtmlCommand } from "effect/ui/html";
 import { browserEvent } from "../browser-observability";
 import type { Device } from "../device";
 import { dateKey, newGrocery } from "../domain";
@@ -57,6 +57,34 @@ const dismiss = Mount.makeStream("DismissOptions", {}, (menu: HTMLElement) =>
   }),
 );
 
+const Toggle = Html.ref("PageOptions", "summary");
+
+const Refocus = UiSchema.TaggedEnum({ Refocused: { sequence: Schema.Number } });
+
+/** The Page options trigger, which takes focus back when a dialog opened from its menu closes. */
+const PageOptionsToggle = Html.component({
+  name: "PageOptionsToggle",
+  // The last focus request it carried out.
+  model: Schema.Number,
+  message: Refocus,
+  reads: {
+    hearth: {
+      provider: Hearth,
+      onChange: ({ focus }) =>
+        focus?.target === "options" ? Refocus.Refocused({ sequence: focus.sequence }) : undefined,
+    },
+  },
+}).make({
+  init: () => 0,
+  update: ($, { sequence }) =>
+    sequence === $.model ? $.model : $.set(sequence).run(HtmlCommand.focus(Toggle, () => Component.noop)),
+  view: (h) =>
+    h.summary
+      .ref(Toggle)
+      .attr("aria-label", "Page options")
+      .children(icon(h, "MoreHorizontal", 20)),
+});
+
 function HeaderActions(h: Builder, { route: { page, mode }, device, busy }: State) {
   const arranging = mode === "arrange";
   const add = h.button.class("primary page-add");
@@ -95,7 +123,7 @@ function HeaderActions(h: Builder, { route: { page, mode }, device, busy }: Stat
       .class("page-options")
       .attr("data-dismiss", "true")
       .children(
-        h.summary.attr("aria-label", "Page options").children(icon(h, "MoreHorizontal", 20)),
+        PageOptionsToggle(h, {}),
         h.div
           .class("page-options-menu")
           .onMount(dismiss())

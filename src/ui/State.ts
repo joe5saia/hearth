@@ -165,6 +165,10 @@ export const State = Schema.Struct({
   shoppingPending: Schema.Number,
   debouncedBuilderSearch: Schema.String,
   jump: Schema.NullOr(Schema.Struct({ date: DateSchema, sequence: Schema.Number })),
+  /** A request, by sequence, to put focus back on a control once a dialog has gone. */
+  focus: Schema.NullOr(
+    Schema.Struct({ target: Schema.Literals(["extra", "options"]), sequence: Schema.Number }),
+  ),
   result: Schema.NullOr(
     Schema.Struct({
       action: Schema.Literals(Record.keys(Action.cases)),

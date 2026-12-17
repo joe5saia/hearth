@@ -172,6 +172,7 @@ export const Hearth = Component.define({
       shoppingPending: 0,
       debouncedBuilderSearch: "",
       jump: null,
+      focus: null,
       result: null,
     }).run(Measure.make({ route: $.props.route, phase: "loading" }).pipe(Command.asNoop)),
   update: ($, message) => {

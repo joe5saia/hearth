@@ -28,6 +28,7 @@ const Search = Html.ref("HouseholdItem", "input");
 const Message = UiSchema.TaggedEnum({
   ChangedSearch: {},
   PausedTyping: {},
+  Refocused: {},
   Dispatched: { action: Action },
 });
 
@@ -40,6 +41,8 @@ export const Extras = Html.component({
     entries: Schema.Array(ShoppingListItemSchema),
     busy: Schema.Boolean,
     pending: Schema.Boolean,
+    /** Changes when the household asks for the name field again, such as after adding from a dialog. */
+    refocus: Schema.Number,
   }),
   model: Schema.Struct({
     generation: Schema.Number,
@@ -53,9 +56,11 @@ export const Extras = Html.component({
 }).make({
   init: () => ({ generation: 0, found: null }),
   onPropsChange: (props, previous) =>
-    props.extra !== previous.extra || props.groceries !== previous.groceries
-      ? Message.ChangedSearch()
-      : undefined,
+    props.refocus && props.refocus !== previous.refocus
+      ? Message.Refocused()
+      : props.extra !== previous.extra || props.groceries !== previous.groceries
+        ? Message.ChangedSearch()
+        : undefined,
   subscriptions: ({ props, model }) => [
     !!props.extra.trim() &&
       Subscription.make("extra-search", model.generation, () =>
@@ -66,6 +71,11 @@ export const Extras = Html.component({
     ChangedSearch: ($) =>
       $.evolve({ generation: (n) => n + 1, found: $.props.extra.trim() ? $.model.found : null }),
     PausedTyping: ($) => $.evolve({ found: findExtraMatches($.props.groceries, $.props.extra) }),
+    // Clearing the name also resets the suggestions.
+    Refocused: ($) =>
+      $.evolve({ generation: (n) => n + 1, found: null }).run(
+        HtmlCommand.focus(Search, () => Component.noop),
+      ),
     Dispatched: ($, { action }) =>
       action._tag === "AddedExisting"
         ? $.run(HtmlCommand.focus(Search, () => Component.noop)).emit(action)
