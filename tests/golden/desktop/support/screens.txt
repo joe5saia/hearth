@@ -20,10 +20,11 @@ menu #recipes
   - status
   - button "Share link"
   - button "Add a recipe": Add recipe
-  - group:
-    - button "File a ticket"
-    - button "Manage collections"
-    - button "Use Hearth in ChatGPT"
+  - button "Page options" [expanded]
+  - menu "Page options":
+    - menuitem "File a ticket"
+    - menuitem "Manage collections"
+    - menuitem "Use Hearth in ChatGPT"
   - textbox "Search recipes"
   - text: Collection
   - combobox "Filter by collection":
@@ -95,6 +96,7 @@ menu #recipes
       - paragraph: A quick no-cook side.
       - text: 10 min 2 servings 3 ingredients
     - button "Add to plan"
+- region "Notifications"
 
 chatgpt #recipes?view=chatgpt
 - dialog "Use Hearth in ChatGPT":

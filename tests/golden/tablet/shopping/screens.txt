@@ -19,7 +19,7 @@ past-list #shopping
   - button "Kitchen timers Set a timer"
   - status
   - button "Share link"
-  - group
+  - button "Page options"
   - group:
     - strong: Sat, Sep 26
     - text: 2 items
@@ -47,6 +47,7 @@ past-list #shopping
       - strong: Baby spinach
       - button "Edit amount for Baby spinach": 200 g
       - group
+- region "Notifications"
 
 switcher #shopping
 - complementary:
@@ -69,7 +70,7 @@ switcher #shopping
   - button "Kitchen timers Set a timer"
   - status
   - button "Share link"
-  - group
+  - button "Page options"
   - group:
     - strong: Sat, Sep 26
     - text: 2 items
@@ -104,6 +105,7 @@ switcher #shopping
       - strong: Baby spinach
       - button "Edit amount for Baby spinach": 200 g
       - group
+- region "Notifications"
 
 dated-lists #shopping?view=shopping-lists
 - dialog "Shopping lists":
@@ -214,7 +216,7 @@ prepared #shopping?list=<uuid:31>
   - button "Kitchen timers Set a timer"
   - status
   - button "Share link"
-  - group
+  - button "Page options"
   - group:
     - strong: Sun, Sep 27 · Market
     - text: 3 items
@@ -251,6 +253,7 @@ prepared #shopping?list=<uuid:31>
       - strong: Dish soap
       - button "Edit amount for Dish soap": "1"
       - group
+- region "Notifications"
 
 sources #shopping?list=<uuid:31>
 - complementary:
@@ -273,7 +276,7 @@ sources #shopping?list=<uuid:31>
   - button "Kitchen timers Set a timer"
   - status
   - button "Share link"
-  - group
+  - button "Page options"
   - group:
     - strong: Sun, Sep 27 · Market
     - text: 3 items
@@ -313,6 +316,7 @@ sources #shopping?list=<uuid:31>
       - strong: Dish soap
       - button "Edit amount for Dish soap": "1"
       - group
+- region "Notifications"
 
 builder #shopping?list=<uuid:31>&mode=builder
 - main:
@@ -388,6 +392,7 @@ builder #shopping?list=<uuid:31>&mode=builder
       - strong: Dish soap
       - button "Edit amount for Dish soap": "1"
       - group
+- region "Notifications"
 
 arrange #shopping?list=<uuid:31>&mode=arrange
 - complementary:
@@ -411,7 +416,7 @@ arrange #shopping?list=<uuid:31>&mode=arrange
   - status
   - button "Share link"
   - button "Done"
-  - group
+  - button "Page options"
   - group:
     - strong: Sun, Sep 27 · Market
     - text: 3 items
@@ -454,6 +459,7 @@ arrange #shopping?list=<uuid:31>&mode=arrange
       - button "Rename No aisle assigned"
       - button "Move No aisle assigned up"
       - button "Move No aisle assigned down" [disabled]
+- region "Notifications"
 
 checked #shopping?list=<uuid:31>&mode=focus
 - main:
@@ -481,9 +487,10 @@ checked #shopping?list=<uuid:31>&mode=focus
       - checkbox "Picked up Dish soap"
       - strong: Dish soap
       - button "Edit amount for Dish soap": "1"
-- status:
-  - text: Picked up Cherry tomatoes
-  - button "Undo"
+- region "Notifications":
+  - dialog:
+    - text: Picked up Cherry tomatoes
+    - button "Undo"
 
 resumed #shopping?list=<uuid:31>&mode=focus
 - main:
@@ -511,6 +518,7 @@ resumed #shopping?list=<uuid:31>&mode=focus
       - checkbox "Picked up Dish soap" [checked]
       - strong: Dish soap
       - button "Edit amount for Dish soap" [disabled]: "1"
+- region "Notifications"
 
 meal-actions #plan?week=2026-09-26
 - complementary:
@@ -533,7 +541,7 @@ meal-actions #plan?week=2026-09-26
   - button "Kitchen timers Set a timer"
   - status
   - button "Go to today"
-  - group
+  - button "Page options"
   - button "Show earlier weeks"
   - region "Week of September 19":
     - heading "Sep 19 – Sep 25, 2026" [level=2]
@@ -637,3 +645,4 @@ meal-actions #plan?week=2026-09-26
       - button "Add meal for October 2"
       - paragraph: No meals planned
   - button "Show more weeks"
+- region "Notifications"

@@ -19,7 +19,7 @@ recipes #recipes
   - button "Kitchen timers Set a timer"
   - status
   - button "Add a recipe": Add recipe
-  - group
+  - button "Page options"
   - textbox "Search recipes"
   - text: Collection
   - combobox "Filter by collection":
@@ -84,6 +84,7 @@ recipes #recipes
       - heading "Tomato & white bean salad with torn herbs" [level=2]
       - text: 10 min 2 servings
     - button "Add to plan"
+- region "Notifications"
 
 no-results #recipes?search=marzipan
 - complementary:
@@ -106,7 +107,7 @@ no-results #recipes?search=marzipan
   - button "Kitchen timers Set a timer"
   - status
   - button "Add a recipe": Add recipe
-  - group
+  - button "Page options"
   - textbox "Search recipes": marzipan
   - text: Collection
   - combobox "Filter by collection":
@@ -125,6 +126,7 @@ no-results #recipes?search=marzipan
   - paragraph: 0 recipes
   - heading "No recipes found" [level=2]
   - paragraph: Try another name or ingredient.
+- region "Notifications"
 
 filtered #recipes?collection=weeknight&search=garlic&sort=za
 - complementary:
@@ -147,7 +149,7 @@ filtered #recipes?collection=weeknight&search=garlic&sort=za
   - button "Kitchen timers Set a timer"
   - status
   - button "Add a recipe": Add recipe
-  - group
+  - button "Page options"
   - textbox "Search recipes": garlic
   - text: Collection
   - combobox "Filter by collection":
@@ -178,6 +180,7 @@ filtered #recipes?collection=weeknight&search=garlic&sort=za
       - heading "Honey garlic salmon" [level=2]
       - text: 25 min 4 servings
     - button "Add to plan"
+- region "Notifications"
 
 recipe #recipes?collection=weeknight&search=garlic&sort=za&view=recipe&id=salmon&scale=0.5
 - dialog "Recipe details":

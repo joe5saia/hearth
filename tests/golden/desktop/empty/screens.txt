@@ -20,9 +20,10 @@ loading #plan
   - status
   - button "Share link"
   - button "Add a meal": Add meal
-  - group
+  - button "Page options"
   - heading "Setting the table…" [level=2]
   - paragraph: Your recipes and plans will be right here.
+- region "Notifications"
 
 disconnected #plan
 - complementary:
@@ -46,12 +47,13 @@ disconnected #plan
   - status
   - button "Share link"
   - button "Add a meal": Add meal
-  - group
+  - button "Page options"
   - alert:
     - text: Household data couldn’t be loaded. Refresh to try loading it again.
     - button "Retry"
   - heading "Let’s reconnect" [level=2]
   - paragraph: Household data couldn’t be loaded. Refresh to try loading it again.
+- region "Notifications"
 
 welcome #plan?week=2026-09-26
 - complementary:
@@ -75,7 +77,7 @@ welcome #plan?week=2026-09-26
   - status
   - button "Share link"
   - button "Add a meal": Add meal
-  - group
+  - button "Page options"
   - heading "Welcome to your everyday table." [level=2]
   - paragraph: Start with a family favorite, or explore a sample week with six recipes.
   - button "Try a sample week"
@@ -233,6 +235,7 @@ welcome #plan?week=2026-09-26
       - button "Add meal for October 16"
       - paragraph: No meals planned
   - button "Show more weeks"
+- region "Notifications"
 
 shopping #shopping
 - complementary:
@@ -255,11 +258,12 @@ shopping #shopping
   - button "Kitchen timers Set a timer"
   - status
   - button "Share link"
-  - group
+  - button "Page options"
   - heading "No shopping lists yet" [level=2]
   - paragraph: Create a list for the day you plan to shop, then add groceries from your meals.
   - button "Start a list for today"
   - button "Choose another date"
+- region "Notifications"
 
 groceries #groceries
 - complementary:
@@ -283,13 +287,14 @@ groceries #groceries
   - status
   - button "Share link"
   - button "Add grocery item": Add item
-  - group
+  - button "Page options"
   - region "Grocery catalog":
     - text: Search grocery items
     - searchbox "Search grocery items"
     - status: 0 of 0 grocery items
     - paragraph: Your catalog is empty. Add a store product, then match it to recipe ingredients.
   - group: Recipe coverage 0 unlinked
+- region "Notifications"
 
 recipes #recipes
 - complementary:
@@ -313,7 +318,7 @@ recipes #recipes
   - status
   - button "Share link"
   - button "Add a recipe": Add recipe
-  - group
+  - button "Page options"
   - heading "Welcome to your everyday table." [level=2]
   - paragraph: Start with a family favorite, or explore a sample week with six recipes.
   - button "Try a sample week"
@@ -335,3 +340,4 @@ recipes #recipes
   - paragraph: 0 recipes
   - heading "Your collection starts here" [level=2]
   - paragraph: Add a recipe you love to cook.
+- region "Notifications"

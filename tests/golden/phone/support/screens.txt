@@ -19,10 +19,11 @@ menu #recipes
   - button "Kitchen timers Set a timer"
   - status
   - button "Add a recipe": Add recipe
-  - group:
-    - button "File a ticket"
-    - button "Manage collections"
-    - button "Use Hearth in ChatGPT"
+  - button "Page options" [expanded]
+  - menu "Page options":
+    - menuitem "File a ticket"
+    - menuitem "Manage collections"
+    - menuitem "Use Hearth in ChatGPT"
   - textbox "Search recipes"
   - text: Collection
   - combobox "Filter by collection":
@@ -87,6 +88,7 @@ menu #recipes
       - heading "Tomato & white bean salad with torn herbs" [level=2]
       - text: 10 min 2 servings
     - button "Add to plan"
+- region "Notifications"
 
 chatgpt #recipes?view=chatgpt
 - dialog "Use Hearth in ChatGPT":

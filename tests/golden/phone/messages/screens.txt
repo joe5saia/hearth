@@ -19,7 +19,7 @@ conversations #messages
   - button "Kitchen timers Set a timer"
   - status
   - button "Share link"
-  - group
+  - button "Page options"
   - complementary "Conversations":
     - button "New message" [pressed]
     - list:
@@ -27,6 +27,7 @@ conversations #messages
         - button "Can we make the pasta ahead? Waiting on you You · Sep 27, 9:01 AM":
           - strong: Can we make the pasta ahead?
           - text: Waiting on you You · Sep 27, 9:01 AM
+- region "Notifications"
 
 compose #messages
 - complementary:
@@ -49,7 +50,7 @@ compose #messages
   - button "Kitchen timers Set a timer"
   - status
   - button "Share link"
-  - group
+  - button "Page options"
   - region "New message":
     - button "Conversations"
     - heading "Ask Marcus" [level=2]
@@ -58,6 +59,7 @@ compose #messages
       - /placeholder: What should Marcus do?
       - text: Plan a vegetarian lunch
     - button "Send"
+- region "Notifications"
 
 thread #messages
 - complementary:
@@ -80,7 +82,7 @@ thread #messages
   - button "Kitchen timers Set a timer"
   - status
   - button "Share link"
-  - group
+  - button "Page options"
   - region "Can we make the pasta ahead?":
     - button "Conversations"
     - heading "Can we make the pasta ahead?" [level=2]
@@ -96,3 +98,4 @@ thread #messages
       - /placeholder: Reply to Marcus
       - text: Yes, please.
     - button "Send"
+- region "Notifications"

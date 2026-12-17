@@ -889,10 +889,10 @@
     "request": {
       "id": "<uuid:31>",
       "name": "Brown basmati",
-      "unit": "g",
-      "quantity": 750,
       "url": "",
       "aisle": "",
+      "quantity": 750,
+      "unit": "g",
       "aliases": [
         "wholegrain rice"
       ],

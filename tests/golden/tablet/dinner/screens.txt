@@ -19,7 +19,7 @@ plan #plan?week=2026-09-26
   - button "Kitchen timers Set a timer"
   - status
   - button "Go to today"
-  - group
+  - button "Page options"
   - button "Show earlier weeks"
   - region "Week of September 19":
     - heading "Sep 19 – Sep 25, 2026" [level=2]
@@ -121,6 +121,7 @@ plan #plan?week=2026-09-26
       - button "Add meal for October 2"
       - paragraph: No meals planned
   - button "Show more weeks"
+- region "Notifications"
 
 meal #plan?week=2026-09-26&view=recipe&id=tomato-pasta&meal=sample-2
 - dialog "Meal details":

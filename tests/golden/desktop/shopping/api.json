@@ -2682,6 +2682,7 @@
         {
           "groceryId": "sample-tomatoes",
           "packages": 2,
+          "checked": 0,
           "sources": [
             {
               "title": "Roasted tomato pasta",
@@ -2694,12 +2695,12 @@
               "date": "2026-09-27"
             }
           ],
-          "checked": 0,
           "replace": false
         },
         {
           "groceryId": "sample-pasta",
           "packages": 2,
+          "checked": 0,
           "sources": [
             {
               "title": "Roasted tomato pasta",
@@ -2707,7 +2708,6 @@
               "date": "2026-09-27"
             }
           ],
-          "checked": 0,
           "replace": false
         }
       ]
@@ -3654,10 +3654,10 @@
     "request": {
       "id": "<uuid:36>",
       "name": "Dish soap",
-      "unit": "each",
-      "quantity": 1,
       "url": "",
       "aisle": "",
+      "quantity": 1,
+      "unit": "each",
       "aliases": [
         "Dish soap"
       ],

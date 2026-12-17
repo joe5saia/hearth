@@ -20,7 +20,7 @@ groceries #groceries
   - status
   - button "Share link"
   - button "Add grocery item": Add item
-  - group
+  - button "Page options"
   - region "Grocery catalog":
     - text: Search grocery items
     - searchbox "Search grocery items"
@@ -59,6 +59,7 @@ groceries #groceries
         - text: "Package: 500 g Aisle: 4 Linked: 1 ingredient"
         - button "Edit grocery item Penne pasta"
   - group: Recipe coverage 24 unlinked
+- region "Notifications"
 
 coverage #groceries
 - complementary:
@@ -82,7 +83,7 @@ coverage #groceries
   - status
   - button "Share link"
   - button "Add grocery item": Add item
-  - group
+  - button "Page options"
   - region "Grocery catalog":
     - text: Search grocery items
     - searchbox "Search grocery items"
@@ -162,6 +163,7 @@ coverage #groceries
         - paragraph: 2 / 3 ingredients linked
         - paragraph: "Unlinked: White beans"
         - button "Edit recipe Tomato & white bean salad with torn herbs": Edit recipe
+- region "Notifications"
 
 no-results #groceries?search=saffron
 - complementary:
@@ -185,7 +187,7 @@ no-results #groceries?search=saffron
   - status
   - button "Share link"
   - button "Add grocery item": Add item
-  - group
+  - button "Page options"
   - region "Grocery catalog":
     - text: Search grocery items
     - searchbox "Search grocery items": saffron
@@ -233,6 +235,7 @@ no-results #groceries?search=saffron
         - paragraph: 2 / 3 ingredients linked
         - paragraph: "Unlinked: White beans"
         - button "Edit recipe Tomato & white bean salad with torn herbs": Edit recipe
+- region "Notifications"
 
 package #groceries?view=grocery
 - dialog "Grocery item":

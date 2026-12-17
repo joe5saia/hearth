@@ -19,7 +19,7 @@ conversations #messages
   - button "Kitchen timers Set a timer"
   - status
   - button "Share link"
-  - group
+  - button "Page options"
   - complementary "Conversations":
     - button "New message" [pressed]
     - list:
@@ -33,6 +33,7 @@ conversations #messages
     - textbox "Message to Marcus":
       - /placeholder: What should Marcus do?
     - button "Send" [disabled]
+- region "Notifications"
 
 compose #messages
 - complementary:
@@ -55,7 +56,7 @@ compose #messages
   - button "Kitchen timers Set a timer"
   - status
   - button "Share link"
-  - group
+  - button "Page options"
   - complementary "Conversations":
     - button "New message" [pressed]
     - list:
@@ -70,6 +71,7 @@ compose #messages
       - /placeholder: What should Marcus do?
       - text: Plan a vegetarian lunch
     - button "Send"
+- region "Notifications"
 
 thread #messages
 - complementary:
@@ -92,7 +94,7 @@ thread #messages
   - button "Kitchen timers Set a timer"
   - status
   - button "Share link"
-  - group
+  - button "Page options"
   - complementary "Conversations":
     - button "New message"
     - list:
@@ -114,3 +116,4 @@ thread #messages
       - /placeholder: Reply to Marcus
       - text: Yes, please.
     - button "Send"
+- region "Notifications"

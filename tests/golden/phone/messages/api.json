@@ -904,32 +904,10 @@
   },
   {
     "method": "GET",
-    "path": "/api/marcus/tickets",
-    "contentType": "application/json",
-    "sections": "1",
-    "operation": "<uuid:32>",
-    "request": null,
-    "status": 200,
-    "response": [
-      {
-        "ticketId": "<uuid:31>",
-        "title": "Can we make the pasta ahead?",
-        "openedBy": {
-          "id": "local",
-          "name": "You"
-        },
-        "status": "waiting_on_you",
-        "statusLine": "",
-        "updatedAt": "<timestamp>"
-      }
-    ]
-  },
-  {
-    "method": "GET",
     "path": "/api/marcus/tickets/<uuid:31>",
     "contentType": "application/json",
     "sections": "1",
-    "operation": "<uuid:33>",
+    "operation": "<uuid:32>",
     "request": null,
     "status": 200,
     "response": {
@@ -944,7 +922,7 @@
       "updatedAt": "<timestamp>",
       "messages": [
         {
-          "id": "<uuid:34>",
+          "id": "<uuid:33>",
           "author": {
             "id": "local",
             "name": "You"
@@ -967,9 +945,9 @@
     "path": "/api/marcus/tickets/<uuid:31>/messages",
     "contentType": "application/json",
     "sections": "1",
-    "operation": "<uuid:35>",
+    "operation": "<uuid:34>",
     "request": {
-      "messageId": "<uuid:36>",
+      "messageId": "<uuid:35>",
       "text": "Yes, please."
     },
     "status": 200,
@@ -985,7 +963,7 @@
       "updatedAt": "<timestamp>",
       "messages": [
         {
-          "id": "<uuid:34>",
+          "id": "<uuid:33>",
           "author": {
             "id": "local",
             "name": "You"
@@ -1000,7 +978,7 @@
           "at": "<timestamp>"
         },
         {
-          "id": "<uuid:36>",
+          "id": "<uuid:35>",
           "author": {
             "id": "local",
             "name": "You"
@@ -1017,7 +995,7 @@
     "path": "/api/marcus/tickets",
     "contentType": "application/json",
     "sections": "1",
-    "operation": "<uuid:37>",
+    "operation": "<uuid:36>",
     "request": null,
     "status": 200,
     "response": [
@@ -1039,7 +1017,7 @@
     "path": "/api/marcus/tickets/<uuid:31>",
     "contentType": "application/json",
     "sections": "1",
-    "operation": "<uuid:38>",
+    "operation": "<uuid:37>",
     "request": null,
     "status": 200,
     "response": {
@@ -1054,7 +1032,7 @@
       "updatedAt": "<timestamp>",
       "messages": [
         {
-          "id": "<uuid:34>",
+          "id": "<uuid:33>",
           "author": {
             "id": "local",
             "name": "You"
@@ -1069,7 +1047,7 @@
           "at": "<timestamp>"
         },
         {
-          "id": "<uuid:36>",
+          "id": "<uuid:35>",
           "author": {
             "id": "local",
             "name": "You"

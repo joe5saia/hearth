@@ -20,7 +20,7 @@ plan #plan?week=2026-09-26
   - status
   - button "Share link"
   - button "Add a meal": Add meal
-  - group
+  - button "Page options"
   - group: Jump to date
   - button "Shopping list"
   - button "Show earlier weeks"
@@ -184,6 +184,7 @@ plan #plan?week=2026-09-26
       - button "Add meal for October 9"
       - paragraph: No meals planned
   - button "Show more weeks"
+- region "Notifications"
 
 calendar #plan?week=2026-09-26
 - complementary:
@@ -207,7 +208,7 @@ calendar #plan?week=2026-09-26
   - status
   - button "Share link"
   - button "Add a meal": Add meal
-  - group
+  - button "Page options"
   - group:
     - text: Jump to date
     - button "Previous month"
@@ -419,6 +420,7 @@ calendar #plan?week=2026-09-26
       - button "Add meal for October 9"
       - paragraph: No meals planned
   - button "Show more weeks"
+- region "Notifications"
 
 meal #plan?week=2026-09-26&view=recipe&id=tomato-pasta&meal=sample-2
 - dialog "Meal details":
