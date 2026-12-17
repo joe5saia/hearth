@@ -26,6 +26,7 @@ import {
   ShoppingListInputSchema,
   ShoppingSourceInputSchema,
   ShoppingRemovalSchema,
+  shoppingAdditionChecks,
   trimmed,
 } from "./domain";
 import { mcpSchema } from "./mcp-schema";
@@ -126,9 +127,6 @@ const meal = MealSchema.mapFields((fields) => ({
 }));
 
 const order = ShoppingOrderSchema;
-
-const unique = <T>(key: (item: T) => string, expected: string) =>
-  Schema.makeFilter((items: readonly T[]) => new Set(items.map(key)).size === items.length, { expected });
 
 // Optional inputs use optionalKey: Schema.optional would advertise null, which the domain rejects.
 const shoppingSource = Schema.Struct({
@@ -779,10 +777,7 @@ export function recipeMcp(
             inputSchema: mcpSchema(
               Schema.Struct({
                 listId: id,
-                items: Schema.Array(shoppingAddition).check(
-                  Schema.isBetweenLength(1, 500),
-                  unique((item: typeof shoppingAddition.Type) => item.groceryId, "each grocery at most once"),
-                ),
+                items: Schema.Array(shoppingAddition).check(...shoppingAdditionChecks),
               }),
             ),
             outputSchema: mcpSchema(

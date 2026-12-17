@@ -282,8 +282,11 @@ export const ShoppingAdditionSchema = Schema.Struct({
   }),
 });
 
-// Additions carry each grocery at most once, whether a browser or an agent sends them.
-const additionChecks = [
+/**
+ * What every batch of additions must satisfy, whether a browser or an agent sends it: 1 to 500 groceries, each at
+ * most once. A transport with its own item shape applies these same checks to it.
+ */
+export const shoppingAdditionChecks = [
   Schema.isBetweenLength(1, 500),
   Schema.makeFilter(
     (items: readonly { readonly groceryId: GroceryId }[]) =>
@@ -293,7 +296,7 @@ const additionChecks = [
 ] as const;
 
 /** Bulk additions to one list, with unique groceries. */
-export const ShoppingAdditionsSchema = Schema.Array(ShoppingAdditionSchema).check(...additionChecks);
+export const ShoppingAdditionsSchema = Schema.Array(ShoppingAdditionSchema).check(...shoppingAdditionChecks);
 
 /** Validated bulk list additions. */
 export type ShoppingAddition = typeof ShoppingAdditionSchema.Type;
@@ -616,7 +619,7 @@ export const ShoppingAdditionsInputSchema = Schema.Array(
     ...fields,
     sources: Schema.optional(Schema.Array(ShoppingSourceInputSchema).check(Schema.isMaxLength(50))),
   })),
-).check(...additionChecks);
+).check(...shoppingAdditionChecks);
 
 /** Groceries to take off one list: 1 to 500, each at most once. */
 export const ShoppingRemovalSchema = Schema.Array(GroceryId).check(
