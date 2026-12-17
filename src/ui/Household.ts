@@ -1,4 +1,5 @@
-import { Context, Effect, Layer, Predicate, Schema } from "effect";
+import { Context, Effect, Layer, Option, Predicate, Schema } from "effect";
+import { AsyncResult } from "effect/reactivity";
 import { Command, Query, UiSchema } from "effect/ui";
 import { api, ApiError, ApiUnavailable, draft } from "../api";
 import { browserEvent, browserOperation, browserResponse } from "../browser-observability";
@@ -133,6 +134,28 @@ export const emptyHousehold: typeof HouseholdSchema.Type = {
   shoppingItems: [],
   shoppingOrder: { aisles: [], items: [] },
 };
+
+/**
+ * What pages show: the cached household, or, when a reread failed, the last copy with the shopping edits that the
+ * server accepted or hasn't answered yet, since the cache drops its patches on a failed read.
+ */
+export function householdView(
+  result: AsyncResult.AsyncResult<typeof HouseholdSchema.Type, unknown>,
+  unconfirmed: ReadonlyArray<typeof ShoppingEdit.Type>,
+) {
+  if (AsyncResult.isFailure(result) && Option.isSome(result.previousSuccess)) {
+    const last = result.previousSuccess.value.value;
+
+    const shopping = unconfirmed.reduce(applyShoppingEdit, {
+      shoppingOrder: last.shoppingOrder,
+      shoppingItems: last.shoppingItems,
+    });
+
+    return { ...last, ...shopping };
+  }
+
+  return AsyncResult.getOrElse(result, () => emptyHousehold);
+}
 
 /** The words shown when the household can't be read. */
 export const loadError = (failure: ApiError | ApiUnavailable | undefined) =>
@@ -464,13 +487,17 @@ function requestFor(job: typeof Job.Type) {
   }
 }
 
+/** A rejected write whose answer needs no reread: its run fails, so its optimistic patch drops at once. */
+export class WriteRejected extends Schema.TaggedError<WriteRejected>()("WriteRejected", { receipt }) {}
+
 /** Acknowledgement and refresh are distinct events: never retry an acknowledged mutation. */
 export class Write extends Command.Service<Write>()("Hearth/Write", {
   args: { job: Job },
   success: Message,
+  error: WriteRejected,
   mode: "queue",
-  // A shopping tap shows at once. Its patch holds back the refetch until the burst ends, then one read
-  // replaces it with the server's copy, whether the write was accepted or not.
+  // A shopping tap shows at once. Its patch holds back the refetch until the burst ends, then one read replaces
+  // it with the server's copy. A rejection that needs no reread fails the run and drops the patch at once.
   optimistic: ({ job }) =>
     "edit" in job
       ? [
@@ -491,36 +518,48 @@ export class Write extends Command.Service<Write>()("Hearth/Write", {
         Effect.gen(function* () {
           const { path, call, close, toast } = requestFor(job);
           const operationId = crypto.randomUUID();
-          // Set before the run ends, because the refetch it invalidates starts then.
-          last.operationId = operationId;
           const start = { path, close, toast, operationId, dequeued: performance.now() };
 
+          // A conflict, a vanished record or a rejected item edit is answered from the household it changed.
+          const rereads = (status: number | undefined) =>
+            status === 409 || ("edit" in job ? status === 400 && job.edit.kind !== "order" : status === 404);
+
           return yield* api(call, { operationId }).pipe(
+            // Set once the server has answered and before the run ends, so only the refetch it invalidates
+            // repeats it.
+            Effect.ensuring(Effect.sync(() => (last.operationId = operationId))),
             Effect.map((result) =>
               Predicate.hasProperty(result, "report") && Schema.is(MatchReportSchema)(result.report)
                 ? result.report
                 : undefined,
             ),
-            Effect.match({
+            Effect.matchEffect({
               onSuccess: (report) =>
-                Message.Written({
-                  receipt: { ...start, acknowledged: true, written: performance.now(), error: "", report },
-                }),
-              onFailure: (failure) =>
-                Message.Written({
-                  receipt: {
-                    ...start,
-                    acknowledged: false,
-                    written: performance.now(),
-                    status: failure._tag === "ApiError" ? failure.status : undefined,
-                    error:
-                      failure._tag === "ApiError"
-                        ? failure.message
-                        : "edit" in job
-                          ? "Your shopping change couldn’t be confirmed. Refresh to check the current list before changing it again."
-                          : "Your change couldn’t be confirmed. Refresh to check the current household before making it again.",
-                  },
-                }),
+                Effect.succeed(
+                  Message.Written({
+                    receipt: { ...start, acknowledged: true, written: performance.now(), error: "", report },
+                  }),
+                ),
+              onFailure: (failure) => {
+                const status = failure._tag === "ApiError" ? failure.status : undefined;
+
+                const rejected = {
+                  ...start,
+                  acknowledged: false,
+                  written: performance.now(),
+                  status,
+                  error:
+                    failure._tag === "ApiError"
+                      ? failure.message
+                      : "edit" in job
+                        ? "Your shopping change couldn’t be confirmed. Refresh to check the current list before changing it again."
+                        : "Your change couldn’t be confirmed. Refresh to check the current household before making it again.",
+                };
+
+                return rereads(status)
+                  ? Effect.succeed(Message.Written({ receipt: rejected }))
+                  : Effect.fail(new WriteRejected({ receipt: rejected }));
+              },
             }),
           );
         });

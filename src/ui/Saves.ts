@@ -179,9 +179,20 @@ export function save(m: Next, commands: Commands, action: typeof Change.Type) {
     started: performance.now(),
   };
 
-  // Writes run one at a time in issue order, and each result waits for the household it changed.
-  commands.push(Write.make({ job }).pipe(Command.afterRefetch(refetchBudget)));
+  // Writes run one at a time in issue order. A result waits for the household it changed, except a rejection
+  // that needs no reread, which is reported and rolled back at once.
+  commands.push(
+    Write.make({ job }).pipe(
+      Command.match({
+        onSuccess: (message) => message,
+        onFailure: ({ receipt }) => Message.Written({ receipt }),
+      }),
+      Command.afterRefetch(refetchBudget),
+    ),
+  );
   m.pending = [...m.pending, job];
+
+  if ("edit" in job) m.unconfirmed = [...m.unconfirmed, job.edit];
 }
 
 /** Reports a save once the household has been reread; `refreshFailed` says the reread did not arrive. */
@@ -190,6 +201,13 @@ export function written(m: Next, commands: Commands, receipt: Receipt, refreshFa
   const { action, entry } = job;
   const edit = "edit" in job ? job.edit : undefined;
   const { acknowledged, close, status } = receipt;
+
+  // A rejected edit leaves the overlay; it is the oldest of the unanswered ones at its end.
+  if (edit && !acknowledged) {
+    const index = m.unconfirmed.length - unanswered(m.pending);
+    m.unconfirmed = m.unconfirmed.filter((_, at) => at !== index);
+  }
+
   m.pending = remaining;
   m.busy = remaining.some((next) => !("edit" in next) || next.action._tag === "AddedFromMeals");
 
@@ -260,18 +278,22 @@ export function written(m: Next, commands: Commands, receipt: Receipt, refreshFa
   commands.push(RecordSave.make({ job, receipt, refreshFailed }).pipe(Command.asNoop));
 }
 
+const unanswered = (pending: ReadonlyArray<typeof Job.Type>) => pending.filter((job) => "edit" in job).length;
+
 /** The first household opens the dialog in the URL; later copies leave open editors alone. */
 export function loaded(m: Next, commands: Commands) {
   if (!m.loaded) openInitial(m, commands);
   m.loaded = true;
+  // A household read holds every accepted edit, so only the unanswered ones stay in the overlay.
+  m.unconfirmed = m.unconfirmed.slice(m.unconfirmed.length - unanswered(m.pending));
 }
 
-/** A failed read during a save is reported with the save; a failed resume keeps any earlier error. */
+/** A failed read during a save is reported with the save; a failed read keeps an error already shown. */
 export function failed(m: Next, error: string) {
   if (m.pending.length) return;
 
-  if (m.resuming) m.error ||= "Couldn’t refresh the household. Retry when you’re connected.";
-  else m.error = error;
+  // The cache rereads after a rejected save too, and that save's error says more than the read's.
+  m.error ||= m.resuming ? "Couldn’t refresh the household. Retry when you’re connected." : error;
 }
 
 /** "Load latest" replaces the drafts only with a household that arrived. */

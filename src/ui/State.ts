@@ -163,6 +163,11 @@ export const State = Schema.Struct({
   undo: Schema.NullOr(Schema.Struct({ message: Schema.String, edit: ShoppingEdit })),
   extra: Schema.String,
   shoppingPending: Schema.Number,
+  /**
+   * Shopping edits the server accepted since the household was last read, then those still unanswered, in order.
+   * They show over the last copy when a reread fails, which drops the cache's own optimistic patches.
+   */
+  unconfirmed: Schema.Array(ShoppingEdit),
   debouncedBuilderSearch: Schema.String,
   jump: Schema.NullOr(Schema.Struct({ date: DateSchema, sequence: Schema.Number })),
   /** A request, by sequence, to put focus back on a control once a dialog has gone. */

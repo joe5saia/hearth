@@ -5,7 +5,7 @@ import { HtmlSubscription } from "effect/ui/html";
 import { measureCommit } from "../browser-observability";
 import { nextDinnerDate, weekStart } from "../domain";
 import { readRoute, routeHash } from "../navigation";
-import { emptyHousehold, HouseholdQuery, loadError, Message } from "./Household";
+import { HouseholdQuery, householdView, loadError, Message } from "./Household";
 import { failed, loaded, openList, refresh, refreshed, save, written } from "./Saves";
 import { type Action, currentList, LocationState, State } from "./State";
 import { Capture } from "./feedback";
@@ -170,6 +170,7 @@ export const Hearth = Component.define({
       undo: null,
       extra: "",
       shoppingPending: 0,
+      unconfirmed: [],
       debouncedBuilderSearch: "",
       jump: null,
       focus: null,
@@ -177,7 +178,7 @@ export const Hearth = Component.define({
     }).run(Measure.make({ route: $.props.route, phase: "loading" }).pipe(Command.asNoop)),
   update: ($, message) => {
     const household = $.queries.household;
-    const m: Next = { ...$.model, data: AsyncResult.getOrElse(household, () => emptyHousehold) };
+    const m: Next = { ...$.model, data: householdView(household, $.model.unconfirmed) };
     const commands: Commands = [];
     const current = AsyncResult.isSuccess(household) && !household.waiting;
 

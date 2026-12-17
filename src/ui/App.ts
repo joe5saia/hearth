@@ -1,5 +1,4 @@
 import { Effect, Layer, Schema, Stream } from "effect";
-import { AsyncResult } from "effect/reactivity";
 import { Component, Mount, UiSchema } from "effect/ui";
 import { BrowserHost, BrowserRouter, Html, HtmlCommand } from "effect/ui/html";
 import { Menu } from "effect/ui/kit";
@@ -9,7 +8,7 @@ import { dateKey, newGrocery } from "../domain";
 import { icon } from "../icons";
 import { readRoute, type Page } from "../navigation";
 import { dispatch, Hearth, mobileViewport } from "./Hearth";
-import { emptyHousehold, HouseholdQuery, LastWrite, Refresh, Write } from "./Household";
+import { HouseholdQuery, householdView, LastWrite, Refresh, Write } from "./Household";
 import { ShareLink } from "./ShareLink";
 import { Action, type Builder, LocationState, Routes, State } from "./State";
 import { Timers, timerLayer, TimersPanel } from "./timers";
@@ -207,7 +206,7 @@ const Shell = Html.component({
     // The cached household, with any shopping taps still on their way already applied.
     const state: State = {
       ...h.reads.hearth,
-      data: AsyncResult.getOrElse(h.queries.household, () => emptyHousehold),
+      data: householdView(h.queries.household, h.reads.hearth.unconfirmed),
     };
 
     const {
