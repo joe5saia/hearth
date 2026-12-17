@@ -5,13 +5,13 @@ import OAuthProvider, {
   AuthorizationError,
   insufficientScope,
 } from "@cloudflare/workers-oauth-provider";
-import { createRemoteJWKSet, jwtVerify } from "jose";
-import { Effect } from "effect";
+import { Effect, Option } from "effect";
+import { verifyAccess } from "./access";
 import { recipeMcp } from "./mcp";
 import { deliverEvents } from "./events";
 import { actOnce, ticketMessage } from "./marcus-actions";
 import { consentPage } from "./mcp-consent";
-import { observedFetch, type TelemetryEnv } from "./observability";
+import { background, observedFetch, type TelemetryEnv } from "./observability";
 
 /** Current MCP Worker bindings; OAuth persistence and household storage belong to this environment. */
 export interface McpEnv extends TelemetryEnv {
@@ -58,36 +58,29 @@ async function marcusGrants(oauth: OAuthHelpers, env: McpEnv, userId: string, cl
   return ids;
 }
 
-const issuer = "https://saiaai.cloudflareaccess.com";
+const household = ["joe5saia@gmail.com", "shannonnitroy@gmail.com"];
 
-const keys = createRemoteJWKSet(new URL(`${issuer}/cdn-cgi/access/certs`));
+/** The consenting person's stable subject: a household member, or this Preview's own service identity. */
+const consentSubject = Effect.fn("auth.mcpConsent")(function* (request: Request, env: McpEnv) {
+  const claims = yield* verifyAccess(request.headers.get("Cf-Access-Jwt-Assertion"), env.ACCESS_AUD);
+
+  if (claims.common_name !== undefined || !claims.sub)
+    return env.PREVIEW_CLIENT_ID && claims.common_name === env.PREVIEW_CLIENT_ID
+      ? Option.some(`preview-${env.PREVIEW_CLIENT_ID}`)
+      : Option.none();
+
+  return household.includes(String(claims.email)) ? Option.some(claims.sub) : Option.none();
+});
 
 async function authorize(request: Request, env: McpEnv & { OAUTH_PROVIDER: OAuthHelpers }) {
   if (new URL(request.url).pathname !== "/authorize") return new Response("Not found", { status: 404 });
-  let subject: string;
 
-  try {
-    const { payload } = await jwtVerify(request.headers.get("Cf-Access-Jwt-Assertion") ?? "", keys, {
-      issuer,
-      audience: env.ACCESS_AUD,
-      algorithms: ["RS256"],
-      requiredClaims: ["exp", "sub"],
-    });
+  const consenting = await Effect.runPromise(
+    consentSubject(request, env).pipe(Effect.orElseSucceed(() => Option.none<string>())),
+  );
 
-    if (!env.ACCESS_AUD) throw new Error("Missing audience");
-
-    if (payload.common_name !== undefined || !payload.sub) {
-      if (!env.PREVIEW_CLIENT_ID || payload.common_name !== env.PREVIEW_CLIENT_ID)
-        throw new Error("Service denied");
-      subject = `preview-${env.PREVIEW_CLIENT_ID}`;
-    } else {
-      if (!["joe5saia@gmail.com", "shannonnitroy@gmail.com"].includes(String(payload.email)))
-        throw new Error("Not household");
-      subject = payload.sub;
-    }
-  } catch {
-    return new Response("Household sign-in required.", { status: 403 });
-  }
+  if (Option.isNone(consenting)) return new Response("Household sign-in required.", { status: 403 });
+  const subject = consenting.value;
 
   const oauth = env.OAUTH_PROVIDER;
 
@@ -212,7 +205,7 @@ export default {
                   support: {
                     principal,
                     env,
-                    delivered: () => ctx.waitUntil(Effect.runPromise(deliverEvents(env))),
+                    delivered: () => void observation.run(background(ctx, deliverEvents(env)), tracer),
                   },
                 }),
               }).fetch(request, {

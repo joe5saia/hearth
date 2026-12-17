@@ -35,7 +35,7 @@ import {
   setShoppingOrder,
 } from "./household";
 import { matchGroceries, matchNewRecipes, type AiUnavailable } from "./matching-run";
-import { CurrentObservation, record, type Observation } from "./observability";
+import { background, CurrentObservation, record, type Observation } from "./observability";
 import { deleteRecipe, hasStoredSections, importRecipeDraft, saveRecipe } from "./recipes";
 import { Conflict, requireRevision, type HouseholdError } from "./storage";
 import { addTicketMessage, getTicket, listTickets, openTicket, type TicketAuthor as Author } from "./tickets";
@@ -236,7 +236,7 @@ const RecipesHandlers = HttpApiBuilder.group(HouseholdApi, "recipes", (handlers)
         yield* keepSections(request.headers, "recipe", recipe.id, recipe.ingredients);
         const saved = yield* saveRecipe(db, recipe, yield* ExpectedRevision);
 
-        if (saved.created) matchNewRecipes(db, ai, ctx, [recipe.id]);
+        if (saved.created) yield* matchNewRecipes(db, ai, ctx, [recipe.id]);
 
         return ok;
       }).pipe(respond),
@@ -398,7 +398,7 @@ const ShoppingHandlers = HttpApiBuilder.group(HouseholdApi, "shopping", (handler
 
 // A new human message is announced to subscribers after its batch commits.
 const announce = Effect.flatMap(bindings, ({ ctx, db, events }) =>
-  Effect.sync(() => ctx?.waitUntil(Effect.runPromise(deliverEvents({ ...events, DB: db })))),
+  background(ctx, deliverEvents({ ...events, DB: db })),
 );
 
 const MarcusHandlers = HttpApiBuilder.group(HouseholdApi, "marcus", (handlers) =>

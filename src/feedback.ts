@@ -1,6 +1,7 @@
-import { Effect, Schema } from "effect";
+import { Effect, Option, Schema } from "effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
 import { privateHttp } from "./observability";
+import { readBounded } from "./request-body";
 import { database, decodeStored } from "./storage";
 import { FeedbackInputSchema, FeedbackSchema, feedbackURL, type Feedback } from "./feedback-contract";
 
@@ -11,70 +12,45 @@ export type FeedbackEnv = {
   FEEDBACK_SIGNING_KEY?: string;
 };
 
+const reply = (error: string, status: number) =>
+  Response.json({ error }, { status, headers: { "Cache-Control": "no-store" } });
+
+const decodeTicket = Schema.decodeUnknownEffect(Schema.fromJsonString(FeedbackInputSchema), {
+  onExcessProperty: "error",
+});
+
 /** Requires household/write guards upstream; persists immutable context before signing and deduplicating delivery. */
-export async function submitFeedback(
+export const submitFeedback = Effect.fn("feedback.submit")(function* (
   request: Request,
   env: FeedbackEnv,
   delivery: Feedback["delivery"],
-): Promise<Response> {
-  const reply = (error: string, status: number) =>
-    Response.json({ error }, { status, headers: { "Cache-Control": "no-store" } });
-
+) {
   if (request.method !== "POST") return reply("Use POST to file a ticket.", 405);
+
   // Bound the actual stream, not an attacker-controlled Content-Length header.
-  let bytes = 0;
-  const chunks: Uint8Array[] = [];
-  const reader = request.body?.getReader();
-
-  if (!reader) return reply("Enter your request.", 400);
-
-  try {
-    while (true) {
-      const chunk = await reader.read();
-
-      if (chunk.done) break;
-      bytes += chunk.value.byteLength;
-
-      if (bytes > 32000) {
-        await reader.cancel();
-
-        return reply("Please keep your request under 4,000 characters.", 413);
-      }
-
-      chunks.push(chunk.value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-
-  let ticket;
-
-  try {
-    const body = new Uint8Array(bytes);
-    let offset = 0;
-
-    for (const chunk of chunks) {
-      body.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-
-    ticket = Schema.decodeUnknownSync(FeedbackInputSchema, { onExcessProperty: "error" })(
-      JSON.parse(new TextDecoder().decode(body)),
-    );
-    ticket = {
-      ...ticket,
-      context: {
-        ...ticket.context,
-        page: { ...ticket.context.page, url: feedbackURL(ticket.context.page.url) },
-      },
-    };
-  } catch {
-    return reply("Enter a request of up to 4,000 characters with valid page context.", 400);
-  }
-
-  const outcome = await Effect.runPromise(
-    deliverFeedback(env, ticket.id, JSON.stringify(ticket), { ...ticket, delivery }),
+  const body = yield* readBounded(request, 32000).pipe(
+    Effect.catchTags({
+      BodyTooLarge: () => Effect.succeed(reply("Please keep your request under 4,000 characters.", 413)),
+      BodyUnreadable: () => Effect.succeed(reply("Enter your request.", 400)),
+    }),
   );
+
+  if (body instanceof Response) return body;
+
+  const decoded = yield* decodeTicket(body).pipe(Effect.option);
+
+  if (Option.isNone(decoded))
+    return reply("Enter a request of up to 4,000 characters with valid page context.", 400);
+
+  const ticket = {
+    ...decoded.value,
+    context: {
+      ...decoded.value.context,
+      page: { ...decoded.value.context.page, url: feedbackURL(decoded.value.context.page.url) },
+    },
+  };
+
+  const outcome = yield* deliverFeedback(env, ticket.id, JSON.stringify(ticket), { ...ticket, delivery });
 
   if (outcome === "queued")
     return Response.json(
@@ -89,7 +65,7 @@ export async function submitFeedback(
     rejected: reply("Amp couldn’t receive this ticket yet. Retry safely with the same draft.", 503),
     uncertain: reply("We couldn’t confirm delivery. Retry safely with the same draft.", 503),
   }[outcome];
-}
+});
 
 /** A ticket was not confirmed as queued; message says whether resending is safe. */
 export class FeedbackUnavailable extends Schema.TaggedError<FeedbackUnavailable>()("FeedbackUnavailable", {

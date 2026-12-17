@@ -1,7 +1,7 @@
 import { Effect, Schema } from "effect";
 import { RecipeSchema, type Recipe } from "./domain";
 import { database, decodeStored, StoredDataError } from "./storage";
-import { record } from "./observability";
+import { background, record } from "./observability";
 import { decodeRecipes } from "./recipes";
 import { decodeGroceries } from "./groceries";
 import {
@@ -27,23 +27,17 @@ export class AiUnavailable extends Schema.TaggedError<AiUnavailable>()("AiUnavai
 }) {}
 
 /**
- * Schedules best-effort matching within waitUntil, independently of the saving request's cancellation.
+ * Schedules best-effort matching in the background, independently of the saving request's cancellation.
  * Missing bindings or an empty scope are a no-op; matching failures never reject a successful save.
  */
-export function matchNewRecipes(
+export const matchNewRecipes = (
   db: D1Database,
   ai: Ai | undefined,
   ctx: ExecutionContext | undefined,
   recipeIds: readonly string[],
-) {
-  if (!ai || !ctx || !recipeIds.length) return;
-
-  ctx.waitUntil(
-    Effect.runPromise(matchGroceries(db, ai, undefined, recipeIds)).catch(() => {
-      // matchGroceries logs failures; they must never turn a successful save into an error.
-    }),
-  );
-}
+) =>
+  // matchGroceries records its failures; they must never turn a successful save into an error.
+  ai && recipeIds.length ? background(ctx, matchGroceries(db, ai, undefined, recipeIds)) : Effect.void;
 
 /**
  * Matches a snapshot and persists only recipes whose context and grocery revision remain unchanged.

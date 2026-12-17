@@ -1,5 +1,6 @@
-import { Effect, Option, Schema, Tracer } from "effect";
-import { createRemoteJWKSet, errors, jwtVerify } from "jose";
+import { Effect, Option, Ref, Schema, Tracer } from "effect";
+import { AccessDenied, verifyAccess } from "./access";
+import { readBounded } from "./request-body";
 import type { WebsiteEnv } from "../alchemy.run";
 import { publicInstallPaths } from "./install-assets";
 import { observedFetch, record, type Observation, type TelemetryEnv } from "./observability";
@@ -46,16 +47,19 @@ async function photoApi(request: Request, db: D1Database, observation: Observati
   return response;
 }
 
-const accessIssuer = "https://saiaai.cloudflareaccess.com";
-
-const accessKeys = createRemoteJWKSet(new URL(`${accessIssuer}/cdn-cgi/access/certs`));
-
 // A resource bound, not a global/user quota: every isolate has its own window.
-let telemetryWindow = 0;
+const telemetryWindow = Ref.makeUnsafe({ minute: 0, batches: 0 });
 
-let telemetryBatches = 0;
+const decodeBatch = Schema.decodeUnknownEffect(Schema.fromJsonString(BrowserBatchSchema), {
+  onExcessProperty: "error",
+});
 
-async function browserTelemetry(request: Request, observation: Observation, local: boolean) {
+/** Accepts a bounded batch of browser events from this site into the request's observation. */
+const browserTelemetry = Effect.fn("telemetry.browser")(function* (
+  request: Request,
+  observation: Observation,
+  local: boolean,
+) {
   if (request.method !== "POST") return new Response(null, { status: 405 });
   const origin = request.headers.get("Origin");
   const sameOrigin = origin === new URL(request.url).origin;
@@ -65,52 +69,110 @@ async function browserTelemetry(request: Request, observation: Observation, loca
 
   if (!observation.env.AXIOM_TOKEN || !observation.env.AXIOM_EVENTS_DATASET)
     return new Response(null, { status: 204 });
-  const window = Math.floor(Date.now() / 60000);
+  const minute = Math.floor(Date.now() / 60000);
 
-  if (window !== telemetryWindow) {
-    telemetryWindow = window;
-    telemetryBatches = 0;
+  const batches = yield* Ref.modify(telemetryWindow, (window) => {
+    const next = { minute, batches: window.minute === minute ? window.batches + 1 : 1 };
+
+    return [next.batches, next] as const;
+  });
+
+  if (batches > 120) return new Response(null, { status: 429, headers: { "Retry-After": "60" } });
+
+  return yield* readBounded(request, 16384).pipe(
+    Effect.flatMap(decodeBatch),
+    Effect.map((events) => {
+      for (const { event, ...fields } of events) observation.event(event, fields);
+
+      return new Response(null, { status: 204 });
+    }),
+    Effect.catchTag("BodyTooLarge", () => Effect.succeed(new Response(null, { status: 413 }))),
+    Effect.catch(() => Effect.succeed(new Response(null, { status: 400 }))),
+  );
+});
+
+type Env = WebsiteEnv & TelemetryEnv & FeedbackEnv & Omit<EventsEnv, "DB"> & { PREVIEW_CLIENT_ID?: string };
+
+/**
+ * Checks the signed Access assertion, since Static Assets' internal router does not forward ctx.access.
+ * Returns the household member it names, `null` for an allowed service identity, or a response to send instead.
+ */
+const authenticate = Effect.fn("auth.website")(function* (
+  request: Request,
+  env: Env,
+  observation: Observation,
+) {
+  const token = request.headers.get("Cf-Access-Jwt-Assertion");
+
+  const verified = yield* verifyAccess(token, env.ACCESS_AUD).pipe(
+    Effect.flatMap((claims) =>
+      // Household members have a subject and no service name; only the smoke and Preview services may pass.
+      (claims.common_name === undefined && claims.sub !== "") ||
+      (env.SMOKE_CLIENT_ID && claims.common_name === env.SMOKE_CLIENT_ID) ||
+      (env.PREVIEW_CLIENT_ID && claims.common_name === env.PREVIEW_CLIENT_ID)
+        ? Effect.succeed(claims)
+        : Effect.fail(new AccessDenied({ reason: "unrecognized_service_identity", code: null })),
+    ),
+    Effect.catchTag("AccessDenied", (denied) =>
+      Effect.sync(() => {
+        // Never log assertions, claims, cookies, credentials, or raw exceptions.
+        // Keep dependency failures distinguishable from missing/invalid identity.
+        const ray = request.headers.get("Cf-Ray");
+        observation.event("auth_failure", { reason: denied.reason, outcome: "rejected" });
+        console.warn(
+          JSON.stringify({
+            event: "access_verification_failed",
+            reason: denied.reason,
+            code: denied.code,
+            assertionPresent: !!token,
+            audienceConfigured: !!env.ACCESS_AUD,
+            cfRay: ray && /^[a-f0-9]{16}-[A-Z]{3}$/.test(ray) ? ray : null,
+          }),
+        );
+
+        return new Response("Cloudflare Access sign-in is required.", {
+          status: 403,
+          headers: { "Cache-Control": "no-store" },
+        });
+      }),
+    ),
+  );
+
+  if (verified instanceof Response) return verified;
+
+  // The production smoke identity stays read-only. Only native Previews
+  // bind a separate service identity allowed to mutate their isolated D1.
+  if (verified.common_name !== undefined || verified.sub === "") {
+    if (
+      env.SMOKE_CLIENT_ID &&
+      verified.common_name === env.SMOKE_CLIENT_ID &&
+      !["GET", "HEAD"].includes(request.method)
+    )
+      return Response.json({ error: "Smoke-test access is read-only." }, { status: 403 });
+
+    return null;
   }
 
-  if (++telemetryBatches > 120) return new Response(null, { status: 429, headers: { "Retry-After": "60" } });
-  const reader = request.body?.getReader();
+  // Only signed household claims; never browser identity headers or service identities.
+  const subject = Option.getOrUndefined(
+    Schema.decodeUnknownOption(FeedbackIdentitySchema.fields.subject)(verified.sub),
+  );
 
-  if (!reader) return new Response(null, { status: 400 });
-  let bytes = 0;
-  const decoder = new TextDecoder();
-  let body = "";
+  if (subject === undefined) return null;
 
-  try {
-    while (true) {
-      const chunk = await reader.read();
+  const identity: NonNullable<Feedback["delivery"]["identity"]> = {
+    source: "cloudflare-access",
+    subject,
+    email: Option.getOrUndefined(
+      Schema.decodeUnknownOption(FeedbackIdentitySchema.fields.email)(verified.email),
+    ),
+    name: Option.getOrUndefined(
+      Schema.decodeUnknownOption(FeedbackIdentitySchema.fields.name)(verified.name),
+    ),
+  };
 
-      if (chunk.done) break;
-      bytes += chunk.value.byteLength;
-
-      if (bytes > 16384) {
-        await reader.cancel();
-
-        return new Response(null, { status: 413 });
-      }
-
-      body += decoder.decode(chunk.value, { stream: true });
-    }
-
-    body += decoder.decode();
-
-    const events = Schema.decodeUnknownSync(BrowserBatchSchema, { onExcessProperty: "error" })(
-      JSON.parse(body),
-    );
-
-    for (const { event, ...fields } of events) observation.event(event, fields);
-
-    return new Response(null, { status: 204 });
-  } catch {
-    return new Response(null, { status: 400 });
-  } finally {
-    reader.releaseLock();
-  }
-}
+  return identity;
+});
 
 /** Website composition root: Access authentication precedes household and asset dispatch. */
 export default {
@@ -141,88 +203,15 @@ export default {
           return env.ASSETS.fetch(request);
         }
 
-        // Static Assets' internal router does not forward ctx.access. Verify the
-        // signed assertion instead, including this application's audience tag.
         if (env.LOCAL_DEV !== "true") {
-          const token = request.headers.get("Cf-Access-Jwt-Assertion");
-          let reason = "missing_assertion";
+          const checked = await observation.run(
+            authenticate(request, env, observation),
+            tracer,
+            request.signal,
+          );
 
-          try {
-            if (!token) throw new Error("Missing Access assertion.");
-            reason = "missing_audience";
-
-            if (!env.ACCESS_AUD) throw new Error("Missing Access audience.");
-            reason = "verification_failed";
-
-            const { payload } = await observation.step(
-              "auth.access",
-              () =>
-                jwtVerify(token, accessKeys, {
-                  issuer: accessIssuer,
-                  audience: env.ACCESS_AUD,
-                  algorithms: ["RS256"],
-                  requiredClaims: ["exp", "sub"],
-                }),
-              tracer,
-            );
-
-            // The production smoke identity stays read-only. Only native Previews
-            // bind a separate service identity allowed to mutate their isolated D1.
-            if (payload.common_name !== undefined || payload.sub === "") {
-              if (env.SMOKE_CLIENT_ID && payload.common_name === env.SMOKE_CLIENT_ID) {
-                if (!["GET", "HEAD"].includes(request.method)) {
-                  return Response.json({ error: "Smoke-test access is read-only." }, { status: 403 });
-                }
-              } else if (!env.PREVIEW_CLIENT_ID || payload.common_name !== env.PREVIEW_CLIENT_ID) {
-                reason = "unrecognized_service_identity";
-                throw new Error("Unrecognized service identity.");
-              }
-            } else {
-              // Only signed household claims; never browser identity headers or service identities.
-              const subject = Option.getOrUndefined(
-                Schema.decodeUnknownOption(FeedbackIdentitySchema.fields.subject)(payload.sub),
-              );
-
-              if (subject !== undefined) {
-                identity = {
-                  source: "cloudflare-access",
-                  subject,
-                  email: Option.getOrUndefined(
-                    Schema.decodeUnknownOption(FeedbackIdentitySchema.fields.email)(payload.email),
-                  ),
-                  name: Option.getOrUndefined(
-                    Schema.decodeUnknownOption(FeedbackIdentitySchema.fields.name)(payload.name),
-                  ),
-                };
-              }
-            }
-          } catch (error) {
-            // Never log assertions, claims, cookies, credentials, or raw exceptions.
-            // Keep dependency failures distinguishable from missing/invalid identity.
-            const ray = request.headers.get("Cf-Ray");
-            observation.event("auth_failure", { reason, outcome: "rejected" });
-            console.warn(
-              JSON.stringify({
-                event: "access_verification_failed",
-                reason,
-                code:
-                  error instanceof errors.JOSEError
-                    ? error.code
-                    : error instanceof TypeError
-                      ? "TypeError"
-                      : null,
-                assertionPresent: !!token,
-                audienceConfigured: !!env.ACCESS_AUD,
-                jwksFresh: accessKeys.fresh,
-                cfRay: ray && /^[a-f0-9]{16}-[A-Z]{3}$/.test(ray) ? ray : null,
-              }),
-            );
-
-            return new Response("Cloudflare Access sign-in is required.", {
-              status: 403,
-              headers: { "Cache-Control": "no-store" },
-            });
-          }
+          if (checked instanceof Response) return checked;
+          identity = checked;
         }
 
         if (
@@ -245,20 +234,28 @@ export default {
         }
 
         if (new URL(request.url).pathname === "/api/telemetry")
-          return browserTelemetry(request, observation, env.LOCAL_DEV === "true");
+          return observation.run(
+            browserTelemetry(request, observation, env.LOCAL_DEV === "true"),
+            tracer,
+            request.signal,
+          );
 
         if (new URL(request.url).pathname === "/api/feedback")
-          return submitFeedback(request, env, {
-            receivedAt,
-            identity,
-            environment: env.TELEMETRY_ENVIRONMENT ?? (env.LOCAL_DEV === "true" ? "local" : "production"),
-            build: env.TELEMETRY_VERSION ?? "unversioned",
-            correlation: {
-              operationId: observation.operationId,
-              requestId: observation.requestId,
-              traceId: observation.traceId,
-            },
-          });
+          return observation.run(
+            submitFeedback(request, env, {
+              receivedAt,
+              identity,
+              environment: env.TELEMETRY_ENVIRONMENT ?? (env.LOCAL_DEV === "true" ? "local" : "production"),
+              build: env.TELEMETRY_VERSION ?? "unversioned",
+              correlation: {
+                operationId: observation.operationId,
+                requestId: observation.requestId,
+                traceId: observation.traceId,
+              },
+            }),
+            tracer,
+            request.signal,
+          );
 
         // Local development has no Access identity; its single local person stands in for the household.
         const author =

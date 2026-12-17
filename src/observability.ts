@@ -179,6 +179,8 @@ export class Observation {
   readonly sampled: boolean;
   private spans = 0;
   private droppedSpans = 0;
+  // Work that outlives the response; the request's telemetry exports once it settles.
+  readonly background: Promise<unknown>[] = [];
   private droppedEvents = 0;
 
   /** Captures current invocation configuration and makes one request sampling decision. */
@@ -413,6 +415,22 @@ export const CurrentObservation = Context.Reference<Observation | undefined>("he
   defaultValue: () => undefined,
 });
 
+/**
+ * Runs work past the response within `waitUntil`, under the current request's observation and span, so its events
+ * and spans export with the request's. The work is never interrupted by the request; its failures are its own to
+ * record. Without an execution context it does not run.
+ */
+export const background = Effect.fnUntraced(function* (
+  ctx: ExecutionContext | undefined,
+  work: Effect.Effect<unknown, unknown>,
+) {
+  if (!ctx) return;
+
+  const done = Effect.runPromiseWith(yield* Effect.context<never>())(Effect.ignore(work));
+  (yield* CurrentObservation)?.background.push(done);
+  ctx.waitUntil(done);
+});
+
 /** Records application-owned measurements and annotates the active span without logging causes. */
 export const record = Effect.fnUntraced(function* (event: string, fields: Fields) {
   const observation = yield* CurrentObservation;
@@ -484,10 +502,13 @@ export async function observedFetch(
   } finally {
     observation.finish(status);
 
-    const flush = Promise.all([
-      Effect.runPromise(observation.exportEvents()),
-      Effect.runPromise(Scope.close(scope, Exit.void)),
-    ])
+    const flush = Promise.allSettled(observation.background)
+      .then(() =>
+        Promise.all([
+          Effect.runPromise(observation.exportEvents()),
+          Effect.runPromise(Scope.close(scope, Exit.void)),
+        ]),
+      )
       .then(() => undefined)
       .catch(() => {
         console.warn(JSON.stringify({ event: "telemetry_export_failed", signal: "traces" }));

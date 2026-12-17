@@ -440,13 +440,11 @@ export function recipeMcp(
               context,
               createRecipes(db, recipes).pipe(
                 Effect.tap(({ recipes: saved }) =>
-                  Effect.sync(() =>
-                    matchNewRecipes(
-                      db,
-                      ai,
-                      ctx,
-                      saved.map((recipe) => recipe.id),
-                    ),
+                  matchNewRecipes(
+                    db,
+                    ai,
+                    ctx,
+                    saved.map((recipe) => recipe.id),
                   ),
                 ),
               ),
