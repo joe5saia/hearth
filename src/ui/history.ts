@@ -1,8 +1,8 @@
 import { Effect, Schema } from "effect";
 import { Command, Router } from "effect/ui";
 import type { Route } from "../navigation";
-import { destination, routeHash } from "../navigation";
-import { Routes, type Modal } from "./State";
+import { destination, readRoute, routeHash } from "../navigation";
+import { LocationState, Routes, type Modal } from "./State";
 import type { Commands, Next } from "./model";
 import { resolveModal } from "./resolve";
 
@@ -40,15 +40,45 @@ export function restore(m: Next) {
       : "";
 }
 
+/**
+ * Makes the address of the first household canonical, and puts the page below a dialog opened from a link.
+ *
+ * The Model's route is a copy of the router's. When the browser has moved since `index` and `route` were
+ * read, such as a navigation link tapped as the household arrived, nothing is written: writing would send
+ * the address back to the page the reader just left, and that move's `Visited` message corrects the Model.
+ */
+export class Arrive extends Command.Service<Arrive>()("Hearth/Arrive", {
+  args: { index: Schema.Number, route: LocationState },
+}) {
+  static readonly layer = this.toLayer(
+    Effect.map(
+      Router.Router,
+      (router) =>
+        ({ index, route }) =>
+          Effect.suspend(() => {
+            const now = router.location();
+
+            if (now.index !== index || routeHash(readRoute(now.url)) !== routeHash(route)) return Effect.void;
+
+            return route.view && index === 0
+              ? Effect.andThen(
+                  router.replace(destination({ ...route, ...base })),
+                  router.push(destination(route)),
+                )
+              : router.replace(destination(route));
+          }),
+    ),
+  );
+}
+
 /** A push displaces the forward stack. Entry generations also distinguish a replacement branch at the same index. */
-export function go(m: Next, commands: Commands, patch: Partial<Route>, replace = false, canonical = false) {
+function record(m: Next, patch: Partial<Route>, replace: boolean) {
   const prior = m.route;
   const next = { ...prior, ...patch };
   m.route = next;
 
   if (next.page !== "shopping" || next.mode !== "builder") m.debouncedBuilderSearch = "";
-  const hash = routeHash(next);
-  const changed = routeHash(prior) !== hash;
+  const changed = routeHash(prior) !== routeHash(next);
 
   if (!replace && changed) {
     m.index++;
@@ -59,10 +89,17 @@ export function go(m: Next, commands: Commands, patch: Partial<Route>, replace =
 
   m.entries = { ...m.entries, [m.index]: next };
 
-  if (!canonical && !changed) return;
+  return { prior, next, changed };
+}
+
+/** Moves the Model and the router together; a patch that prints the same address does nothing more. */
+export function go(m: Next, commands: Commands, patch: Partial<Route>, replace = false) {
+  const { prior, next, changed } = record(m, patch, replace);
+
+  if (!changed) return;
   const target = destination(next);
 
-  if (canonical || prior.page !== next.page) {
+  if (prior.page !== next.page) {
     commands.push(
       (replace ? Router.replace(Routes, target) : Router.push(Routes, target)).pipe(Command.asNoop),
     );
@@ -86,18 +123,19 @@ export function go(m: Next, commands: Commands, patch: Partial<Route>, replace =
       ).pipe(Command.asNoop),
     );
 
-    if (replace) commands.push(ShowAddress.make({ hash }).pipe(Command.asNoop));
+    if (replace) commands.push(ShowAddress.make({ hash: routeHash(next) }).pipe(Command.asNoop));
   }
 }
 
 /** A texted dialog has no previous entry. Insert the safe page below it exactly once. */
 export function openInitial(m: Next, commands: Commands) {
   const route = m.route;
+  commands.push(Arrive.make({ index: m.index, route }).pipe(Command.asNoop));
 
   if (route.view && m.index === 0) {
-    go(m, commands, base, true, true);
-    go(m, commands, route);
-  } else go(m, commands, {}, true, true);
+    record(m, base, true);
+    record(m, route, false);
+  } else record(m, {}, true);
   restore(m);
 }
 

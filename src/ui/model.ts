@@ -2,6 +2,7 @@ import { Schema, Struct } from "effect";
 import type { Command, Component, Router } from "effect/ui";
 import type { Household } from "../domain";
 import { MealSchema } from "../domain";
+import type { Arrive } from "./history";
 import { Job, type Message, type Refresh, type Write } from "./Household";
 import { LocationState, State } from "./State";
 
@@ -30,5 +31,5 @@ export type Next = { -readonly [K in keyof typeof Model.Type]: (typeof Model.Typ
 /** Commands issued together by one transition, after its model has been published. */
 export type Commands = Command.Command<
   typeof Message.Type | Component.Noop,
-  Write | Refresh | Router.Services
+  Write | Refresh | Arrive | Router.Services
 >[];

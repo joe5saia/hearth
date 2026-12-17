@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from "vitest";
-import { Router } from "effect/ui";
 import { Story } from "effect/ui/testing";
 import type { Job } from "./Household";
 
@@ -9,6 +8,8 @@ vi.stubGlobal("location", new URL("http://localhost/?device=desktop"));
 const { readRoute } = await import("../navigation");
 
 const { dispatch, Hearth, Measure } = await import("./Hearth");
+
+const { Arrive } = await import("./history");
 
 const { Message, RecordSave, Write, WriteRejected } = await import("./Household");
 
@@ -66,7 +67,7 @@ describe("Hearth", () => {
           [Measure, {}],
           [RecordSave, {}],
           // The first household opens the route's dialog in place.
-          [Router.Replace, {}],
+          [Arrive, {}],
         ],
         invariant: ({ model, pending }) => {
           const writes = pending.filter((run) => run.command.name === "Hearth/Write");

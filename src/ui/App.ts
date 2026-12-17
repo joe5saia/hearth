@@ -10,6 +10,7 @@ import { icon } from "../icons";
 import { readRoute, type Page } from "../navigation";
 import { dispatch, Hearth, mobileViewport } from "./Hearth";
 import { HouseholdQuery, householdView, LastWrite, Refresh, Write } from "./Household";
+import { Arrive } from "./history";
 import { ShareLink } from "./ShareLink";
 import { Action, type Builder, LocationState, Routes, State } from "./State";
 import { Timers, timerLayer, TimersPanel } from "./timers";
@@ -343,6 +344,7 @@ const App = Component.provide(Shell, [
     Layer.provide([LastWrite.layer, HouseholdClient.layer]),
   ),
   Refresh.layer,
+  Arrive.layer,
   Timers,
   timerLayer,
 ]);
