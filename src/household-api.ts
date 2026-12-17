@@ -202,8 +202,8 @@ export const ShoppingAdditionResultSchema = Schema.Struct({
 /** How many of the requested groceries were on the list. */
 export const ShoppingRemovalResultSchema = Schema.Struct({ removed: Schema.Number });
 
-// Ticket paths accept the same 36-character form as before; anything else is an unknown page.
-const ticketId = Schema.String.check(Schema.isPattern(/^[0-9a-f-]{36}$/));
+/** A Marcus ticket ID in a path: the same 36-character form as before; anything else is an unknown page. */
+export const ticketId = Schema.String.check(Schema.isPattern(/^[0-9a-f-]{36}$/));
 
 /** The household snapshot both website families render. */
 export class HouseholdGroup extends HttpApiGroup.make("household").add(

@@ -228,7 +228,8 @@ export default {
 
         if (
           !["GET", "HEAD"].includes(request.method) &&
-          !request.headers.get("content-type")?.startsWith("application/json")
+          // The media type itself, ignoring parameters such as charset, which is the one the API decodes.
+          request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json"
         ) {
           return Response.json({ error: "Use application/json." }, { status: 415 });
         }

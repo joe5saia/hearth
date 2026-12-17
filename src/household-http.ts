@@ -14,6 +14,7 @@ import {
   sectionsHeader,
   ServerFailure,
   TicketAuthor,
+  ticketId,
   toPublicFailure,
 } from "./household-api";
 import { ExpectedRevisionSchema } from "./domain";
@@ -117,6 +118,11 @@ const parsesAsJson = (text: string) => {
   }
 };
 
+// Marcus paths with a malformed ticket ID are missing pages, as before the shared API.
+const missingPage = record("api_failure", { reason: "NotFound", outcome: "error" }).pipe(
+  Effect.andThen(Effect.fail(new NotFoundFailure({ error: unknownPage }))),
+);
+
 const ApiBoundaryLive = Layer.succeed(ApiBoundary)((httpEffect, { endpoint, group }) =>
   httpEffect.pipe(
     // Only decoding failures are translated here; endpoint failures are already public.
@@ -128,11 +134,7 @@ const ApiBoundaryLive = Layer.succeed(ApiBoundary)((httpEffect, { endpoint, grou
 
         switch (error.kind) {
           case "Params":
-            if (group.identifier !== "marcus") return invalid("Invalid item ID.");
-
-            return record("api_failure", { reason: "NotFound", outcome: "error" }).pipe(
-              Effect.andThen(Effect.fail(new NotFoundFailure({ error: unknownPage }))),
-            );
+            return group.identifier === "marcus" ? missingPage : invalid("Invalid item ID.");
           case "Query":
             return invalid("Choose a valid sample week.");
           case "Payload":
@@ -153,7 +155,13 @@ const ApiBoundaryLive = Layer.succeed(ApiBoundary)((httpEffect, { endpoint, grou
     ),
     // Unexpected failures stay private; the caller learns only that the state may need a refresh.
     Effect.catchDefect(() =>
-      record("api_failure", { reason: "internal_error", outcome: "error" }).pipe(
+      Effect.flatMap(HttpServerRequest.HttpServerRequest, ({ source }) =>
+        // A request the caller abandoned is recorded as such, as before the shared API.
+        record("api_failure", {
+          reason: source instanceof Request && source.signal.aborted ? "aborted" : "internal_error",
+          outcome: "error",
+        }),
+      ).pipe(
         Effect.andThen(
           Effect.fail(
             new ServerFailure({
@@ -194,6 +202,11 @@ const RevisionGuardLive = Layer.succeed(RevisionGuard)((httpEffect) =>
 const RequireAuthorLive = Layer.succeed(RequireAuthor)((httpEffect) =>
   Effect.gen(function* () {
     const { author } = yield* bindings;
+
+    // The path is checked before the caller, so a malformed ticket path stays a missing page for everyone.
+    const { ticketId: id } = yield* HttpRouter.params;
+
+    if (id !== undefined && !Schema.is(ticketId)(id)) return yield* missingPage;
 
     if (!author)
       return yield* Effect.fail(
