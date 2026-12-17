@@ -273,13 +273,18 @@ export const ShoppingAdditionSchema = Schema.Struct({
   }),
 });
 
-/** Bulk additions to one list, with unique groceries. */
-export const ShoppingAdditionsSchema = Schema.Array(ShoppingAdditionSchema).check(
+// Additions carry each grocery at most once, whether a browser or an agent sends them.
+const additionChecks = [
   Schema.isBetweenLength(1, 500),
-  Schema.makeFilter((items) => new Set(items.map((item) => item.groceryId)).size === items.length, {
-    expected: "each grocery at most once",
-  }),
-);
+  Schema.makeFilter(
+    (items: readonly { readonly groceryId: GroceryId }[]) =>
+      new Set(items.map((item) => item.groceryId)).size === items.length,
+    { expected: "each grocery at most once" },
+  ),
+] as const;
+
+/** Bulk additions to one list, with unique groceries. */
+export const ShoppingAdditionsSchema = Schema.Array(ShoppingAdditionSchema).check(...additionChecks);
 
 /** Validated bulk list additions. */
 export type ShoppingAddition = typeof ShoppingAdditionSchema.Type;
@@ -557,3 +562,55 @@ export const newGrocery = (name = "", unit: Unit = "each"): GroceryDraft => ({
   aisle: "",
   aliases: name ? [name] : [],
 });
+
+/** Trims surrounding whitespace before the domain checks. Inputs only: stored records are never transformed. */
+export const trimmed = <S extends Schema.Constraint>(schema: S) => Schema.Trim.pipe(Schema.decodeTo(schema));
+
+const trimmedNames = Schema.Array(Schema.Trim);
+
+/** Recipe fields as every write takes them, from the website or an agent: title and steps are trimmed. */
+export const RecipeInputFields = Schema.Struct({
+  ...RecipeFields.fields,
+  title: trimmed(RecipeFields.fields.title),
+  instructions: trimmedNames.pipe(Schema.decodeTo(RecipeFields.fields.instructions)),
+});
+
+/** A collection as writes take it, with its name trimmed. */
+export const CollectionInputSchema = Schema.Struct({
+  ...CollectionSchema.fields,
+  name: trimmed(CollectionSchema.fields.name),
+});
+
+/** A catalog product as writes take it, with its name, aisle and alternative names trimmed. */
+export const GroceryInputSchema = Schema.Struct({
+  ...GroceryItemSchema.fields,
+  name: trimmed(GroceryItemSchema.fields.name),
+  aisle: trimmed(GroceryItemSchema.fields.aisle),
+  aliases: trimmedNames.pipe(Schema.decodeTo(GroceryItemSchema.fields.aliases)),
+});
+
+/** A dated list as writes take it, with its label trimmed. */
+export const ShoppingListInputSchema = Schema.Struct({
+  ...ShoppingListSchema.fields,
+  label: trimmed(ShoppingListSchema.fields.label),
+});
+
+/** A shopping source as writes take it, with its title trimmed. */
+export const ShoppingSourceInputSchema = Schema.Struct({
+  ...ShoppingSourceSchema.fields,
+  title: trimmed(ShoppingSourceSchema.fields.title),
+});
+
+/** Additions as writes take them: source titles trimmed, each grocery at most once. */
+export const ShoppingAdditionsInputSchema = Schema.Array(
+  ShoppingAdditionSchema.mapFields((fields) => ({
+    ...fields,
+    sources: Schema.optional(Schema.Array(ShoppingSourceInputSchema).check(Schema.isMaxLength(50))),
+  })),
+).check(...additionChecks);
+
+/** Groceries to take off one list: 1 to 500, each at most once. */
+export const ShoppingRemovalSchema = Schema.Array(GroceryId).check(
+  Schema.isBetweenLength(1, 500),
+  Schema.makeFilter((ids) => new Set(ids).size === ids.length, { expected: "each grocery at most once" }),
+);

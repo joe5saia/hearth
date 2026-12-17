@@ -1,20 +1,23 @@
 import { Context, Schema } from "effect";
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiMiddleware } from "effect/http-api";
 import {
-  CollectionSchema,
+  CollectionInputSchema,
   DateSchema,
   ExpectedRevisionSchema,
   GroceryId,
-  GroceryItemSchema,
+  GroceryInputSchema,
   HouseholdSchema,
   MatchReportSchema,
   MealSchema,
   RecipeId,
+  RecipeInputFields,
   RecipeSchema,
   RenameAisleSchema,
-  ShoppingAdditionsSchema,
+  ShoppingAdditionsInputSchema,
   ShoppingItemPatchSchema,
+  ShoppingListInputSchema,
   ShoppingListSchema,
+  ShoppingRemovalSchema,
   ShoppingOrderSchema,
 } from "./domain";
 import {
@@ -24,6 +27,8 @@ import {
   TicketPersonSchema,
   TicketSummarySchema,
 } from "./tickets-contract";
+import type { AiUnavailable } from "./matching-run";
+import type { HouseholdError } from "./storage";
 
 // Every failure keeps Hearth's `{ error }` body. The text is safe to show to a household member.
 const failure = { error: Schema.String };
@@ -85,6 +90,32 @@ export const isPublicFailure = Schema.is(Schema.Union(publicFailures.map(([schem
 /** The HTTP status a public failure is sent with. */
 export const failureStatus = (failure: PublicFailure) =>
   publicFailures.find(([schema]) => failure instanceof schema)?.[1] ?? 500;
+
+/** The public failure, with its status and text, that the website and MCP both report for an expected error. */
+export const toPublicFailure = (error: HouseholdError | AiUnavailable): PublicFailure => {
+  switch (error._tag) {
+    case "ValidationError":
+    case "MissingReference":
+      return new BadRequestFailure({ error: error.message });
+    case "NotFound":
+      return new NotFoundFailure({ error: error.message });
+    case "Conflict":
+      return new ConflictFailure({ error: error.message });
+    case "AiUnavailable":
+      return new UnavailableFailure({ error: error.message });
+    case "StorageError":
+      return new ServerFailure({ error: storageUnavailable });
+    case "StoredDataError":
+      return new ServerFailure({
+        error:
+          "Some saved household data couldn’t be read. Refresh to check the current state before retrying any changes. If this continues, report it with the request ID.",
+      });
+  }
+};
+
+/** What a caller is told when storage failed and a write may or may not have committed. */
+export const storageUnavailable =
+  "Household data is unavailable. Refresh to check the current state before retrying any changes.";
 
 /** The revision a guarded write was drafted from, or null to create; decoded before the body. */
 export class ExpectedRevision extends Context.Service<ExpectedRevision, typeof ExpectedRevisionSchema.Type>()(
@@ -193,7 +224,7 @@ export class HouseholdGroup extends HttpApiGroup.make("household").add(
 export class RecipesGroup extends HttpApiGroup.make("recipes").add(
   HttpApiEndpoint.put("saveRecipe", "/recipes", {
     disableCodecs: true,
-    payload: guarded(RecipeSchema.fields),
+    payload: guarded({ ...RecipeSchema.fields, ...RecipeInputFields.fields }),
     success: Ok,
     error: errors,
   })
@@ -250,7 +281,7 @@ export class MealsGroup extends HttpApiGroup.make("meals").add(
 export class GroceriesGroup extends HttpApiGroup.make("groceries").add(
   HttpApiEndpoint.put("saveGrocery", "/groceries", {
     disableCodecs: true,
-    payload: guarded(GroceryItemSchema.fields),
+    payload: guarded(GroceryInputSchema.fields),
     success: Ok,
     error: errors,
   })
@@ -270,7 +301,7 @@ export class GroceriesGroup extends HttpApiGroup.make("groceries").add(
   }),
   HttpApiEndpoint.put("saveGroceryToList", "/shopping-items", {
     disableCodecs: true,
-    payload: guarded({ ...GroceryItemSchema.fields, listId: ShoppingListSchema.fields.id }),
+    payload: guarded({ ...GroceryInputSchema.fields, listId: ShoppingListSchema.fields.id }),
     success: Ok,
     error: errors,
   })
@@ -288,7 +319,7 @@ export class GroceriesGroup extends HttpApiGroup.make("groceries").add(
 export class CollectionsGroup extends HttpApiGroup.make("collections").add(
   HttpApiEndpoint.put("saveCollection", "/collections", {
     disableCodecs: true,
-    payload: guarded(CollectionSchema.fields),
+    payload: guarded(CollectionInputSchema.fields),
     success: Ok,
     error: errors,
   })
@@ -315,7 +346,7 @@ export class ShoppingGroup extends HttpApiGroup.make("shopping").add(
     .middleware(RevisionGuard),
   HttpApiEndpoint.put("saveShoppingList", "/shopping-lists", {
     disableCodecs: true,
-    payload: guarded(ShoppingListSchema.fields),
+    payload: guarded(ShoppingListInputSchema.fields),
     success: Ok,
     error: errors,
   })
@@ -331,14 +362,14 @@ export class ShoppingGroup extends HttpApiGroup.make("shopping").add(
   HttpApiEndpoint.post("addShoppingItems", "/shopping-lists/:listId/items", {
     disableCodecs: true,
     params: { listId: Schema.String },
-    payload: Schema.Struct({ items: ShoppingAdditionsSchema }),
+    payload: Schema.Struct({ items: ShoppingAdditionsInputSchema }),
     success: ShoppingAdditionResultSchema,
     error: errors,
   }).annotate(InvalidPayload, "Add between 1 and 500 groceries, each once, with whole package counts."),
   HttpApiEndpoint.delete("removeShoppingItems", "/shopping-lists/:listId/items", {
     disableCodecs: true,
     params: { listId: Schema.String },
-    payload: Schema.Struct({ groceryIds: Schema.Array(GroceryId).check(Schema.isBetweenLength(1, 500)) }),
+    payload: Schema.Struct({ groceryIds: ShoppingRemovalSchema }),
     success: ShoppingRemovalResultSchema,
     error: errors,
   }).annotate(InvalidPayload, "Choose between 1 and 500 groceries to remove."),

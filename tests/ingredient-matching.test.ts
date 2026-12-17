@@ -1278,7 +1278,8 @@ it("fails oversized recipe context safely instead of truncating instructions or 
   });
   const actual = (await state()).recipes[0];
   expect(actual.ingredients).toEqual(recipe.ingredients);
-  expect(actual.instructions).toEqual(instructions);
+  // Saves trim each step; nothing else is cut.
+  expect(actual.instructions).toEqual(instructions.map((step) => step.trim()));
   expect(logEvents().find((event) => event.event === "ingredient_matching_ingredient_failed")).toMatchObject({
     stage: "selection",
     reason: "context_too_large",

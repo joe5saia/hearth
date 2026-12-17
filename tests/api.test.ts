@@ -1478,6 +1478,16 @@ describe("real Worker with disposable SQLite D1", () => {
       }
     }
 
+    // A removal names each grocery once, as MCP requires.
+    const repeated = await send(
+      "shopping-lists/missing/items",
+      "DELETE",
+      JSON.stringify({ groceryIds: ["oats", "oats"] }),
+    );
+
+    expect(repeated.status).toBe(400);
+    expect(await repeated.json()).toEqual({ error: "Choose between 1 and 500 groceries to remove." });
+
     const missing = await worker.dispatchFetch("http://localhost/api/missing");
     expect(missing.status).toBe(404);
     expect(missing.headers.get("Cache-Control")).toBe("no-store");
@@ -1924,6 +1934,13 @@ describe("real Worker with disposable SQLite D1", () => {
       expect((await put("groceries", { ...item, ...changes })).status).toBe(400);
     expect((await put("groceries", item)).status).toBe(200);
     expect((await put("groceries", { ...item, aisle: "Dry goods" })).status).toBe(200);
+    // Writes trim names, as MCP does, and keep the checks on the trimmed value.
+    expect((await put("groceries", { ...item, name: "  Rice ", aisle: " Dry goods  " })).status).toBe(200);
+    expect((await state()).groceries.find((entry) => entry.id === "rice")).toMatchObject({
+      name: "Rice",
+      aisle: "Dry goods",
+    });
+    expect((await put("groceries", { ...item, name: "   " })).status).toBe(400);
 
     const recipe = Schema.decodeUnknownSync(RecipeSchema)({
       ...sampleRecipes[0],

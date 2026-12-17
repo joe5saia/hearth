@@ -1,5 +1,8 @@
 import { Effect, Schema } from "effect";
 import {
+  IngredientSchema,
+  matchesRecipeSearch,
+  RecipeFields,
   RecipeSchema,
   RecipeWriteSchema,
   RecipeId,
@@ -89,6 +92,40 @@ export const getRecipes = Effect.fn("recipes.getRecipes")(function* (
       return recipe === undefined ? [] : [recipe];
     }),
     missingIds: ids.filter((id) => !byId.has(id)),
+  };
+});
+
+const decodeSearchRows = decodeStored(
+  Schema.Array(
+    Schema.Struct({
+      id: RecipeId,
+      revision: Schema.NonEmptyString,
+      title: RecipeFields.fields.title,
+      ingredients: Schema.fromJsonString(Schema.Array(IngredientSchema)),
+    }),
+  ),
+  { onExcessProperty: "error" },
+);
+
+/**
+ * Finds recipes the way the app's search does, by title and ingredient names, ordered by title then ID.
+ * Returns one page of summaries with the total match count and how many recipes were searched.
+ */
+export const searchRecipes = Effect.fn("recipes.searchRecipes")(function* (
+  db: D1Database,
+  query: string,
+  page: { readonly limit: number; readonly offset: number },
+) {
+  const rows = yield* database(() =>
+    db.prepare("SELECT id,revision,title,ingredients FROM recipes ORDER BY title,id").all(),
+  );
+
+  const matching = (yield* decodeSearchRows(rows.results)).filter((row) => matchesRecipeSearch(row, query));
+
+  return {
+    recipes: matching.slice(page.offset, page.offset + page.limit),
+    total: matching.length,
+    searched: rows.results.length,
   };
 });
 

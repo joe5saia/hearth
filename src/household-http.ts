@@ -4,7 +4,6 @@ import { HttpApiBuilder, HttpApiError } from "effect/http-api";
 import {
   ApiBoundary,
   BadRequestFailure,
-  ConflictFailure,
   ExpectedRevision,
   ForbiddenFailure,
   HouseholdApi,
@@ -15,7 +14,7 @@ import {
   sectionsHeader,
   ServerFailure,
   TicketAuthor,
-  UnavailableFailure,
+  toPublicFailure,
 } from "./household-api";
 import { ExpectedRevisionSchema } from "./domain";
 import { deliverEvents, type EventsEnv } from "./events";
@@ -63,34 +62,10 @@ const bindings = Effect.flatMap(CurrentBindings, (value) =>
 
 const unknownPage = "That page couldn’t be found.";
 
-/** Records the expected failure, then translates it into the public `{ error }` response with its status. */
+/** Records the expected failure, then fails with its public `{ error }` response and status. */
 export const publicFailure = (error: HouseholdError | AiUnavailable) =>
   record("api_failure", { reason: error._tag, outcome: "error" }).pipe(
-    Effect.andThen(
-      Effect.fail(error).pipe(
-        Effect.catchTags({
-          ValidationError: ({ message }) => Effect.fail(new BadRequestFailure({ error: message })),
-          MissingReference: ({ message }) => Effect.fail(new BadRequestFailure({ error: message })),
-          NotFound: ({ message }) => Effect.fail(new NotFoundFailure({ error: message })),
-          Conflict: ({ message }) => Effect.fail(new ConflictFailure({ error: message })),
-          AiUnavailable: ({ message }) => Effect.fail(new UnavailableFailure({ error: message })),
-          StorageError: () =>
-            Effect.fail(
-              new ServerFailure({
-                error:
-                  "Household data is unavailable. Refresh to check the current state before retrying any changes.",
-              }),
-            ),
-          StoredDataError: () =>
-            Effect.fail(
-              new ServerFailure({
-                error:
-                  "Some saved household data couldn’t be read. Refresh to check the current state before retrying any changes. If this continues, report it with the request ID.",
-              }),
-            ),
-        }),
-      ),
-    ),
+    Effect.andThen(Effect.fail(toPublicFailure(error))),
   );
 
 const respond = <A, R>(effect: Effect.Effect<A, HouseholdError | AiUnavailable, R>) =>

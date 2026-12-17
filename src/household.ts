@@ -170,6 +170,24 @@ export const getHousehold = Effect.fn("household.load")(function* (db: D1Databas
   });
 });
 
+/** Every dated list by date then ID, with how many groceries it holds and how many are picked up. */
+export const listShoppingLists = Effect.fn("household.listShoppingLists")(function* (db: D1Database) {
+  const data = yield* getHousehold(db);
+
+  return [...data.shoppingLists]
+    .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id))
+    .map((list) => {
+      const rows = data.shoppingItems.filter((item) => item.listId === list.id);
+
+      return {
+        ...list,
+        revision: list.revision ?? "",
+        items: rows.length,
+        checked: rows.filter((item) => item.checked === 1).length,
+      };
+    });
+});
+
 /** Lists decoded collections by name then ID, including legacy collection IDs. */
 export const listCollections = Effect.fn("household.listCollections")(function* (db: D1Database) {
   const rows = yield* database(() => db.prepare("SELECT * FROM collections ORDER BY name,id").all());

@@ -2,7 +2,6 @@ import { createMcpHandler, McpServer, type ServerContext } from "@modelcontextpr
 import { Effect, Schema, Struct, Tracer } from "effect";
 import { record, type Observation } from "./observability";
 import {
-  matchesRecipeSearch,
   shoppingList,
   units,
   RecipeFields,
@@ -19,12 +18,25 @@ import {
   MatchReportSchema,
   ShoppingListSchema,
   ShoppingListItemSchema,
-  ShoppingSourceSchema,
   PackageCountSchema,
   ExpectedRevisionSchema,
+  RecipeInputFields,
+  CollectionInputSchema,
+  GroceryInputSchema,
+  ShoppingListInputSchema,
+  ShoppingSourceInputSchema,
+  ShoppingRemovalSchema,
+  trimmed,
 } from "./domain";
 import { mcpSchema } from "./mcp-schema";
-import { createRecipes, getRecipes, updateRecipes, deleteRecipe, importRecipeDraft } from "./recipes";
+import {
+  createRecipes,
+  getRecipes,
+  updateRecipes,
+  deleteRecipe,
+  importRecipeDraft,
+  searchRecipes,
+} from "./recipes";
 import { getGroceries, saveGrocery, deleteGrocery } from "./groceries";
 import {
   getHousehold,
@@ -36,6 +48,7 @@ import {
   saveShoppingList,
   deleteShoppingList,
   getShoppingListItems,
+  listShoppingLists,
   addShoppingItems,
   setShoppingItem,
   removeShoppingItems,
@@ -45,7 +58,8 @@ import {
 import { matchGroceries, matchNewRecipes, type AiUnavailable } from "./matching-run";
 import { deliverFeedback, FeedbackUnavailable, type FeedbackEnv } from "./feedback";
 import { AgentFeedbackInputSchema } from "./feedback-contract";
-import { database, decodeStored, ValidationError, type HouseholdError } from "./storage";
+import { ValidationError, type HouseholdError } from "./storage";
+import { storageUnavailable, toPublicFailure } from "./household-api";
 import { supportMessages, supportUpdate } from "./tickets";
 import { TicketPersonSchema, TicketResourceSchema, TicketTextSchema } from "./tickets-contract";
 import { attachEvents, forbidEvents, type EventsEnv } from "./events";
@@ -73,12 +87,8 @@ const expectedRevision = ExpectedRevisionSchema.annotate({
 
 const ingredient = IngredientSchema;
 
-// Trim before applying the shared domain checks, keeping output schemas non-transforming.
-const trimmed = <S extends Schema.Constraint>(schema: S) => Schema.Trim.pipe(Schema.decodeTo(schema));
-
 const fields = Schema.Struct({
-  ...RecipeFields.fields,
-  title: trimmed(RecipeFields.fields.title),
+  ...RecipeInputFields.fields,
   photo: RecipeFields.fields.photo.annotate({ description: "Image URL; empty string means no image." }),
   source: RecipeFields.fields.source.annotate({
     description: "Original recipe URL; empty string means no source.",
@@ -86,7 +96,6 @@ const fields = Schema.Struct({
   ingredients: RecipeFields.fields.ingredients.annotate({
     description: `Use {name:string, quantity:number>0, unit:${units.join("|")}, section?:string}. Give every ingredient a section heading, such as Sauce, or none.`,
   }),
-  instructions: Schema.Array(Schema.Trim).pipe(Schema.decodeTo(RecipeFields.fields.instructions)),
 });
 
 const recipe = RecipeSchema;
@@ -123,7 +132,7 @@ const unique = <T>(key: (item: T) => string, expected: string) =>
 
 // Optional inputs use optionalKey: Schema.optional would advertise null, which the domain rejects.
 const shoppingSource = Schema.Struct({
-  title: trimmed(ShoppingSourceSchema.fields.title),
+  title: ShoppingSourceInputSchema.fields.title,
   mealId: Schema.optionalKey(id),
   date: Schema.optionalKey(date),
 });
@@ -200,7 +209,7 @@ export function recipeMcp(
       content: [{ type: "text" as const, text }],
     });
 
-    const unavailable = "Household storage is unavailable. Read the current state before retrying a write.";
+    const unavailable = storageUnavailable;
 
     const started = performance.now();
 
@@ -214,16 +223,9 @@ export function recipeMcp(
         content: [{ type: "text" as const, text: JSON.stringify(data) }],
         structuredContent: data,
       })),
-      Effect.catchTags({
-        ValidationError: (error) => Effect.succeed(failure(error.message)),
-        MissingReference: (error) => Effect.succeed(failure(error.message)),
-        NotFound: (error) => Effect.succeed(failure(error.message)),
-        Conflict: (error) => Effect.succeed(failure(error.message)),
-        AiUnavailable: (error) => Effect.succeed(failure(error.message)),
-        FeedbackUnavailable: (error) => Effect.succeed(failure(error.message)),
-        StorageError: () => Effect.succeed(failure(unavailable)),
-        StoredDataError: () => Effect.succeed(failure(unavailable)),
-      }),
+      // The same public text the website sends for each expected failure.
+      Effect.catchTag("FeedbackUnavailable", (error) => Effect.succeed(failure(error.message))),
+      Effect.catch((error) => Effect.succeed(failure(toPublicFailure(error).error))),
       Effect.satisfiesErrorType<never>(),
       Effect.catchCause(() =>
         record("mcp_tool_failure", {
@@ -393,39 +395,13 @@ export function recipeMcp(
               "search_recipes",
               context,
               Effect.gen(function* () {
-                const rows = yield* database(() =>
-                  db.prepare("SELECT id,revision,title,ingredients FROM recipes ORDER BY title,id").all(),
-                );
-
-                const decoded = yield* decodeStored(
-                  Schema.Array(
-                    Schema.Struct({
-                      id: recipe.fields.id,
-                      revision: Schema.NonEmptyString,
-                      title: RecipeFields.fields.title,
-                      ingredients: Schema.fromJsonString(Schema.Array(ingredient)),
-                    }),
-                  ),
-                  { onExcessProperty: "error" },
-                )(rows.results);
-
-                const matching = decoded.filter((row) => matchesRecipeSearch(row, query));
-
-                const hasMore = offset + limit < matching.length;
-                yield* record("mcp_search", {
-                  recipes: rows.results.length,
-                  batchSize: Math.min(limit, Math.max(0, matching.length - offset)),
-                });
+                const { recipes, total, searched } = yield* searchRecipes(db, query, { limit, offset });
+                const hasMore = offset + limit < total;
+                yield* record("mcp_search", { recipes: searched, batchSize: recipes.length });
 
                 return {
-                  recipes: matching.slice(offset, offset + limit),
-                  pagination: {
-                    total: matching.length,
-                    limit,
-                    offset,
-                    hasMore,
-                    nextOffset: hasMore ? offset + limit : null,
-                  },
+                  recipes,
+                  pagination: { total, limit, offset, hasMore, nextOffset: hasMore ? offset + limit : null },
                 };
               }),
             ),
@@ -515,7 +491,7 @@ export function recipeMcp(
                 ...collection.fields,
                 expectedRevision,
                 id: Schema.optionalKey(id),
-                name: trimmed(collection.fields.name),
+                name: CollectionInputSchema.fields.name,
               }),
             ),
             outputSchema: mcpSchema(Schema.Struct({ collection })),
@@ -561,9 +537,9 @@ export function recipeMcp(
                 ...grocery.fields,
                 expectedRevision,
                 id: Schema.optionalKey(grocery.fields.id),
-                name: trimmed(grocery.fields.name),
-                aisle: trimmed(grocery.fields.aisle),
-                aliases: Schema.Array(Schema.Trim).pipe(Schema.decodeTo(grocery.fields.aliases)),
+                name: GroceryInputSchema.fields.name,
+                aisle: GroceryInputSchema.fields.aisle,
+                aliases: GroceryInputSchema.fields.aliases,
                 url: grocery.fields.url.annotate({ description: "Product HTTP(S) URL or empty string." }),
               }),
             ),
@@ -674,22 +650,7 @@ export function recipeMcp(
             result(
               "list_shopping_lists",
               context,
-              getHousehold(db).pipe(
-                Effect.map((data) => ({
-                  lists: [...data.shoppingLists]
-                    .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id))
-                    .map((list) => {
-                      const rows = data.shoppingItems.filter((item) => item.listId === list.id);
-
-                      return {
-                        ...list,
-                        revision: list.revision ?? "",
-                        items: rows.length,
-                        checked: rows.filter((item) => item.checked === 1).length,
-                      };
-                    }),
-                })),
-              ),
+              listShoppingLists(db).pipe(Effect.map((lists) => ({ lists }))),
             ),
         );
 
@@ -702,7 +663,7 @@ export function recipeMcp(
             inputSchema: mcpSchema(
               Schema.Struct({
                 date,
-                label: trimmed(ShoppingListSchema.fields.label).pipe(
+                label: ShoppingListInputSchema.fields.label.pipe(
                   Schema.withDecodingDefault(Effect.succeed("")),
                 ),
               }),
@@ -733,7 +694,7 @@ export function recipeMcp(
               Schema.Struct({
                 id,
                 date,
-                label: trimmed(ShoppingListSchema.fields.label),
+                label: ShoppingListInputSchema.fields.label,
                 expectedRevision: Schema.NonEmptyString,
               }),
             ),
@@ -875,18 +836,14 @@ export function recipeMcp(
           {
             title: "Set shopping item",
             description:
-              "Change a grocery that is already on a list: checked=true marks it picked up, false marks it still needed; packages sets the whole number of packages to buy (1–1000000). Supply at least one; omitted fields stay unchanged. Never adds a grocery (use add_shopping_items) and never removes one (use remove_shopping_items). Fails if the grocery is not on that list.",
+              "Change a grocery that is already on a list: checked=true marks it picked up, false marks it still needed; packages sets the whole number of packages to buy (1–1000000). Omitted fields stay unchanged. Never adds a grocery (use add_shopping_items) and never removes one (use remove_shopping_items). Fails if the grocery is not on that list.",
             inputSchema: mcpSchema(
               Schema.Struct({
                 listId: id,
                 groceryId: GroceryId,
                 checked: Schema.optionalKey(Schema.Boolean),
                 packages: Schema.optionalKey(PackageCountSchema),
-              }).check(
-                Schema.makeFilter((patch) => patch.checked !== undefined || patch.packages !== undefined, {
-                  expected: "Supply checked or packages",
-                }),
-              ),
+              }),
             ),
             outputSchema: mcpSchema(ok),
             annotations: {
@@ -916,10 +873,7 @@ export function recipeMcp(
             inputSchema: mcpSchema(
               Schema.Struct({
                 listId: id,
-                groceryIds: Schema.Array(GroceryId).check(
-                  Schema.isBetweenLength(1, 500),
-                  unique((groceryId: GroceryId) => groceryId, "each grocery at most once"),
-                ),
+                groceryIds: ShoppingRemovalSchema,
               }),
             ),
             outputSchema: mcpSchema(Schema.Struct({ removed: Schema.Number })),
@@ -1029,7 +983,7 @@ export function recipeMcp(
                 Effect.gen(function* () {
                   if (path === "recipes") {
                     const recipeId = yield* Schema.decodeUnknownEffect(RecipeId)(id).pipe(
-                      Effect.mapError(() => new ValidationError({ message: "Invalid recipe ID." })),
+                      Effect.mapError(() => new ValidationError({ message: "Invalid item ID." })),
                     );
 
                     return yield* deleteRecipe(db, recipeId, expectedRevision);
@@ -1037,7 +991,7 @@ export function recipeMcp(
 
                   if (path === "groceries") {
                     const groceryId = yield* Schema.decodeUnknownEffect(GroceryId)(id).pipe(
-                      Effect.mapError(() => new ValidationError({ message: "Invalid grocery ID." })),
+                      Effect.mapError(() => new ValidationError({ message: "Invalid item ID." })),
                     );
 
                     return yield* deleteGrocery(db, groceryId, expectedRevision);

@@ -1104,7 +1104,7 @@ it("rolls back recipe batch fields and revisions when SQLite rejects a later row
 
     expect(failed.isError).toBe(true);
     expect(failed.content[0].text).toBe(
-      "Household storage is unavailable. Read the current state before retrying a write.",
+      "Household data is unavailable. Refresh to check the current state before retrying any changes.",
     );
     expect(
       (await call("get_recipes", { ids: before.map((recipe) => recipe.id) })).structuredContent.recipes,
@@ -1206,7 +1206,7 @@ it("keeps storage failures distinct from actionable input errors through the hou
     const failed = await call("save_grocery", input);
     expect(failed.isError).toBe(true);
     expect(failed.content[0].text).toBe(
-      "Household storage is unavailable. Read the current state before retrying a write.",
+      "Household data is unavailable. Refresh to check the current state before retrying any changes.",
     );
     expect(await success("list_groceries", {})).toEqual(before);
   } finally {
@@ -1764,7 +1764,6 @@ it("manages dated shopping lists by ID: sources, conflicts, replace, checks, rem
     ["add_shopping_items", { listId: weekly.id, items: [{ groceryId: milk.id, checked: 1 }] }],
     ["add_shopping_items", { listId: weekly.id, items: [{ groceryId: milk.id, sources: [{ title: " " }] }] }],
     ["add_shopping_items", { listId: weekly.id, items: [{ groceryId: milk.id }], extra: true }],
-    ["set_shopping_item", { listId: weekly.id, groceryId: oats.id }],
     ["set_shopping_item", { listId: weekly.id, groceryId: oats.id, packages: 0 }],
     ["remove_shopping_items", { listId: weekly.id, groceryIds: [] }],
     ["remove_shopping_items", { listId: weekly.id, groceryIds: [oats.id, oats.id] }],
@@ -1780,6 +1779,12 @@ it("manages dated shopping lists by ID: sources, conflicts, replace, checks, rem
     expect((await call(name, args)).isError, `${name} ${JSON.stringify(args)}`).toBe(true);
     expect(await snapshot(), name).toEqual(before);
   }
+
+  // Like the website, an empty patch is accepted and changes nothing.
+  expect(
+    (await call("set_shopping_item", { listId: weekly.id, groceryId: oats.id })).isError,
+  ).toBeUndefined();
+  expect(await snapshot()).toEqual(before);
 
   // Bypass the test helper's revision convenience: an unguarded delete must be rejected.
   const unguarded = await rpc("tools/call", { name: "delete_shopping_list", arguments: { id: weekly.id } });
