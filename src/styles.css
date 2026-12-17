@@ -1492,6 +1492,15 @@ main {
 .recipe-fields-content {
   display: contents;
 }
+/* A kit Field groups a label, its control and its error without adding a box, so form layouts stay as they were. */
+.field {
+  display: contents;
+}
+.field-error {
+  margin: -4px 0 0;
+  color: #7c3d28;
+  font-size: 12px;
+}
 .modal-form label {
   display: flex;
   flex-direction: column;
