@@ -2,6 +2,7 @@ import { ProtocolError, ProtocolErrorCode, type McpServer } from "@modelcontextp
 import { Effect, Option, Schema } from "effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
 import { privateHttp } from "./observability";
+import { database, decodeStored } from "./storage";
 
 /** Extension identifier advertised on `server/discover` (SEP-3415). */
 export const EVENTS_EXTENSION_ID = "io.modelcontextprotocol/events";
@@ -77,21 +78,38 @@ async function subscriptionId(principal: string, url: string, name: string) {
   return `sub_${Array.from(digest.slice(0, 8), (b) => b.toString(16).padStart(2, "0")).join("")}`;
 }
 
+const decodeCursor = decodeStored(Schema.Struct({ cursor: Schema.Number }));
+
 /**
  * The safe-to-persist cursor for a subscription: every human message at or before it was delivered or
  * abandoned. With nothing pending, it is the newest human message.
  */
-async function watermark(db: D1Database, id: string) {
-  const row = await db
-    .prepare(
-      `SELECT COALESCE((SELECT MIN(seq)-1 FROM event_outbox WHERE subscription_id=? AND state='pending'),
-                       (SELECT MAX(seq) FROM marcus_messages), 0) AS cursor`,
-    )
-    .bind(id)
-    .first<{ cursor: number }>();
+const watermark = Effect.fn("events.watermark")(function* (db: D1Database, id: string) {
+  const row = yield* database(() =>
+    db
+      .prepare(
+        `SELECT COALESCE((SELECT MIN(seq)-1 FROM event_outbox WHERE subscription_id=? AND state='pending'),
+                         (SELECT MAX(seq) FROM marcus_messages), 0) AS cursor`,
+      )
+      .bind(id)
+      .first(),
+  );
 
-  return String(row?.cursor ?? 0);
-}
+  return String((yield* decodeCursor(row)).cursor);
+});
+
+// A subscription row that does not read as one throws: its delivery status cannot be reported truthfully.
+const decodeSubscription = Schema.decodeUnknownSync(
+  Schema.NullOr(
+    Schema.Struct({
+      active: Schema.Number,
+      expires_at: Schema.Number,
+      last_delivery_at: Schema.NullOr(Schema.Number),
+      last_error: Schema.NullOr(Schema.String),
+      failed_since: Schema.NullOr(Schema.Number),
+    }),
+  ),
+);
 
 const cursorSeq = (cursor: string) => {
   if (!/^\d{1,15}$/.test(cursor)) throw invalid("cursor is not one this server issued.");
@@ -157,18 +175,14 @@ export function attachEvents(mcp: McpServer, env: EventsEnv, principal: string, 
     const ttl = Math.min(Math.max(params.ttlMs ?? DAY, 60_000), DAY);
     const expiresAt = now + ttl;
 
-    const previous = await db
-      .prepare(
-        "SELECT active,expires_at,last_delivery_at,last_error,failed_since FROM event_subscriptions WHERE id=?",
-      )
-      .bind(id)
-      .first<{
-        active: number;
-        expires_at: number;
-        last_delivery_at: number | null;
-        last_error: string | null;
-        failed_since: number | null;
-      }>();
+    const previous = decodeSubscription(
+      await db
+        .prepare(
+          "SELECT active,expires_at,last_delivery_at,last_error,failed_since FROM event_subscriptions WHERE id=?",
+        )
+        .bind(id)
+        .first(),
+    );
 
     const live = previous !== null && previous.active === 1 && previous.expires_at > now;
     const replayFrom = params.cursor == null ? undefined : cursorSeq(params.cursor);
@@ -216,7 +230,7 @@ export function attachEvents(mcp: McpServer, env: EventsEnv, principal: string, 
     return {
       id,
       refreshBefore: new Date(expiresAt).toISOString(),
-      cursor: await watermark(db, id),
+      cursor: await Effect.runPromise(watermark(db, id)),
       truncated: false,
       ...(previous && {
         deliveryStatus: {
@@ -258,6 +272,10 @@ export function forbidEvents(mcp: McpServer) {
 
 // Five attempts over about 15 minutes, then the subscription is suspended until the client refreshes.
 const backoffMs = [30_000, 60_000, 180_000, 300_000, 360_000];
+
+const decodeClaims = decodeStored(
+  Schema.Array(Schema.Struct({ subscription_id: Schema.String, seq: Schema.Number })),
+);
 
 const decodeDueRow = Schema.decodeUnknownOption(
   Schema.Struct({
@@ -305,7 +323,7 @@ export const deliverEvents = Effect.fn("events.deliver")(function* (env: EventsE
   const accessSecret = yield* Effect.promise(() => secretValue(env.MARCUS_HOOKS_ACCESS_CLIENT_SECRET));
   const client = (yield* HttpClient.HttpClient).pipe(HttpClient.withScope);
 
-  const claimed = yield* Effect.tryPromise(() =>
+  const claimed = yield* database(() =>
     db
       .prepare(
         `UPDATE event_outbox SET leased_until=?1 + 60000
@@ -317,14 +335,18 @@ export const deliverEvents = Effect.fn("events.deliver")(function* (env: EventsE
        RETURNING subscription_id, seq`,
       )
       .bind(now, limit)
-      .all<{ subscription_id: string; seq: number }>(),
-  ).pipe(Effect.catch(() => Effect.succeed({ results: [] })));
+      .all(),
+  ).pipe(
+    Effect.flatMap((rows) => decodeClaims(rows.results)),
+    // Nothing was claimed that this run can deliver; rows it did lease are retried once the lease expires.
+    Effect.catch(() => Effect.succeed([])),
+  );
 
   yield* Effect.forEach(
-    claimed.results,
+    claimed,
     (claim) =>
       Effect.gen(function* () {
-        const value = yield* Effect.tryPromise(() =>
+        const value = yield* database(() =>
           db
             .prepare(
               `SELECT o.subscription_id,o.seq,o.webhook_id,o.attempts,s.url,s.secret,
@@ -347,7 +369,7 @@ export const deliverEvents = Effect.fn("events.deliver")(function* (env: EventsE
           name: SUPPORT_MESSAGE,
           timestamp: due.created_at,
           data: { ticketId: due.ticket_id, messageId: due.message_id, seq: due.seq },
-          cursor: yield* Effect.tryPromise(() => watermark(db, due.subscription_id)),
+          cursor: yield* watermark(db, due.subscription_id),
         });
 
         const timestamp = String(Math.floor(Date.now() / 1000));
@@ -391,7 +413,7 @@ export const deliverEvents = Effect.fn("events.deliver")(function* (env: EventsE
         const attempts = due.attempts + 1;
         const exhausted = outcome === "retry" && attempts >= backoffMs.length;
 
-        yield* Effect.tryPromise(() =>
+        yield* database(() =>
           db.batch([
             db
               .prepare(
