@@ -428,7 +428,6 @@ const MarcusHandlers = HttpApiBuilder.group(HouseholdApi, "marcus", (handlers) =
 );
 
 // Unknown paths and methods under /api keep the household's `{ error }` 404 instead of an empty body.
-// Unknown paths and methods under /api keep the household's `{ error }` 404 instead of an empty body.
 const UnknownRoutes = HttpRouter.add(
   "*",
   "/api/*",

@@ -133,7 +133,7 @@ try {
   chooseRecipe("check", "Rice for lunch");
   browser("find", "role", "button", "click", "--name", "Unselect all", "--exact");
   check("[...document.querySelectorAll('.shopping-recipe-option input')].every(box => !box.checked) && document.querySelector('.shopping-recipe-form .primary').disabled", "Unselect all recipes clears the selection");
-  check("document.querySelector('dialog').classList.contains('fullscreen') && document.querySelector('dialog').getBoundingClientRect().height === innerHeight && !document.querySelector('.shopping-recipe-fields > p.muted')", "mobile recipe picker fills the screen without helper copy");
+  check("document.querySelector('.modal[data-open]').classList.contains('fullscreen') && document.querySelector('.modal[data-open]').getBoundingClientRect().height === innerHeight && !document.querySelector('.shopping-recipe-fields > p.muted')", "mobile recipe picker fills the screen without helper copy");
   screenshot("shopping-recipes-empty-plan");
   browser("find", "role", "button", "click", "--name", "Cancel", "--exact");
   for (const [index, recipe] of recipes.entries()) await request("meals", "PUT", { id: `${prefix}-meal-${index}`, recipeId: recipe.id, date: index === 0 ? start : "2099-01-04", slot: "Dinner", scale: 1, note: "" });
@@ -187,7 +187,7 @@ try {
   screenshot("shopping-recipes-selected-desktop");
   for (const width of [320, 390]) {
     browser("set", "viewport", String(width), "844", "2");
-    check("document.documentElement.scrollWidth <= innerWidth && document.querySelector('dialog').scrollWidth <= document.querySelector('dialog').clientWidth && [...document.querySelectorAll('.shopping-recipe-option')].every(el => el.getBoundingClientRect().height >= 44 && el.querySelector('input').getBoundingClientRect().width <= 24 && el.querySelector('strong').getBoundingClientRect().width >= 150)", `${width}px recipe picker fits with readable labels and accessible selection targets`);
+    check("document.documentElement.scrollWidth <= innerWidth && document.querySelector('.modal[data-open]').scrollWidth <= document.querySelector('.modal[data-open]').clientWidth && [...document.querySelectorAll('.shopping-recipe-option')].every(el => el.getBoundingClientRect().height >= 44 && el.querySelector('input').getBoundingClientRect().width <= 24 && el.querySelector('strong').getBoundingClientRect().width >= 150)", `${width}px recipe picker fits with readable labels and accessible selection targets`);
   }
   screenshot("shopping-recipes-selected-narrow");
   browser("click", '.shopping-recipe-form .primary');
@@ -213,7 +213,7 @@ try {
   screenshot("shopping-review-default-desktop");
   for (const width of [320, 390]) {
     browser("set", "viewport", String(width), "844", "2");
-    check("document.documentElement.scrollWidth <= innerWidth && document.querySelector('dialog').scrollWidth <= document.querySelector('dialog').clientWidth && [...document.querySelectorAll('.shopping-review-item')].every(el => el.getBoundingClientRect().height >= 44)", `${width}px review fits with accessible item targets`);
+    check("document.documentElement.scrollWidth <= innerWidth && document.querySelector('.modal[data-open]').scrollWidth <= document.querySelector('.modal[data-open]').clientWidth && [...document.querySelectorAll('.shopping-review-item')].every(el => el.getBoundingClientRect().height >= 44)", `${width}px review fits with accessible item targets`);
   }
   reviewItem("uncheck", '.shopping-review-item:nth-child(1) input[type=checkbox]');
   reviewItem("uncheck", '.shopping-review-item:nth-child(2) input[type=checkbox]');

@@ -117,8 +117,8 @@ try {
   browser("open", detailUrl);
   browser("reload");
   browser("wait", "--text", "Meal details");
-  assert.equal(JSON.parse(browser("eval", "Array.from(document.querySelectorAll('dialog button')).some(button => button.textContent.includes('View recipe'))")), false, "Deleted source has no View recipe link");
-  browser("wait", "--fn", "document.querySelector('dialog img')?.naturalWidth > 0");
+  assert.equal(JSON.parse(browser("eval", "Array.from(document.querySelectorAll('.modal[data-open] button')).some(button => button.textContent.includes('View recipe'))")), false, "Deleted source has no View recipe link");
+  browser("wait", "--fn", "document.querySelector('.modal[data-open] img')?.naturalWidth > 0");
   browser("screenshot", resolve(`.amp/in/artifacts/deletion-detached-meal-${label}.png`));
   browser("find", "role", "button", "click", "--name", "Edit meal", "--exact");
   browser("find", "label", "Meal name", "fill", "Dinner after source deletion");
@@ -128,8 +128,8 @@ try {
   browser("open", detailUrl);
   browser("reload");
   browser("wait", "--text", "Meal details");
-  assert.match(browser("get", "text", "dialog"), /Dinner after source deletion/);
-  assert.match(browser("get", "text", "dialog"), /Roast cauliflower/);
+  assert.match(browser("get", "text", ".modal[data-open]"), /Dinner after source deletion/);
+  assert.match(browser("get", "text", ".modal[data-open]"), /Roast cauliflower/);
   const edited = (await household()).meals.find(item => item.id === id);
   assert.deepEqual(edited, { ...detached, revision: edited?.revision, note: "Roast cauliflower", recipe: { ...planned.recipe, title: "Dinner after source deletion" } });
   console.log("PASS detached meal deep link, editing and reload");

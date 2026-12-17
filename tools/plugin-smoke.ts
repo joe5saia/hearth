@@ -33,8 +33,8 @@ try {
     check("(() => { const r = document.querySelector('[aria-label=\"Use Hearth in ChatGPT\"]').getBoundingClientRect(); return r.width >= 44 && r.height >= 44 && r.right <= innerWidth; })()", `ChatGPT menu entry has a visible 44px target at ${width}px`);
     browser("click", '[aria-label="Use Hearth in ChatGPT"]');
     browser("wait", '.modal[data-open] .chatgpt-setup');
-    check("document.querySelector('dialog').getAttribute('aria-label') === 'Use Hearth in ChatGPT'", "dialog has an accessible name");
-    check("document.querySelector('dialog').scrollWidth <= document.querySelector('dialog').clientWidth", `installation guide fits at ${width}px`);
+    check("document.querySelector('.modal[data-open]').getAttribute('aria-label') === 'Use Hearth in ChatGPT'", "dialog has an accessible name");
+    check("document.querySelector('.modal[data-open]').scrollWidth <= document.querySelector('.modal[data-open]').clientWidth", `installation guide fits at ${width}px`);
     check("document.querySelector('.chatgpt-actions .primary').href === 'https://github.com/joe5saia/hearth/releases/latest/download/hearth-chatgpt.zip'", "download points to web ZIP, not desktop or source archive");
     check("!!document.querySelector('a[href=\"https://chatgpt.com/plugins/plugin_asdk_app_6abc4d71239c8191b3718add10501aff\"]')", "connection link uses the registered Hearth app");
     check("document.querySelector('.chatgpt-setup').textContent.includes('Upload plugin') && document.querySelector('.chatgpt-notice').textContent.includes('does not grant access')", "manual installation and permissions explained");
@@ -55,7 +55,7 @@ try {
     check(`document.querySelectorAll('.chatgpt-setup details')[${index - 1}].open`, `disclosure ${index} expands`);
   }
   browser("eval", "document.querySelector('.chatgpt-setup details').scrollIntoView({block:'start'})");
-  check("document.querySelector('dialog').scrollWidth <= document.querySelector('dialog').clientWidth", "expanded setup and endpoint fit narrow layout");
+  check("document.querySelector('.modal[data-open]').scrollWidth <= document.querySelector('.modal[data-open]').clientWidth", "expanded setup and endpoint fit narrow layout");
   screenshot("hearth-chatgpt-update");
   browser("press", "Escape");
   openSetup();

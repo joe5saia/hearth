@@ -1,6 +1,7 @@
 import { Effect, Queue, Schema, Stream } from "effect";
 import { Command, Mount } from "effect/ui";
 import { Html, HtmlCommand } from "effect/ui/html";
+import { Dismissal } from "effect/ui/kit";
 import { icon } from "../../icons";
 import type { Builder, State } from "../State";
 import { dispatchTimer, TimerAction, Timers } from "./provider";
@@ -64,26 +65,19 @@ const PositionPanel = Mount.makeStream("Timers/PositionPanel", {}, (node: HTMLDi
   ),
 );
 
+// The open panel joins the kit's dismissal stack for Escape, so inside a dialog it collapses before the dialog hears it.
 const FocusPanel = Mount.makeStream("Timers/FocusPanel", {}, (button: HTMLButtonElement) =>
-  Stream.callback<never>(() => {
-    const frame = requestAnimationFrame(() => button.focus({ preventScroll: true }));
+  Stream.merge(
+    Stream.callback<never>(() => {
+      const frame = requestAnimationFrame(() => button.focus({ preventScroll: true }));
 
-    const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        button.click();
-      }
-    };
-
-    document.addEventListener("keydown", escape);
-
-    return Effect.addFinalizer(() =>
-      Effect.sync(() => {
-        cancelAnimationFrame(frame);
-        document.removeEventListener("keydown", escape);
-      }),
-    );
-  }),
+      return Effect.addFinalizer(() => Effect.sync(() => cancelAnimationFrame(frame)));
+    }),
+    Dismissal.trackDismissal(button, { reasons: ["escape-key"] }).pipe(
+      Stream.tap(() => Effect.sync(() => button.click())),
+      Stream.drain,
+    ),
+  ),
 );
 
 const Toggle = Html.ref("Timers.toggle", "button");

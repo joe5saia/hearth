@@ -76,7 +76,7 @@ try {
     assert.equal(new URL(deviceDraft.context.page.url).searchParams.get("access_token"), "[redacted]");
     assert(new URL(deviceDraft.context.page.url).hash.includes("mode=arrange"), "Full navigation query/hash preserved");
     await field.press("Escape");
-    await page.waitForFunction(() => !document.querySelector("dialog"));
+    await page.waitForFunction(() => !document.querySelector(".modal[data-open]"));
     await page.evaluate(() => sessionStorage.removeItem("hearth-feedback-draft"));
     await page.goto(`${url}/#/groceries?search=Bearer+disposable-search-credential`);
     await open();

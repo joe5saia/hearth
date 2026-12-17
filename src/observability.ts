@@ -502,7 +502,15 @@ export async function observedFetch(
   } finally {
     observation.finish(status);
 
-    const flush = Promise.allSettled(observation.background)
+    // Background work exports with the request, but never holds its telemetry past `waitUntil`'s 30 seconds.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const settled = Promise.race([
+      Promise.allSettled(observation.background),
+      new Promise((resolve) => (timer = setTimeout(resolve, 25_000))),
+    ]).finally(() => clearTimeout(timer));
+
+    const flush = settled
       .then(() =>
         Promise.all([
           Effect.runPromise(observation.exportEvents()),

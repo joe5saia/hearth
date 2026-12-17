@@ -19,7 +19,7 @@ function groupedLists(lists: readonly ShoppingList[]) {
   };
 }
 
-// Leave open uncontrolled for DismissDisclosure. Focus the summary before showModal captures its invoker.
+// Leave open uncontrolled for DismissDisclosure. Focus the summary before the dialog opens, so it gets focus back.
 const CloseMenu = Mount.make(
   "CloseListSwitcher",
   { beforeCommit: true, args: { sequence: Schema.Number, focus: Schema.Boolean } },
