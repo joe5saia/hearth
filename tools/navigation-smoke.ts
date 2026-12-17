@@ -103,7 +103,7 @@ try {
         await page.evaluate(() => document.fonts.ready);
         await page.screenshot({ path: resolve(artifacts, `navigation-${profile}-${name}.png`) });
       };
-      const dialog = () => page.locator("dialog[open]");
+      const dialog = () => page.locator(".modal[data-open]");
       await check("legacy plan link opens the shared meal and week", async () => {
         await page.goto(`${root}/#plan?week=2026-10-31&view=recipe&id=${recipe.id}&meal=${meal.id}&scale=2`);
         await expect(dialog()).toHaveAttribute("aria-label", "Meal details");
@@ -599,16 +599,16 @@ try {
         const direct = await context.newPage();
         try {
           await direct.goto(`${root}/#/recipes?view=recipe&id=${recipe.id}`);
-          await expect(direct.locator("dialog[open] h1")).toHaveText(recipe.title);
+          await expect(direct.locator(".modal[data-open] h1")).toHaveText(recipe.title);
           const length = await direct.evaluate(() => history.length);
           await direct.reload();
-          await expect(direct.locator("dialog[open] h1")).toHaveText(recipe.title);
+          await expect(direct.locator(".modal[data-open] h1")).toHaveText(recipe.title);
           assert.equal(await direct.evaluate(() => history.length), length);
           await direct.goBack();
           await expect(direct).toHaveURL(`${root}/#/recipes`);
-          await expect(direct.locator("dialog[open]")).toHaveCount(0);
+          await expect(direct.locator(".modal[data-open]")).toHaveCount(0);
           await direct.goForward();
-          await expect(direct.locator("dialog[open] h1")).toHaveText(recipe.title);
+          await expect(direct.locator(".modal[data-open] h1")).toHaveText(recipe.title);
         } finally { await direct.close(); }
       });
       await check("direct recipe close stays in Hearth; missing/deleted entities recover", async () => {
@@ -825,18 +825,18 @@ try {
           try {
             await direct.goto(detailUrl);
             await expect(direct.getByRole("dialog", { name: "Meal details", exact: true })).toBeVisible();
-            await expect(direct.locator("dialog[open] h1")).toHaveText(edited.recipe.title);
+            await expect(direct.locator(".modal[data-open] h1")).toHaveText(edited.recipe.title);
             await expect(direct.locator(".meal-detail-note p")).toHaveText(firstNote);
             const length = await direct.evaluate(() => history.length);
             await direct.reload();
-            await expect(direct.locator("dialog[open] h1")).toHaveText(edited.recipe.title);
+            await expect(direct.locator(".modal[data-open] h1")).toHaveText(edited.recipe.title);
             assert.equal(await direct.evaluate(() => history.length), length);
             await direct.goBack();
             await expect(direct).toHaveURL(`${root}/#/plan?week=2026-10-31`);
-            await expect(direct.locator("dialog[open]")).toHaveCount(0);
+            await expect(direct.locator(".modal[data-open]")).toHaveCount(0);
             await direct.goForward();
             await expect(direct).toHaveURL(detailUrl);
-            await expect(direct.locator("dialog[open] h1")).toHaveText(edited.recipe.title);
+            await expect(direct.locator(".modal[data-open] h1")).toHaveText(edited.recipe.title);
           } finally { await direct.close(); }
           await page.goto(editorUrl);
           await expect(dialog().getByLabel("Meal name", { exact: true })).toHaveValue(edited.recipe.title);

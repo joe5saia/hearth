@@ -123,7 +123,7 @@ try {
     await click(page.getByLabel("Page options", { exact: true }));
     await click(page.getByRole("menuitem", { name, exact: true }).or(page.getByRole("menuitemcheckbox", { name, exact: true })));
   }
-  const dialog = () => page.locator("dialog[open]").last();
+  const dialog = () => page.locator(".modal[data-open]").last();
   async function close() {
     await click(dialog().getByRole("button", { name: "Close dialog" }));
   }
@@ -438,7 +438,7 @@ try {
     await page.waitForFunction(
       () =>
         !!(document.querySelector('textarea[aria-label="Recipe name"]') as HTMLTextAreaElement | null)?.value ||
-        !!document.querySelector('dialog[open] [role="alert"]'),
+        !!document.querySelector('.modal[data-open] [role="alert"]'),
       null,
       { timeout: 25_000 },
     );

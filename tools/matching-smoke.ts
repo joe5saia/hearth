@@ -86,7 +86,7 @@ try {
   openRecipe();
   browser("find", "role", "button", "click", "--name", "Edit recipe", "--exact");
   browser("wait", ".recipe-form");
-  check("(() => { const dialog = document.querySelector('dialog[open]'); const rect = dialog.getBoundingClientRect(); const footer = dialog.querySelector('.form-actions').getBoundingClientRect(); return dialog.classList.contains('fullscreen') && rect.x === 0 && rect.y === 0 && rect.width === innerWidth && rect.height === innerHeight && footer.bottom <= innerHeight; })()", "mobile recipe editor fills viewport with visible save actions");
+  check("(() => { const dialog = document.querySelector('.modal[data-open]'); const rect = dialog.getBoundingClientRect(); const footer = dialog.querySelector('.form-actions').getBoundingClientRect(); return dialog.classList.contains('fullscreen') && rect.x === 0 && rect.y === 0 && rect.width === innerWidth && rect.height === innerHeight && footer.bottom <= innerHeight; })()", "mobile recipe editor fills viewport with visible save actions");
   browser("screenshot", resolve(".amp/in/artifacts/recipe-editor-mobile.png"));
   browser("click", '.ingredient-editor:has([aria-label="Ingredient 1 name"]) summary');
   browser("fill", '[aria-label="Grocery item for ingredient 1"]', "");
@@ -152,7 +152,7 @@ try {
   openRecipe();
   browser("set", "viewport", "1280", "900", "2");
   browser("find", "role", "button", "click", "--name", "Edit recipe", "--exact");
-  check("!document.querySelector('dialog[open]').classList.contains('fullscreen')", "desktop recipe editor retains centered dialog");
+  check("!document.querySelector('.modal[data-open]').classList.contains('fullscreen')", "desktop recipe editor retains centered dialog");
   browser("find", "label", "Time (minutes)", "fill", "47");
   browser("click", '.ingredient-editor:has([aria-label="Ingredient 1 name"]) summary');
   browser("fill", '[aria-label="Grocery item for ingredient 1"]', "chicken");
@@ -167,7 +167,7 @@ try {
   });
   browser("click", ".recipe-form .form-actions .primary");
   browser("wait", ".recipe-form [role=alert]");
-  check("!!document.querySelector('dialog[open] .save-conflict') && [...document.querySelectorAll('.recipe-form input')].some(el => el.value === '47')", "stale save keeps the editor and metadata draft open");
+  check("!!document.querySelector('.modal[data-open] .save-conflict') && [...document.querySelectorAll('.recipe-form input')].some(el => el.value === '47')", "stale save keeps the editor and metadata draft open");
   const protectedRecipe = (await household()).recipes[0];
   assert.equal(protectedRecipe.minutes, 20);
   assert.equal(protectedRecipe.ingredients[0].groceryItemId, products[0].id);
@@ -183,7 +183,7 @@ try {
   check("[...document.querySelectorAll('.recipe-form input')].some(el => el.value === '47')", "canceling replacement retains the stale draft");
   browser("find", "role", "button", "click", "--name", "Load latest", "--exact");
   browser("find", "role", "button", "click", "--name", "Replace draft", "--exact");
-  browser("wait", "--fn", "!document.querySelector('dialog[open] .save-conflict')");
+  browser("wait", "--fn", "!document.querySelector('.modal[data-open] .save-conflict')");
   check("!document.querySelector('.recipe-form [role=alert]') && document.querySelector('.ingredient-match-status').textContent.includes('Linked: BelGioioso') && ![...document.querySelectorAll('.recipe-form input')].some(el => el.value === '47')", "confirmed recovery replaces the whole draft with the latest saved version");
   browser("find", "label", "Time (minutes)", "fill", "47");
   browser("click", ".recipe-form .form-actions .primary");

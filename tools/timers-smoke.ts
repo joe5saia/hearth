@@ -125,12 +125,12 @@ try {
   check("document.querySelector('.timer-toggle-label > span').textContent === 'Quick pasta'", "timer stays in header across pages");
   // Page options no longer lists Import recipe, but its dialog route still opens with a timer header.
   browser("eval", "location.hash = '#/recipes?view=import'");
-  browser("wait", "dialog[open] .timer-toggle");
-  check("document.querySelectorAll('.timer-toggle').length === 1 && document.querySelector('dialog[open] .timer-toggle').textContent.includes('Quick pasta')", "single live timer controller moves into dialog header");
+  browser("wait", ".modal[data-open] .timer-toggle");
+  check("document.querySelectorAll('.timer-toggle').length === 1 && document.querySelector('.modal[data-open] .timer-toggle').textContent.includes('Quick pasta')", "single live timer controller moves into dialog header");
   browser("click", ".timer-toggle");
   browser("wait", ".timer-create > summary");
   browser("press", "Escape");
-  check("document.querySelector('dialog[open]') && smokeElement('.timer-panel').inert", "Escape collapses timers without closing the recipe dialog");
+  check("document.querySelector('.modal[data-open]') && smokeElement('.timer-panel').inert", "Escape collapses timers without closing the recipe dialog");
   browser("click", '[aria-label="Close dialog"]');
   check("document.querySelector('.topbar .timer-toggle').textContent.includes('Quick pasta')", "timer returns to app header after closing dialog");
   browser("reload");
@@ -234,7 +234,7 @@ try {
   browser("fill", '[aria-label="Search recipes"]', recipe.title);
   browser("wait", ".recipe-row-main");
   browser("click", ".recipe-row-main");
-  browser("wait", "dialog.fullscreen[open] .timer-toggle");
+  browser("wait", ".modal.fullscreen[data-open] .timer-toggle");
   browser("click", ".timer-toggle");
   browser("wait", '[name="timerName"]');
   check("smokeElement('[name=timerName]', HTMLInputElement).value === 'Timer smoke recipe abcdef' && smokeElement('[name=timerName]', HTMLInputElement).value.length === 25", "open recipe supplies its name truncated to 25 characters");

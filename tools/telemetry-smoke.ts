@@ -281,7 +281,7 @@ try {
   await browser("open", `${url}/#/plan`);
   await browser("wait", ".meal-photo");
   await browser("find", "first", ".meal-photo", "click");
-  await browser("wait", "dialog[open]");
+  await browser("wait", ".modal[data-open]");
   await waitFor(() => events.some(event => event.event === "browser_frames" && event.page === "plan" && event.surface === "recipe"), "planned recipe frame window attributed to the cooking view");
   await waitFor(() => events.some(event => event.event === "browser_error" && event.reason === "script_error") && events.some(event => event.event === "browser_error" && event.reason === "unhandled_rejection") && events.some(event => event.event === "browser_long_task"), "classified errors and real long-task observer delivered");
   await waitFor(() => events.some(event => event.event === "browser_vital" && event.metric === "FCP") && events.some(event => event.event === "browser_vital" && event.metric === "TTFB"), "real Web Vitals delivered");

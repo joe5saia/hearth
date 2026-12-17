@@ -287,7 +287,7 @@ try {
   check("document.querySelector('.shopping-recipe-preview').textContent.includes('2 items to add') && document.querySelector('.shopping-recipe-form [role=alert]').textContent.includes('Recipe item save failed')", "failed addition stays open with its reviewed counts for retry");
   screenshot("shopping-recipes-save-error");
   browser("click", '.shopping-recipe-form .primary');
-  browser("wait", "--fn", "!document.querySelector('dialog[open]') && !document.querySelector('.shopping-save-status')");
+  browser("wait", "--fn", "!document.querySelector('.modal[data-open]') && !document.querySelector('.shopping-save-status')");
   const reviewWrites = Schema.decodeUnknownSync(Schema.Array(Schema.Array(Schema.Struct({ groceryId: Schema.String, packages: Schema.optional(Schema.Number), replace: Schema.optional(Schema.Boolean) }))))(JSON.parse(browser("eval", "window.reviewWrites")));
   const summarize = (items: (typeof reviewWrites)[number]) => items.map(item => `${item.groceryId}:${item.packages ?? "keep"}`).sort();
   assert.deepEqual(reviewWrites.map(summarize), [0, 1].map(() => [`${products[0].id}:3`, `${products[1].id}:keep`, `${products[3].id}:2`].sort()), "Retry resends the same reviewed additions once; excluded bread is never sent and unchanged oil keeps its count.");
@@ -305,7 +305,7 @@ try {
   check("document.querySelectorAll('[aria-label=\"Items to add\"] .shopping-review-item').length === 1 && document.querySelector('[aria-label=\"Items to add\"] .shopping-review-item strong').textContent === 'Whole-wheat bread' && document.querySelector('[aria-label=\"Items to add\"] .shopping-review-item input').checked", "later additions offer the previously excluded item without duplicating saved items");
   check("document.querySelector('[aria-label=\"Already on this list\"]').textContent.includes('Needs your decision · 1') && document.querySelector('[aria-label=\"Already on this list\"]').textContent.includes('On this list as 3') && !document.querySelector('[aria-label=\"Already on this list\"] input[type=checkbox]').checked && document.querySelector('[aria-label=\"Packages to buy for Long-grain rice\"]').disabled && document.querySelector('.shopping-recipe-form .primary').textContent === 'Add 1 item'", "an existing row with a different count needs an explicit decision and is left alone by default");
   browser("click", '.shopping-recipe-form .primary');
-  browser("wait", "--fn", "!document.querySelector('dialog[open]') && !document.querySelector('.shopping-save-status')");
+  browser("wait", "--fn", "!document.querySelector('.modal[data-open]') && !document.querySelector('.shopping-save-status')");
   assert.equal((await entries()).filter(item => item.checked === 0).length, 4);
   assert.equal((await entry(products[0]))?.packages, 3, "An unticked conflict keeps its existing count.");
   browser("find", "role", "button", "click", "--name", "Add from meals", "--exact");
@@ -469,7 +469,7 @@ try {
   check("document.querySelector('.recipe-form').scrollWidth <= document.querySelector('.recipe-form').clientWidth", "narrow ingredient-link editor has no horizontal overflow");
   screenshot("recipe-grocery-links");
   submit('.recipe-form .form-actions .primary');
-  browser("wait", "--fn", "!document.querySelector('dialog[open]')");
+  browser("wait", "--fn", "!document.querySelector('.modal[data-open]')");
   check("document.querySelector('.grocery-coverage').textContent.includes('6 / 6 ingredients linked')", "recipe link saved and coverage refreshed");
   browser("set", "viewport", "1280", "1050", "2");
   browser("eval", "scrollTo(0,0)");

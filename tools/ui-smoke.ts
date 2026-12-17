@@ -128,12 +128,12 @@ async function auditLayout(page: Page, touch: boolean) {
       const box = element.getBoundingClientRect();
       return element.checkVisibility({ visibilityProperty: true }) && box.width > 0 && box.height > 0;
     };
-    const offenders = [...document.querySelectorAll("body *, dialog[open] *")].filter((element) => {
+    const offenders = [...document.querySelectorAll("body *, .modal[data-open] *")].filter((element) => {
       if (!visible(element)) return false;
       const box = element.getBoundingClientRect();
       return box.right > innerWidth + 2 || box.left < -2;
     }).slice(0, 8).map((element) => `${element.tagName.toLowerCase()}.${element.className}`);
-    const dialogs = [...document.querySelectorAll("dialog[open]")].filter((element) => element.scrollWidth > element.clientWidth + 2);
+    const dialogs = [...document.querySelectorAll(".modal[data-open]")].filter((element) => element.scrollWidth > element.clientWidth + 2);
     const unreachable = [...document.querySelectorAll("button,summary,a[href],input,select,textarea")]
       .filter(visible)
       .filter((element) => {
@@ -179,13 +179,13 @@ async function activate(locator: Locator, touch: boolean) {
 }
 
 async function cancelDialog(page: Page) {
-  const dialog = page.locator("dialog[open]").last();
+  const dialog = page.locator(".modal[data-open]").last();
   const title = await dialog.getAttribute("aria-label");
   assert(title, "Open dialogs must expose an accessible title");
   await dialog.getByRole("button", { name: "Close dialog" }).click();
   await page.getByRole("dialog", { name: title, exact: true }).waitFor({ state: "detached" });
   // Closing the last dialog goes Back asynchronously; let that land before the next navigation.
-  await page.waitForFunction(() => document.querySelector("dialog[open]") || !location.hash.includes("view="));
+  await page.waitForFunction(() => document.querySelector(".modal[data-open]") || !location.hash.includes("view="));
 }
 
 async function commonNavigation(page: Page, touch: boolean, label: string, capture: boolean) {
@@ -398,10 +398,10 @@ async function commonNavigation(page: Page, touch: boolean, label: string, captu
         await options.focus(); await page.keyboard.press("Enter");
         await menuItem(page, name).focus();
         await page.keyboard.press("Enter");
-        await page.locator("dialog[open]").waitFor();
+        await page.locator(".modal[data-open]").waitFor();
         if (escape) {
           await page.keyboard.press("Escape");
-          await page.locator("dialog[open]").waitFor({ state: "detached" });
+          await page.locator(".modal[data-open]").waitFor({ state: "detached" });
         } else await cancelDialog(page);
         await settle(page);
         assert(await options.evaluate((element: HTMLElement) => element === document.activeElement), `${name} dismissal must return focus to visible Page options`);
@@ -947,7 +947,7 @@ try {
       await auditLayout(tablet.page, true); await screenshot(tablet.page, "webkit-ipad-portrait-detail");
       await tablet.page.setViewportSize({ width: 1180, height: 820 });
       await auditLayout(tablet.page, true); await screenshot(tablet.page, "webkit-ipad-landscape-detail");
-      if (await tablet.page.locator("dialog[open]").count()) await cancelDialog(tablet.page);
+      if (await tablet.page.locator(".modal[data-open]").count()) await cancelDialog(tablet.page);
     });
     await tablet.page.setViewportSize({ width: 1180, height: 820 });
     await commonNavigation(tablet.page, true, "webkit-ipad-landscape", true);

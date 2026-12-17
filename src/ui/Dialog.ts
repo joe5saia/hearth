@@ -1,31 +1,25 @@
-import { Effect, Queue, Schema, Stream } from "effect";
-import { Mount, UiSchema, type View } from "effect/ui";
+import { Effect, Schema, Stream } from "effect";
+import { Mount, UiSchema, View } from "effect/ui";
 import { Html } from "effect/ui/html";
+import { Dialog as KitDialog } from "effect/ui/kit";
 import { icon } from "../icons";
 import { ShareLink } from "./ShareLink";
 
+/**
+ * Holds the page still under a fullscreen dialog by fixing the body at its scroll offset, which iOS Safari needs.
+ * The first change arrives after the page mounts, including the plan's initial positioning, so the offset it saves
+ * is the one the page settles on. The outermost fullscreen dialog owns the lock.
+ */
 const lock = Mount.makeStream(
-  "DialogLock",
+  "FullScreenLock",
   { args: { fullScreen: Schema.Boolean } },
-  (dialog: HTMLDialogElement, initial, changes) =>
-    Stream.callback<"backdrop">(
-      Effect.fnUntraced(function* (queue) {
-        const click = (event: MouseEvent) => {
-          if (event.target === dialog && !dialog.classList.contains("fullscreen"))
-            Queue.offerUnsafe(queue, "backdrop");
-        };
-
-        dialog.addEventListener("click", click);
+  (heading: HTMLElement, _initial, changes) =>
+    Stream.callback<never>(
+      Effect.fnUntraced(function* () {
         let unlock: (() => void) | undefined;
-        yield* Effect.addFinalizer(() =>
-          Effect.sync(() => {
-            dialog.removeEventListener("click", click);
-            dialog.close();
-            unlock?.();
-          }),
-        );
+        yield* Effect.addFinalizer(() => Effect.sync(() => unlock?.()));
 
-        const sync = ({ fullScreen }: typeof initial) => {
+        const sync = (fullScreen: boolean) => {
           if (!fullScreen) {
             unlock?.();
             unlock = undefined;
@@ -33,7 +27,9 @@ const lock = Mount.makeStream(
             return;
           }
 
-          if (unlock || dialog.parentElement?.closest("dialog.fullscreen")) return;
+          const popup = heading.closest(".modal");
+
+          if (unlock || popup?.parentElement?.closest(".modal.fullscreen")) return;
           const scrollY = window.scrollY;
           const { style } = document.body;
           const saved = style.cssText;
@@ -49,8 +45,9 @@ const lock = Mount.makeStream(
           };
         };
 
-        // The first emission follows the page mounts, including initial plan positioning.
-        yield* Stream.runForEach(changes, (args) => Effect.sync(() => sync(args))).pipe(Effect.forkScoped);
+        yield* Stream.runForEach(changes, ({ fullScreen }) => Effect.sync(() => sync(fullScreen))).pipe(
+          Effect.forkScoped,
+        );
       }),
     ),
 );
@@ -97,7 +94,7 @@ const Banner = Recovery.make({
       ),
 });
 
-/** The outermost fullscreen dialog owns the scroll lock. Backdrop dismissal applies only to small dialogs. */
+/** The kit owns focus, Escape and nesting. Pressing outside closes only small dialogs. */
 export function Dialog<M, C extends View.Input<M, unknown>, T extends View.Input<M, unknown> = undefined>(
   h: Html.H<M>,
   options: {
@@ -124,27 +121,44 @@ export function Dialog<M, C extends View.Input<M, unknown>, T extends View.Input
     children,
   } = options;
 
-  return h.dialog
-    .key(title)
-    .modal(true)
-    .attr("aria-label", title)
-    .class(`modal${wide ? " wide" : ""}${fullScreen ? " fullscreen" : ""}`)
-    .on("cancel", close)
-    .onMount(lock({ fullScreen }).pipe(Mount.map(() => close)))
-    .children(
-      h.div.class("modal-heading").children(
-        h.h2
-          .attrs({ tabindex: fullScreen ? "-1" : undefined, autofocus: fullScreen ? "" : undefined })
-          .children(title),
-        timer && h.div.class("timer-slot").children(timer),
-        shareable && ShareLink(h, { key: title }),
-        h.button
-          .class("icon-button")
-          .attr("aria-label", "Close dialog")
-          .on("click", close)
-          .children(icon(h, "X", 20)),
-      ),
-      recover !== undefined && Banner(h, { props: { loading }, onEmit: { Confirmed: () => recover } }),
-      children,
-    );
+  return KitDialog(h, {
+    key: title,
+    // Hearth draws a dialog only while it is open, and every nested one keeps its own backdrop. Focus stays
+    // inside; a small dialog leaves the page's scroll alone, and a fullscreen one holds it with `lock`.
+    props: {
+      open: true,
+      modal: "trap-focus",
+      disablePointerDismissal: fullScreen,
+      forceRenderBackdrop: true,
+    },
+    onEmit: { RequestedOpen: () => undefined, RequestedClose: () => close, Settled: () => undefined },
+    view: (dialog) =>
+      dialog.portal(h.div)?.children(
+        !fullScreen && dialog.backdrop(h.div.class("modal-backdrop")),
+        dialog
+          .popup(
+            h.div
+              .attr("aria-label", title)
+              .class(`modal${wide ? " wide" : ""}${fullScreen ? " fullscreen" : ""}`),
+          )
+          .children(
+            h.div
+              .class("modal-heading")
+              .onMount(lock({ fullScreen }))
+              .children(
+                fullScreen
+                  ? dialog.initialFocus(dialog.title(h.h2).attr("tabindex", "-1")).children(title)
+                  : dialog.title(h.h2).children(title),
+                timer && h.div.class("timer-slot").children(timer),
+                shareable && ShareLink(h, { key: title }),
+                dialog
+                  .close(h.button.class("icon-button").attr("aria-label", "Close dialog"))
+                  .children(icon(h, "X", 20)),
+              ),
+            recover !== undefined && Banner(h, { props: { loading }, onEmit: { Confirmed: () => recover } }),
+            children,
+          ),
+        // Open is always true here, so the portal is always drawn.
+      ) ?? View.text(""),
+  });
 }

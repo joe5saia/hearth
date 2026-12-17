@@ -1309,7 +1309,14 @@ main {
   font-size: 13px;
   z-index: 100;
 }
+/* The kit draws a dialog's popup as a <div> in the top layer; these are the box rules a modal <dialog> got from the browser. */
 .modal {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  height: fit-content;
+  max-width: calc(100% - 6px - 2em);
+  overflow: auto;
   border: 1px solid #dfe2d1;
   border-radius: 12px;
   padding: 0;
@@ -1319,6 +1326,10 @@ main {
   color: #252e23;
   box-shadow: 0 22px 90px #1f2b2740;
   overscroll-behavior: contain;
+}
+/* The kit focuses the popup itself when nothing inside it can take focus; a native dialog drew no ring then. */
+.modal:focus-visible {
+  outline: none;
 }
 .modal.wide {
   width: min(800px, calc(100% - 32px));
@@ -1404,7 +1415,7 @@ main {
   overflow: hidden;
   padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
 }
-.modal.fullscreen[open] {
+.modal.fullscreen {
   display: flex;
   flex-direction: column;
 }
@@ -1429,7 +1440,9 @@ main {
   outline: 2px solid #a27455;
   outline-offset: -2px;
 }
-.modal:not(.fullscreen)::backdrop {
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
   background: #343e325c;
   backdrop-filter: blur(4px);
 }
@@ -1728,7 +1741,7 @@ main {
 .form-actions > .danger {
   margin-right: auto;
 }
-.modal[open]:has(> .modal-form) {
+.modal:has(> .modal-form) {
   display: flex;
   flex-direction: column;
   overflow: hidden;

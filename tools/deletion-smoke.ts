@@ -76,13 +76,13 @@ try {
       } else {
         browser("find", "role", "button", "click", "--name", "Remove meal", "--exact");
       }
-      browser("wait", "--fn", "!document.querySelector('dialog[open]') || !!document.querySelector('[role=alert]')");
+      browser("wait", "--fn", "!document.querySelector('.modal[data-open]') || !!document.querySelector('[role=alert]')");
       const requested = Schema.decodeUnknownSync(Schema.Struct({ data: Schema.Struct({ requests: Schema.Array(Schema.Struct({ url: Schema.String })) }) }))(JSON.parse(browser("network", "requests", "--method", "DELETE", "--json"))).data.requests.map(request => request.url);
       const remaining = (await household())[resource].map(item => item.id);
       const passed = remaining.length === 1 && remaining[0] === base && requested.length === 1 && requested[0] === `${url}/api/${resource}/${encodeURIComponent(id)}`;
       results.push({ resource, id, requested, remaining, passed });
       console.log(`${passed ? "PASS" : "FAIL"} ${resource} ${JSON.stringify(id)}: ${JSON.stringify({ requested, remaining })}`);
-      if (passed) assert.equal(JSON.parse(browser("eval", "!document.querySelector('dialog[open]') && !document.querySelector('[role=alert]') && document.body.textContent.includes('Deletion base control') && !document.body.textContent.includes('Deletion variant target')")), true, "Deletion closes the dialog and refreshes the selected card, preserving its control.");
+      if (passed) assert.equal(JSON.parse(browser("eval", "!document.querySelector('.modal[data-open]') && !document.querySelector('[role=alert]') && document.body.textContent.includes('Deletion base control') && !document.body.textContent.includes('Deletion variant target')")), true, "Deletion closes the dialog and refreshes the selected card, preserving its control.");
       browser("reload");
       browser("wait", "--text", passed ? "Deletion base control" : "Deletion variant target");
       if (suffix === "?variant") browser("screenshot", "--full", resolve(`.amp/in/artifacts/deletion-${resource}-${label}.png`));
@@ -107,7 +107,7 @@ try {
   browser("wait", "--text", "Deletion variant target");
   browser("find", "role", "button", "click", "--name", "Deletion variant target");
   deleteRecipe();
-  browser("wait", "--fn", "!document.querySelector('dialog[open]')");
+  browser("wait", "--fn", "!document.querySelector('.modal[data-open]')");
   const detached = (await household()).meals.find(item => item.id === id);
   assert(detached?.revision);
   assert.notEqual(detached.revision, planned.revision);
@@ -124,7 +124,7 @@ try {
   browser("find", "label", "Meal name", "fill", "Dinner after source deletion");
   browser("find", "label", "Meal note", "fill", "Roast cauliflower");
   browser("find", "role", "button", "click", "--name", "Save meal", "--exact");
-  browser("wait", "--fn", "!document.querySelector('dialog[open]')");
+  browser("wait", "--fn", "!document.querySelector('.modal[data-open]')");
   browser("open", detailUrl);
   browser("reload");
   browser("wait", "--text", "Meal details");
@@ -146,14 +146,14 @@ try {
   browser("find", "role", "button", "click", "--name", "Back to meal", "--exact");
   browser("wait", ".meal-form");
   browser("find", "role", "button", "click", "--name", "Save", "--exact");
-  browser("wait", "--fn", "!document.querySelector('dialog[open]')");
+  browser("wait", "--fn", "!document.querySelector('.modal[data-open]')");
   assert.deepEqual((await household()).meals.find(item => item.id === id)?.recipe, edited?.recipe);
   browser("open", detailUrl);
   browser("reload");
   browser("wait", "--text", "Meal details");
   browser("find", "role", "button", "click", "--name", "Edit meal", "--exact");
   browser("find", "role", "button", "click", "--name", "Remove meal", "--exact");
-  browser("wait", "--fn", "!document.querySelector('dialog[open]')");
+  browser("wait", "--fn", "!document.querySelector('.modal[data-open]')");
   assert.deepEqual((await household()).meals.map(item => item.id), [base]);
   assert.deepEqual((await household()).recipes.map(item => item.id), [base]);
   console.log("PASS detached meal removed independently; base meal and recipe preserved");

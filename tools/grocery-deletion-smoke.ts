@@ -104,11 +104,11 @@ try {
     remove();
     browser("wait", "--fn", "!!window.releaseDeletion && document.querySelector('.grocery-form .danger').disabled");
     browser("press", "Escape");
-    check("!!document.querySelector('dialog[open] .grocery-form')", "Escape cannot dismiss a pending deletion");
+    check("!!document.querySelector('.modal[data-open] .grocery-form')", "Escape cannot dismiss a pending deletion");
     browser("click", '[aria-label="Close dialog"]');
-    check("!!document.querySelector('dialog[open] .grocery-form')", "X cannot dismiss a pending deletion");
+    check("!!document.querySelector('.modal[data-open] .grocery-form')", "X cannot dismiss a pending deletion");
     browser("mouse", "move", "2", "2"); browser("mouse", "down", "left"); browser("mouse", "up", "left");
-    check("!!document.querySelector('dialog[open] .grocery-form')", "backdrop cannot dismiss a pending deletion");
+    check("!!document.querySelector('.modal[data-open] .grocery-form')", "backdrop cannot dismiss a pending deletion");
     browser("eval", "window.releaseDeletion()");
     finished();
     assert(!(await household()).groceries.some(item => item.id === products[1].id));

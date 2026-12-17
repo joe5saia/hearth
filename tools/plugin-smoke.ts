@@ -32,7 +32,7 @@ try {
     browser("click", '[aria-label="Page options"]');
     check("(() => { const r = document.querySelector('[aria-label=\"Use Hearth in ChatGPT\"]').getBoundingClientRect(); return r.width >= 44 && r.height >= 44 && r.right <= innerWidth; })()", `ChatGPT menu entry has a visible 44px target at ${width}px`);
     browser("click", '[aria-label="Use Hearth in ChatGPT"]');
-    browser("wait", 'dialog[open] .chatgpt-setup');
+    browser("wait", '.modal[data-open] .chatgpt-setup');
     check("document.querySelector('dialog').getAttribute('aria-label') === 'Use Hearth in ChatGPT'", "dialog has an accessible name");
     check("document.querySelector('dialog').scrollWidth <= document.querySelector('dialog').clientWidth", `installation guide fits at ${width}px`);
     check("document.querySelector('.chatgpt-actions .primary').href === 'https://github.com/joe5saia/hearth/releases/latest/download/hearth-chatgpt.zip'", "download points to web ZIP, not desktop or source archive");
@@ -41,7 +41,7 @@ try {
     if (width === 1280) screenshot("hearth-chatgpt-install");
     if (width === 390) screenshot("hearth-chatgpt-narrow");
     browser("press", "Escape");
-    browser("wait", "--fn", "!document.querySelector('dialog[open]')");
+    browser("wait", "--fn", "!document.querySelector('.modal[data-open]')");
     browser("wait", "--fn", "document.activeElement.getAttribute('aria-label') === 'Page options'");
     check("document.activeElement.getAttribute('aria-label') === 'Page options'", "Escape closes and restores focus to the menu trigger");
   }
@@ -60,7 +60,7 @@ try {
   browser("press", "Escape");
   openSetup();
   browser("click", '[aria-label="Close dialog"]');
-  check("!document.querySelector('dialog[open]')", "close button dismisses dialog");
+  check("!document.querySelector('.modal[data-open]')", "close button dismisses dialog");
   console.log("Plugin browser smoke passed. External release downloads and ChatGPT installation require a published web archive and account access; not exercised.");
 } finally {
   browser("close");

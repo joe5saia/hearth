@@ -28,7 +28,7 @@ let shiftBudget = 5;
 function shiftedRegion(node: Node | null) {
   const element = node instanceof Element ? node : node?.parentElement;
 
-  if (element?.closest("dialog")) return "dialog";
+  if (element?.closest('[role="dialog"].modal')) return "dialog";
 
   if (element?.closest(".plan-week")) return "plan";
 
