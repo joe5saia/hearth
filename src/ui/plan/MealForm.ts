@@ -1,7 +1,7 @@
 import { Effect, Schema, Stream } from "effect";
 import { Component, Mount, Subscription, UiSchema } from "effect/ui";
 import { Html, HtmlCommand } from "effect/ui/html";
-import { matchesRecipeSearch, MealSchema, quantity, RecipeSchema } from "../../domain";
+import { matchesRecipeSearch, MealSchema, quantity, RecipeSchema, snapshotRecipe } from "../../domain";
 import { icon } from "../../icons";
 import { Photo } from "../Photo";
 import { Action, type Builder, type State } from "../State";
@@ -115,9 +115,7 @@ const Editor = Html.component({
   view: (h, { draft, search, debounced, choosing }) => {
     const { meal, recipes, busy, error, removable } = h.props;
 
-    const recipe = draft.recipe
-      ? Schema.decodeSync(RecipeSchema)(draft.recipe)
-      : recipes.find((entry) => entry.id === draft.recipeId);
+    const recipe = snapshotRecipe(draft) ?? recipes.find((entry) => entry.id === draft.recipeId);
 
     const noteOnly = draft.recipeId === null && !draft.recipe;
     const searching = search.trim() !== debounced;

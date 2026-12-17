@@ -1,4 +1,4 @@
-import { Schema } from "effect";
+import { Option, Schema } from "effect";
 
 /** Supported ingredient and grocery units, in display order. */
 export const units = [
@@ -176,6 +176,15 @@ export const MealSchema = Schema.Struct({
   }),
   note: Schema.String.check(Schema.isMaxLength(2000)),
 });
+
+const decodeRecipe = Schema.decodeOption(RecipeSchema);
+
+/**
+ * The recipe a meal draft carries as its own snapshot, or `undefined` when it has none or the snapshot is not a
+ * valid recipe. Never throws, so views and updates can call it on a draft.
+ */
+export const snapshotRecipe = (meal: Pick<MealDraft, "recipe">): Recipe | undefined =>
+  meal.recipe ? Option.getOrUndefined(decodeRecipe(meal.recipe)) : undefined;
 
 /** Validated ingredient with optional matching hints and link intent. */
 export type Ingredient = typeof IngredientSchema.Type;

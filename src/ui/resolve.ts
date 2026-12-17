@@ -1,5 +1,4 @@
-import { Schema } from "effect";
-import { newGrocery, nextDinnerDate, RecipeSchema, type Household, type MealDraft } from "../domain";
+import { newGrocery, nextDinnerDate, snapshotRecipe, type Household, type MealDraft } from "../domain";
 import type { Route } from "../navigation";
 import type { Modal } from "./State";
 
@@ -17,7 +16,7 @@ export function resolveModal(
   switch (next.view) {
     case "recipe": {
       const draft = mealDrafts[index - 1];
-      const draftRecipe = draft?.recipe ? Schema.decodeSync(RecipeSchema)(draft.recipe) : recipe;
+      const draftRecipe = (draft && snapshotRecipe(draft)) ?? recipe;
 
       if (draftRecipe && draft)
         return {
