@@ -61,7 +61,7 @@ function canonical(origin: string) {
 
 function controls(page: Page, info: TestInfo, origin: string, screens: string[]) {
   const touch = info.project.name !== "desktop";
-  const dialog = page.getByRole("dialog").last();
+  const dialog = page.getByRole("dialog").and(page.locator(":not(.toast)")).last();
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   const press = async (target: Locator | string) => {
     const control = typeof target === "string" ? button(target) : target;

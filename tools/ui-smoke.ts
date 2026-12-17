@@ -298,7 +298,7 @@ async function commonNavigation(page: Page, touch: boolean, label: string, captu
     if (capture) await screenshot(page, `${label}-planned-recipe-detail`);
     await page.keyboard.press("Escape");
     await detail.waitFor({ state: "detached" });
-    assert.equal(await page.getByRole("dialog").count(), 0, "direct recipe close returns to the plan, not the editor");
+    assert.equal(await page.getByRole("dialog").and(page.locator(":not(.toast)")).count(), 0, "direct recipe close returns to the plan, not the editor");
     await activate(card.locator("..").getByRole("button", { name: /^Actions for meal / }), touch);
     await activate(page.getByRole("button", { name: "Edit meal", exact: true }), touch);
     const meal = page.getByRole("dialog", { name: "Edit meal" });
@@ -336,7 +336,7 @@ async function commonNavigation(page: Page, touch: boolean, label: string, captu
     await meal.getByLabel("Meal note", { exact: true }).fill("UNSAVED planner recipe draft");
     await meal.getByLabel("Meal name", { exact: true }).fill("UNSAVED meal title");
     await cancelDialog(page);
-    assert.equal(await page.getByRole("dialog").count(), 0, "closing the card's editor returns to the plan");
+    assert.equal(await page.getByRole("dialog").and(page.locator(":not(.toast)")).count(), 0, "closing the card's editor returns to the plan");
     await activate(card, touch);
     await detail.waitFor();
     assert.equal(await detail.locator("h1").textContent(), title, "canceling leaves the saved meal unchanged");

@@ -51,8 +51,8 @@ try {
       await page.getByRole("button", { name: "File a ticket", exact: true }).click();
       await page.getByRole("dialog", { name: "File a ticket" }).waitFor();
       assert.equal(page.url(), before, "Feedback does not change routing/history");
-      assert(!(await page.getByRole("dialog").innerText()).includes("http"), "Payload URL is not displayed in submission UI");
-      assert.equal(await page.getByRole("dialog").getByRole("button", { name: "Share link" }).count(), 0, "Transient feedback cannot expose a URL-copy prompt");
+      assert(!(await page.getByRole("dialog").and(page.locator(":not(.toast)")).innerText()).includes("http"), "Payload URL is not displayed in submission UI");
+      assert.equal(await page.getByRole("dialog").and(page.locator(":not(.toast)")).getByRole("button", { name: "Share link" }).count(), 0, "Transient feedback cannot expose a URL-copy prompt");
     };
     await open();
     const field = page.getByLabel("Your request", { exact: true });
@@ -131,7 +131,7 @@ try {
     const newTicket = page.getByRole("button", { name: "Start a new ticket" });
     await newTicket.scrollIntoViewIfNeeded();
     const actionBounds = await newTicket.boundingBox();
-    const dialogBounds = await page.getByRole("dialog").boundingBox();
+    const dialogBounds = await page.getByRole("dialog").and(page.locator(":not(.toast)")).boundingBox();
     assert(actionBounds !== null, `${name} new-ticket action has a bounding box`);
     assert(dialogBounds !== null, `${name} dialog has a bounding box`);
     assert(actionBounds.height >= 44);

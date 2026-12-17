@@ -122,7 +122,7 @@ try {
         } finally { releaseSave(); }
         assert.equal((await savedResponse).status(), 200);
         await b.unroute("**/api/recipes");
-        await expect(b.getByRole("dialog")).toHaveCount(0);
+        await expect(b.getByRole("dialog").and(b.locator(":not(.toast)"))).toHaveCount(0);
         const saved = (await household()).recipes.find(entry => entry.id === ids.recipe);
         assert.equal(saved?.title, "My reviewed soup title");
         assert.deepEqual(saved?.instructions, ["Roast the vegetables first, then simmer."]);

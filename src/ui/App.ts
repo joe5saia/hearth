@@ -13,6 +13,7 @@ import { ShareLink } from "./ShareLink";
 import { Action, type Builder, LocationState, Routes, State } from "./State";
 import { Timers, timerLayer, TimersPanel } from "./timers";
 import { Dialogs } from "./Dialogs";
+import { Notices } from "./Notices";
 import { GroceriesPage } from "./groceries";
 import { RecipesPage } from "./recipes";
 import { PlanPage } from "./plan";
@@ -173,8 +174,6 @@ const Shell = Html.component({
       error,
       loaded,
       modal,
-      toast,
-      undo,
     } = state;
 
     const desktop = state.device === "desktop";
@@ -289,21 +288,7 @@ const Shell = Html.component({
           loaded && page === "shopping" && ShoppingPage(h, state),
           loaded && page === "messages" && MessagesPage(h, state),
         ),
-        toast &&
-          h.div
-            .class("toast")
-            .attr("role", "status")
-            .children(icon(h, "Check", 17), toast),
-        undo &&
-          !toast &&
-          h.div
-            .class("toast")
-            .attr("role", "status")
-            .children(
-              icon(h, "Check", 17),
-              h.span.class("toast-message").children(undo.message),
-              h.button.class("toast-undo").on("click", Action.Undid()).children("Undo"),
-            ),
+        Notices(h, {}),
         Dialogs(h, state),
       );
   },

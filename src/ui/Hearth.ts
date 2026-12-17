@@ -149,7 +149,7 @@ export const Hearth = Component.define({
             : undefined,
     },
   },
-  shares: { value: ({ model }): Omit<State, "data"> => model, receives: ["Dispatched"] },
+  shares: { value: ({ model }): Omit<State, "data"> => model, receives: ["Dispatched", "DismissedNotice"] },
 }).make({
   init: ($) =>
     $.set({
@@ -226,10 +226,8 @@ export const Hearth = Component.define({
       case "Resized":
         m.mobileLayout = message.mobileLayout;
         break;
-      case "ExpiredToast":
+      case "DismissedNotice":
         m.toast = "";
-        break;
-      case "ExpiredUndo":
         m.undo = null;
         break;
       case "Searched":
@@ -286,14 +284,6 @@ export const Hearth = Component.define({
         Stream.as(Message.Resumed()),
       ),
     ),
-    !!m.toast &&
-      Subscription.make("toast", m.toast, () =>
-        Stream.fromEffect(Effect.as(Effect.sleep(3500), Message.ExpiredToast())),
-      ),
-    !!m.undo &&
-      Subscription.make("undo", m.undo.message, () =>
-        Stream.fromEffect(Effect.as(Effect.sleep(6000), Message.ExpiredUndo())),
-      ),
     m.route.page === "shopping" &&
       m.route.mode === "builder" &&
       Subscription.make("builder", m.route.search, (value) =>

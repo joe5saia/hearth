@@ -118,8 +118,7 @@ export const Message = UiSchema.TaggedEnum({
   },
   Resumed: {},
   Resized: { mobileLayout: Schema.Boolean },
-  ExpiredToast: {},
-  ExpiredUndo: {},
+  DismissedNotice: {},
   Searched: { value: Schema.String },
 });
 
