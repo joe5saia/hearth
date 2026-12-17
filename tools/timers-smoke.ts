@@ -120,6 +120,8 @@ try {
   check("Array.from(document.querySelectorAll('.timer-panel input, .timer-panel button')).every(el => el.getBoundingClientRect().height >= 44)", "44px timer touch targets");
   browser("click", ".timer-create > summary");
   browser("press", "Escape");
+  // The kit hands Escape to the panel just after the keydown, so wait for the collapse before asserting focus.
+  browser("wait", "--fn", "document.querySelector('.timer-panel').inert");
   check("smokeElement('.timer-panel').inert && document.activeElement instanceof HTMLElement && document.activeElement.classList.contains('timer-toggle')", "Escape collapses inert drawer and restores focus");
   browser("click", 'nav a[href="#/recipes"]');
   check("document.querySelector('.timer-toggle-label > span').textContent === 'Quick pasta'", "timer stays in header across pages");
@@ -130,6 +132,7 @@ try {
   browser("click", ".timer-toggle");
   browser("wait", ".timer-create > summary");
   browser("press", "Escape");
+  browser("wait", "--fn", "document.querySelector('.timer-panel').inert");
   check("document.querySelector('.modal[data-open]') && smokeElement('.timer-panel').inert", "Escape collapses timers without closing the recipe dialog");
   browser("click", '[aria-label="Close dialog"]');
   check("document.querySelector('.topbar .timer-toggle').textContent.includes('Quick pasta')", "timer returns to app header after closing dialog");

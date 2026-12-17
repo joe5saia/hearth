@@ -16,8 +16,17 @@ const screenshot = (name: string) => {
   settle();
   browser("screenshot", resolve(`.amp/in/artifacts/${name}.png`));
 };
-const openSetup = () => {
+// The kit's menu takes pointer input once it has placed itself, a frame or two after opening.
+const openMenu = () => {
   browser("click", '[aria-label="Page options"]');
+  browser("wait", "--fn", `(() => {
+    const entry = document.querySelector('[aria-label="Use Hearth in ChatGPT"]');
+    const r = entry?.getBoundingClientRect();
+    return !!r && entry.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+  })()`);
+};
+const openSetup = () => {
+  openMenu();
   browser("click", '[aria-label="Use Hearth in ChatGPT"]');
 };
 
@@ -29,7 +38,7 @@ try {
     browser("set", "viewport", String(width), String(height), "2");
     settle();
     check("document.documentElement.scrollWidth <= innerWidth", `header fits at ${width}px`);
-    browser("click", '[aria-label="Page options"]');
+    openMenu();
     check("(() => { const r = document.querySelector('[aria-label=\"Use Hearth in ChatGPT\"]').getBoundingClientRect(); return r.width >= 44 && r.height >= 44 && r.right <= innerWidth; })()", `ChatGPT menu entry has a visible 44px target at ${width}px`);
     browser("click", '[aria-label="Use Hearth in ChatGPT"]');
     browser("wait", '.modal[data-open] .chatgpt-setup');
@@ -58,6 +67,7 @@ try {
   check("document.querySelector('.modal[data-open]').scrollWidth <= document.querySelector('.modal[data-open]').clientWidth", "expanded setup and endpoint fit narrow layout");
   screenshot("hearth-chatgpt-update");
   browser("press", "Escape");
+  browser("wait", "--fn", "!document.querySelector('.modal')");
   openSetup();
   browser("click", '[aria-label="Close dialog"]');
   check("!document.querySelector('.modal[data-open]')", "close button dismisses dialog");
