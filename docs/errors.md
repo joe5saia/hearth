@@ -33,7 +33,9 @@ failure, not silently replace expected-error translation.
 
 Use the existing contracts rather than introducing a second error framework:
 
-- Household API failures retain `{ error: string }` and established statuses. The
+- Household API failures retain `{ error: string }` and established statuses. Each is
+  declared once in `src/household-api.ts`; `toPublicFailure` maps tagged household errors
+  to them for the website and MCP alike, so both use the same wording. The
   observation wrapper supplies `X-Hearth-Request-Id` for request correlation and
   `X-Hearth-Trace-Id` for tracing. Telemetry, assets, and authentication responses
   retain their existing formats.
@@ -42,7 +44,9 @@ Use the existing contracts rather than introducing a second error framework:
   available request correlation. Do not invent error fields the SDK contract lacks.
 - OAuth, Access, and MCP protocol rejection responses follow their owning protocol.
 - Browser failures distinguish input rejection, unavailable reads, uncertain writes,
-  and failed refreshes. Do not expose arbitrary exception text from dependencies.
+  and failed refreshes. The client decodes a failure the server explains into `ApiError`
+  with its status and message, and anything else into `ApiUnavailable`. Do not expose
+  arbitrary exception text from dependencies.
 
 Carry safe diagnostic facts in existing tagged errors, typed results, and telemetry:
 operation, classified reason, known domain IDs where appropriate, and correlation.

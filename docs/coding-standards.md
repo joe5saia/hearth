@@ -2,8 +2,8 @@
 
 Adapted from [cf-workflow-pool coding standards](https://github.com/dmmulroy/cf-workflow-pool/blob/main/docs/coding-standards.md)
 for Hearth's TypeScript, Effect UI, D1, and Cloudflare Workers architecture.
-The source project's monorepo, Effect HTTP API/OpenAPI generation, Option-only
-representation, and Durable Object service conventions do not apply to this app.
+The source project's monorepo, OpenAPI generation, Option-only representation, and
+Durable Object service conventions do not apply to this app.
 
 ## Ownership and composition
 
@@ -20,9 +20,26 @@ representation, and Durable Object service conventions do not apply to this app.
   ongoing events and Mounts for DOM work tied to an element's lifetime. Provide the
   services a component needs at its composition root. The hash router owns browser
   history; only saved state belongs in `src/navigation.ts`.
+- `src/household-api.ts` declares the household API once with `HttpApi`: paths, methods,
+  request and response schemas, the writes that carry `expectedRevision`, headers, and each
+  public failure with its status and `{ error }` body. The Worker serves it with
+  `HttpApiBuilder` in `src/household-http.ts`, and the browser calls it through
+  `HttpApiClient` in `src/api.ts`. Change a route or a body there, never as a path string
+  or a hand-written type in one consumer. Input schemas that both the website and MCP
+  accept live in `src/domain.ts`, and `toPublicFailure` gives both transports one wording.
+- The browser holds household data in the `HouseholdQuery` cache (`src/ui/Household.ts`).
+  Writes go through the queued `Write` Command with optimistic patches and wait for their
+  refetch; do not keep a second copy of the household in a Model or guard reads by hand.
+- Use the kit (`effect/ui/kit`) for toasts, menus, dialogs and dismissal, styled with
+  Hearth's own classes. A new form validates with `Validation` from `effect/ui`, mirroring
+  the server's schema, and draws its fields with the kit's `Form` and `Field`, as the
+  Collection editor does; the error shows under its field. Keep native `<select>` and date
+  inputs, and the long-press shopping reorder, because they serve touch better than the
+  kit's replacements.
 - `src/server.ts` and `src/mcp-worker.ts` are separate transport/authentication
-  composition roots. Share household operations through `recipes.ts`, `groceries.ts`,
-  `household.ts`, and matching modules; do not route one Worker through the other's
+  composition roots. Both verify Cloudflare Access with `verifyAccess` in `src/access.ts`.
+  Share household operations through `recipes.ts`, `groceries.ts`, `household.ts`, and
+  matching modules; do not route one Worker through the other's
   entrypoint or duplicate its persistence/validation logic.
 - Keep request, storage, vendor, and browser adapters beside their owning boundary.
   Inner operations receive meaningful parsed values. Do not create packages, Layers,
@@ -94,6 +111,8 @@ Read [error design](errors.md) before changing errors, rendered failure messages
 HTTP statuses, retry guidance, or failure telemetry.
 
 Server code follows the project Effect skill (`.agents/skills/effect`): `Schema.TaggedError` errors,
+request bodies read with `readBounded` from `src/request-body.ts`, work past the response run with
+`background` from `observability.ts` so it exports with its request, JWTs verified with `effect/jose`,
 `Effect.fn("domain.operation")` operations, stored rows decoded with `decodeStored` in `storage.ts`,
 outgoing HTTP through `HttpClient` wrapped in `privateHttp` from `observability.ts` (no client spans,
 trace headers, or automatic redirects), and `effect/Cache` for run-local deduplication. Mark a known gap
@@ -111,8 +130,9 @@ Rules:
 - `schema`: a Zod schema in `src/` that should be an Effect Schema.
 
 This project's conventions above take precedence over the skill, so these are not gaps: no
-`Context.Service`/Layer wrappers for household modules, Worker `env` bindings instead of `Config`, Zod
-in `tools/` and `tests/`, and Promise-based adapters at browser API boundaries.
+`Context.Service`/Layer wrappers for household storage modules, Worker `env` bindings instead of
+`Config`, and Zod in `tools/` and `tests/`. Browser I/O is Effect: requests fail with the tagged
+`ApiError` or `ApiUnavailable`, never a thrown exception.
 
 ## Public contracts and documentation
 
@@ -153,11 +173,12 @@ required relationship or derived value; a one-time backfill alone is insufficien
 
 Floating menus, dropdowns, pickers, and suggestion lists close when the user presses or
 taps anywhere outside them, presses Escape, or moves focus elsewhere — outside presses
-behave like Escape. A `<details>` menu opts in with `data-dismiss`; `src/dismiss.ts` owns
-the behavior app-wide, so do not add per-component outside-click or Escape handlers to
-those menus. Escape returns focus to the menu's summary; an outside press leaves focus
-where the user put it. State-driven popups that are not `<details>`, such as ingredient
-grocery matches, follow the same rule with a document `pointerdown` listener active only
+behave like Escape. The kit's dismissal stack owns this, shared with dialogs, so Escape
+closes only the innermost layer: use the kit's `Menu` for a list of actions, and mount
+`DismissDisclosure` from `src/ui/Disclosure.ts` on a floating `<details>` panel. Do not add
+per-component outside-click or Escape handlers to those menus. Escape returns focus to the
+menu's trigger or summary; an outside press leaves focus where the user put it.
+State-driven popups that are not `<details>`, such as ingredient grocery matches, follow the same rule with a document `pointerdown` listener active only
 while open. Inline disclosures that push content down (recipe details, Groceries
 sections, timer creation) and side panels used alongside other work (kitchen timers) are
 not menus and stay open until the user collapses them.
