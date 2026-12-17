@@ -1,6 +1,8 @@
 import { afterEach, beforeAll, beforeEach, expect, it } from "vitest";
 import { convertV4MiniflareOptions, type V4WorkerdStructuredLog } from "miniflare";
 import { TestWorker as Miniflare } from "./fixtures/test-worker";
+import { sentrySink } from "./fixtures/sentry";
+import { sentryMaps } from "../tools/sentry-maps";
 import { rolldown } from "rolldown";
 import { readFile, readdir } from "node:fs/promises";
 import { Schema } from "effect";
@@ -28,6 +30,8 @@ let worker: Miniflare;
 
 let script: string;
 
+let debugId: string;
+
 const events: (typeof Event.Type)[] = [];
 
 const traces: (typeof Span.Type)[] = [];
@@ -40,18 +44,26 @@ let ingestionStatus = 200;
 
 let partialFailure = false;
 
-function options(sampleRate = "1", token = "disposable-ingestion-fixture") {
+let sentry = sentrySink();
+
+function options(
+  sampleRate = "1",
+  token = "disposable-ingestion-fixture",
+  dsn = "https://local@sentry.test/1",
+) {
   return convertV4MiniflareOptions({
     handleStructuredLogs: (log) => logs.push(log),
     workers: [
       {
         name: "observability-smoke",
         modules: true,
+        scriptPath: "server.js",
         script,
         compatibilityDate: "2026-09-08",
         d1Databases: ["DB"],
         bindings: {
           LOCAL_DEV: "true",
+          SENTRY_DSN: dsn,
           AXIOM_TOKEN: token,
           AXIOM_TRACES_DATASET: "smoke-traces",
           AXIOM_EVENTS_DATASET: "smoke-events",
@@ -61,6 +73,19 @@ function options(sampleRate = "1", token = "disposable-ingestion-fixture") {
         },
         outboundService: async (request) => {
           const url = new URL(request.url);
+
+          if (url.hostname === "sentry.test") {
+            expect(url.pathname).toBe("/api/1/envelope/");
+
+            for (const header of ["authorization", "cookie", "traceparent", "baggage", "sentry-trace"])
+              expect(request.headers.has(header)).toBe(false);
+            const body = await request.text();
+            payloads.push(body);
+            sentry.receive(body);
+
+            return Response.json({}, { status: ingestionStatus });
+          }
+
           expect(["api.axiom.co", "us-east-1.aws.edge.axiom.co"]).toContain(url.hostname);
           expect(request.headers.get("Authorization")).toBe("Bearer disposable-ingestion-fixture");
           const body = await request.text();
@@ -92,15 +117,18 @@ function options(sampleRate = "1", token = "disposable-ingestion-fixture") {
 
 beforeAll(async () => {
   const bundle = await rolldown({ input: "src/server.ts", platform: "browser" });
-  const output = await bundle.generate({ format: "esm" });
+  const output = await bundle.generate({ format: "esm", ...sentryMaps("website", true) });
   await bundle.close();
   const entry = output.output.find((item) => item.type === "chunk" && item.isEntry);
 
-  if (!entry || entry.type !== "chunk") throw new Error("Missing Worker bundle");
+  if (!entry || entry.type !== "chunk" || !entry.map?.debugId)
+    throw new Error("Missing Worker bundle or source map");
+  debugId = entry.map.debugId;
   script = entry.code;
 }, 30000);
 
 beforeEach(async () => {
+  sentry = sentrySink();
   events.length = traces.length = payloads.length = logs.length = 0;
   ingestionStatus = 200;
   partialFailure = false;
@@ -172,6 +200,31 @@ it("exports correlated request, D1 and decode spans without household content", 
   if (!household) throw new Error("Missing household.load span");
   expect(household.parentSpanId).toBe(api.spanId);
   expect(requestSpans.find((s) => s.name === "db.call")?.parentSpanId).toBe(household.spanId);
+  await expect
+    .poll(() => sentry.payloads("span"))
+    .toContainEqual(
+      expect.objectContaining({
+        items: expect.arrayContaining([
+          expect.objectContaining({
+            name: "GET household",
+            trace_id: traceId,
+            span_id: root.spanId,
+            is_segment: true,
+          }),
+          expect.objectContaining({ name: "db.call", trace_id: traceId, parent_span_id: household.spanId }),
+        ]),
+      }),
+    );
+  await expect
+    .poll(() => sentry.payloads("log"))
+    .toContainEqual(
+      expect.objectContaining({
+        items: expect.arrayContaining([
+          expect.objectContaining({ body: "server_request", trace_id: traceId }),
+        ]),
+      }),
+    );
+  expect(sentry.payloads("event")).toHaveLength(0);
   expect(events.find((e) => e.requestId === requestId && e.event === "database_call")).toMatchObject({
     operation: "household",
     batchSize: 8,
@@ -194,6 +247,46 @@ it("exports correlated request, D1 and decode spans without household content", 
   expect(payloads.join("\n")).not.toContain("PRIVATE-COOKIE-NEVER-EXPORT");
   expect(payloads.join("\n")).not.toContain("SELECT");
   expect(payloads.join("\n")).not.toContain("disposable-ingestion-fixture");
+});
+
+it("keeps simultaneous unsampled failures separate even without Axiom", async () => {
+  await worker.setOptions(options("0", ""));
+  await (await worker.getD1Database("DB")).prepare("DROP TABLE recipes").run();
+  const operations = [crypto.randomUUID(), crypto.randomUUID()];
+
+  const responses = await Promise.all(
+    operations.map((id) =>
+      worker.dispatchFetch("https://hearth.test/api/household", {
+        headers: {
+          "X-Hearth-Operation-Id": id,
+          baggage: "PRIVATE-BAGGAGE",
+          "sentry-trace": "a".repeat(32) + "-" + "b".repeat(16) + "-1",
+        },
+      }),
+    ),
+  );
+
+  await expect.poll(() => sentry.payloads("event")).toHaveLength(2);
+
+  for (const [index, response] of responses.entries()) {
+    expect(response.status).toBe(500);
+    expect(sentry.payloads("event")).toContainEqual(
+      expect.objectContaining({
+        tags: expect.objectContaining({
+          request_id: response.headers.get("X-Hearth-Request-Id"),
+          operation_id: operations[index],
+        }),
+        contexts: expect.objectContaining({
+          trace: expect.objectContaining({ trace_id: response.headers.get("X-Hearth-Trace-Id") }),
+        }),
+      }),
+    );
+  }
+
+  expect(sentry.payloads("span")).toHaveLength(0);
+  expect(events).toHaveLength(0);
+  expect(payloads.join("\n")).not.toContain("PRIVATE-BAGGAGE");
+  expect(payloads.join("\n")).not.toContain("a".repeat(32));
 });
 
 it("classifies mapped application failures and preserves unsampled request counts", async () => {
@@ -219,6 +312,9 @@ it("classifies mapped application failures and preserves unsampled request count
     outcome: "rejected",
   });
   expect(traces.some((s) => s.traceId === response.headers.get("X-Hearth-Trace-Id"))).toBe(false);
+  await expect.poll(() => sentry.payloads("trace_metric")).toHaveLength(1);
+  expect(sentry.payloads("span")).toHaveLength(0);
+  expect(sentry.payloads("event")).toHaveLength(0);
   expect(payloads.join("\n")).not.toContain("private-id-never-export");
 });
 
@@ -253,7 +349,7 @@ it("keeps D1 persistence working when ingestion fails and when credentials are a
     )
     .toBe(true);
   ingestionStatus = 200;
-  await worker.setOptions(options("1", ""));
+  await worker.setOptions(options("1", "", ""));
   const before = payloads.length;
   const read = await worker.dispatchFetch("https://hearth.test/api/household");
   expect(read.status).toBe(200);
@@ -401,7 +497,32 @@ it("records D1 failure duration without SQL or stored private data", async () =>
   expect(
     events.find((item) => item.requestId === requestId && item.event === "database_call")?.durationMs,
   ).toBeGreaterThanOrEqual(0);
+  await expect.poll(() => sentry.payloads("event")).toHaveLength(2);
+
+  for (const [response, reason] of [
+    [invalid, "StoredDataError"],
+    [failed, "StorageError"],
+  ] as const) {
+    expect(sentry.payloads("event")).toContainEqual(
+      expect.objectContaining({
+        environment: "smoke",
+        release: "smoke-version",
+        debug_meta: { images: [{ type: "sourcemap", code_file: "server.js", debug_id: debugId }] },
+        tags: expect.objectContaining({
+          runtime: "web-worker",
+          "failure.kind": reason,
+          request_id: response.headers.get("X-Hearth-Request-Id"),
+          "http.status_code": 500,
+        }),
+        contexts: expect.objectContaining({
+          trace: expect.objectContaining({ trace_id: response.headers.get("X-Hearth-Trace-Id") }),
+        }),
+      }),
+    );
+  }
+
   expect(payloads.join("\n")).not.toContain("PRIVATE-CORRUPT-DATA");
+  expect(payloads.join("\n")).not.toContain("Private content");
   expect(payloads.join("\n")).not.toContain("INSERT INTO");
 });
 

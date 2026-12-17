@@ -184,7 +184,7 @@ export const matchGroceries = Effect.fn("matching.run")(function* (
     return result.report;
   }).pipe(
     Effect.tapError((error) =>
-      record("matching_failure", { reason: matchingFailureReason(error), outcome: "error" }),
+      record("matching_failure", { reason: matchingFailureReason(error), outcome: "error" }, error),
     ),
     Effect.tapError((error) =>
       Effect.sync(() => {

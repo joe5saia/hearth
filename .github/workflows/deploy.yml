@@ -42,8 +42,17 @@ jobs:
           AXIOM_TRACES_DATASET: ${{ vars.AXIOM_TRACES_DATASET }}
           AXIOM_REGION: ${{ vars.AXIOM_REGION }}
           TELEMETRY_TRACE_SAMPLE_RATE: ${{ vars.TELEMETRY_TRACE_SAMPLE_RATE }}
+          SENTRY_WEB_DSN: ${{ vars.SENTRY_WEB_DSN }}
+          SENTRY_MCP_DSN: ${{ vars.SENTRY_MCP_DSN }}
       - name: Production MCP smoke check
         run: npx task mcp:smoke
+      - name: Publish Sentry release and private source maps
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_WEB_DSN: ${{ vars.SENTRY_WEB_DSN }}
+          SENTRY_MCP_DSN: ${{ vars.SENTRY_MCP_DSN }}
+        run: |
+          if [ -n "$SENTRY_AUTH_TOKEN" ]; then npx task sentry:upload; fi
       - name: Build ChatGPT and portable plugin archives
         run: npx task plugin:build -- --require-web --version "1.0.${GITHUB_RUN_NUMBER}"
       - name: Publish complete plugin release

@@ -9,6 +9,7 @@ import { rolldown } from "rolldown";
 import { Schema } from "effect";
 import { dateKey, HouseholdSchema, IdSchema } from "../src/domain.ts";
 import { BrowserEventSchema } from "../src/telemetry-contract.ts";
+import { sentrySink } from "../tests/fixtures/sentry.ts";
 
 // A real built SPA, Worker, D1 and ingestion protocol; faults occur at the HTTP boundary.
 const run = promisify(execFile);
@@ -50,6 +51,13 @@ const session = `telemetry-${process.pid}`;
 const browser = async (...args: string[]) => (await run("agent-browser", ["--session", session, ...args], { timeout: 90000 })).stdout.trim();
 const events: (typeof ExportEventSchema.Type)[] = [];
 const payloads: string[] = [];
+const sentry = sentrySink();
+const browserIssues = () => Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
+  tags: Schema.Record(Schema.String, Schema.Union([Schema.String, Schema.Number])),
+  contexts: Schema.Struct({ trace: Schema.Struct({ trace_id: Schema.String }) }),
+  breadcrumbs: Schema.Array(Schema.Struct({ category: Schema.String })),
+  debug_meta: Schema.optional(Schema.Struct({ images: Schema.Array(Schema.Struct({ code_file: Schema.String, debug_id: Schema.String })) })),
+})))(sentry.payloads("event"));
 let failWrite: string | undefined;
 let failRefresh = false;
 let failNetwork = false;
@@ -124,6 +132,16 @@ const worker = new Miniflare(convertV4MiniflareOptions({ workers: [{
 const server = createServer(async (request, response) => {
   try {
     const path = new URL(request.url ?? "/", "http://localhost").pathname;
+    if (path === "/__sentry") {
+      assert(!request.headers.cookie && !request.headers.referer && !request.headers.authorization);
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const body = Buffer.concat(chunks).toString();
+      payloads.push(body);
+      sentry.receive(body);
+      response.writeHead(ingestionStatus).end("{}");
+      return;
+    }
     if (path.startsWith("/api/") || path.startsWith("/photos/upload-")) {
       const chunks: Buffer[] = [];
       for await (const chunk of request) chunks.push(chunk);
@@ -152,8 +170,9 @@ const server = createServer(async (request, response) => {
       response.end(Buffer.from(await result.arrayBuffer()));
       return;
     }
-    const file = resolve("dist", path === "/" ? "index.html" : `.${path}`);
-    assert(file.startsWith(resolve("dist") + "/"));
+    const dist = resolve(".amp/in/telemetry/dist");
+    const file = resolve(dist, path === "/" ? "index.html" : `.${path}`);
+    assert(file.startsWith(dist + "/"));
     const mime: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2", ".svg": "image/svg+xml", ".jpg": "image/jpeg", ".png": "image/png" };
     response.writeHead(200, { "Content-Type": mime[extname(file)] ?? "application/octet-stream" });
     response.end(await readFile(file));
@@ -231,6 +250,7 @@ try {
   assert(events.some(event => event.event === "server_request" && event.traceId === request.relatedTraceId && event.requestId === request.relatedRequestId));
   assert(events.some(event => event.event === "browser_household" && event.initial === true && event.bytes !== undefined && event.bytes > 1000 && event.outcome === "success"));
   console.log("PASS browser→write→refresh correlation, initial payload/download/decode measurements and D1 persistence");
+  assert.equal(browserIssues().length, 0, "a successful save is not a Sentry issue");
   failWrite = "/api/shopping-items";
   await submitExtra("Private rejected extra");
   await waitFor(() => events.some(event => event.event === "browser_mutation" && event.outcome === "error" && event.acknowledged === false), "rejected write is not reported as acknowledged");
@@ -248,6 +268,14 @@ try {
   await submitExtra("Private saved decode failure");
   await waitFor(() => events.some(event => event.event === "browser_household" && event.reason === "decode_error"), "invalid household response is reported separately from HTTP failure");
   assert(await savedExtra("Private saved decode failure"));
+  await waitFor(() => browserIssues().some(issue => issue.tags["failure.kind"] === "decode_error"), "Sentry captured the invalid household");
+  const issues = browserIssues();
+  assert.deepEqual(issues.map(issue => issue.tags["failure.kind"]).sort(), ["decode_error", "http_5xx", "http_5xx", "network_error"]);
+  const decode = issues.find(issue => issue.tags["failure.kind"] === "decode_error");
+  assert(decode?.tags.runtime === "browser" && decode.breadcrumbs.some(item => item.category === "browser_mutation"));
+  assert(!(await readdir(".amp/in/telemetry/dist/assets")).some(file => file.endsWith(".map")));
+  assert(events.some(event => event.event === "server_request" && event.requestId === decode.tags.request_id && event.operationId === decode.tags.operation_id && event.traceId === decode.contexts.trace.trace_id));
+  console.log("PASS Sentry issues share the Worker request, operation and trace; no duplicate decode incident for HTTP failures");
   // List membership is the plan row's "Remove … from this list" button; Add an item's "Use existing" puts it back.
   const removeMember = JSON.stringify(`[aria-label=${JSON.stringify(`Remove ${member} from this list`)}]`);
   const membership = async () => JSON.parse(await browser("eval", `!!document.querySelector(${removeMember})`));
@@ -275,7 +303,15 @@ try {
   await waitFor(() => events.some(event => event.event === "browser_shopping_save" && event.outcome === "saved_refresh_failed" && event.acknowledged === true), "shopping refresh failure preserves acknowledged state");
   await browser("wait", "--fn", "!document.querySelector('.shopping-save-status')");
   assert.equal(await membership(), true);
-  await browser("eval", "window.dispatchEvent(new ErrorEvent('error', {message:'PRIVATE-ERROR-NEVER-EXPORT', filename:'https://private.example/path'})); window.dispatchEvent(new PromiseRejectionEvent('unhandledrejection', {promise:Promise.resolve(),reason:new Error('PRIVATE-REJECTION-NEVER-EXPORT')})); const start=performance.now();while(performance.now()-start<100){}; true");
+  await browser("eval", `(() => {
+    const error = new Error('PRIVATE-ERROR-NEVER-EXPORT');
+    const bundle = document.querySelector('script[type=module]').src;
+    error.stack = 'Error: ' + error.message + '\\n    at secretName (' + bundle + ':1:100)\\n    at https://private.example/path:3:4';
+    window.dispatchEvent(new ErrorEvent('error', {error, message:error.message, filename:'https://private.example/path'}));
+    window.dispatchEvent(new PromiseRejectionEvent('unhandledrejection', {promise:Promise.resolve(),reason:new Error('PRIVATE-REJECTION-NEVER-EXPORT')}));
+    window.dispatchEvent(new PromiseRejectionEvent('unhandledrejection', {promise:Promise.resolve(),reason:new DOMException('Cancelled', 'AbortError')}));
+    const start=performance.now();while(performance.now()-start<100){}; return true;
+  })()`);
   await browser("click", 'aside nav a[href="#/recipes"]');
   await waitFor(() => events.some(event => event.event === "browser_frames" && event.page === "recipes" && event.phase === "navigation"), "recipe browsing attributed to the new page");
   await browser("open", `${url}/#/plan`);
@@ -288,6 +324,12 @@ try {
   await browser("tab", "new", "--label", "background", "about:blank");
   await waitFor(() => ["LCP", "INP", "CLS"].every(metric => events.some(event => event.event === "browser_vital" && event.metric === metric)), "LCP/INP/CLS finalize and beacon on a real tab visibility change");
   await browser("tab", "t1");
+  for (const reason of ["script_error", "unhandled_rejection"]) assert.equal(browserIssues().filter(issue => issue.tags["failure.kind"] === reason).length, 1);
+  const image = browserIssues().find(issue => issue.tags["failure.kind"] === "script_error")?.debug_meta?.images[0];
+  assert(image && /^index-[\w-]{8}\.js$/.test(image.code_file));
+  const map = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ debugId: Schema.String })))(await readFile(`.amp/in/telemetry/browser/${image.code_file}.map`, "utf8"));
+  assert.equal(image.debug_id, map.debugId);
+  assert(!/Private |sample-list|127\.0\.0\.1|secretName/.test(JSON.stringify(sentry.payloads("event"))));
   assert(!payloads.join("\n").includes(privateName));
   for (const secret of ["PRIVATE-ERROR-NEVER-EXPORT", "PRIVATE-REJECTION-NEVER-EXPORT", "PRIVATE-INVALID-HOUSEHOLD", "private.example", "disposable-browser-ingestion"]) assert(!payloads.join("\n").includes(secret));
   console.log("PASS no user content, error text, URLs or ingestion token in exported payloads");
@@ -317,7 +359,19 @@ try {
   await browser("wait", "--fn", "(() => { const input = document.querySelector('.extra-form input'); return input instanceof HTMLInputElement && input.value === '' && document.querySelector('.shopping-panel')?.textContent?.includes('Private disabled telemetry success'); })()");
   await new Promise(resolve => setTimeout(resolve, 6000));
   assert.equal(events.filter(event => String(event.event).startsWith("browser_")).length, before);
-  console.log("PASS disabled ingestion negotiation suppresses browser exports without blocking saves");
+  console.log("PASS disabled Axiom negotiation suppresses browser measurements without blocking saves");
+  await browser("set", "viewport", "1280", "900", "2");
+  await browser("open", `${url}/#/recipes`);
+  await browser("wait", ".recipe-list");
+  await browser("click", '[aria-label="Page options"]');
+  await browser("wait", ".page-options-menu [role=menuitem]");
+  await browser("find", "role", "menuitem", "click", "--name", "File a ticket", "--exact");
+  await browser("wait", ".feedback-form textarea");
+  await browser("fill", ".feedback-form textarea", "PRIVATE-FEEDBACK-NEVER-EXPORT");
+  await browser("find", "role", "button", "click", "--name", "Send ticket", "--exact");
+  await browser("wait", ".feedback-form [role=alert]");
+  await waitFor(() => browserIssues().some(issue => issue.tags.operation === "feedback" && issue.tags.status === 503 && issue.tags.request_id), "Sentry receives feedback failure even when Axiom is disabled");
+  assert(!payloads.join("\n").includes("PRIVATE-FEEDBACK-NEVER-EXPORT"));
   console.log(`Telemetry browser E2E passed; household data was disposable; ingestion ${live ? "was live before local outage/disabled phases" : "receivers were disposable"}.`);
 } finally {
   await browser("close");

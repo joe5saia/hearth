@@ -159,8 +159,32 @@ tasks:
   telemetry:smoke:
     desc: Built-SPA browser E2E with disposable Worker/D1 (optional -- --live sends validation data to Axiom; requires authorization and agent-browser)
     cmds:
-      - task: build
+      - npm run build -- --mode sentry-smoke --outDir .amp/in/telemetry/dist --emptyOutDir
       - node tools/telemetry-smoke.ts {{.CLI_ARGS}}
+  sentry:upload:
+    desc: Publish the production release and private source maps after deploy and smoke checks
+    env:
+      SENTRY_CLI_NO_TELEMETRY: "1"
+      SENTRY_ORG: saiaai
+    cmds:
+      - |
+        set -e
+        if [ -z "$SENTRY_WEB_DSN$SENTRY_MCP_DSN" ]; then exit 0; fi
+        release="saiaai/${GITHUB_SHA:?Expected the deployed commit}"
+        set --
+        if [ -n "$SENTRY_WEB_DSN" ]; then set -- "$@" --project hearth-web; fi
+        if [ -n "$SENTRY_MCP_DSN" ]; then set -- "$@" --project hearth-mcp; fi
+        npx sentry release create "$release" "$@" --ref "$GITHUB_SHA" --url "https://github.com/joe5saia/hearth/commit/$GITHUB_SHA"
+        npx sentry release set-commits "$release" --commit "joe5saia/hearth@$GITHUB_SHA"
+        if [ -n "$SENTRY_WEB_DSN" ]; then
+          SENTRY_PROJECT=hearth-web npx sentry sourcemaps upload --no-rewrite .amp/in/sentry/browser
+          SENTRY_PROJECT=hearth-web npx sentry sourcemaps upload --no-rewrite .amp/in/sentry/website
+        fi
+        if [ -n "$SENTRY_MCP_DSN" ]; then
+          SENTRY_PROJECT=hearth-mcp npx sentry sourcemaps upload --no-rewrite .amp/in/sentry/mcp
+        fi
+        npx sentry release finalize "$release"
+        npx sentry release deploy "$release" production
   timers:smoke:
     desc: Browser E2E with a real one-minute expiry (requires agent-browser and running local dev; optional -- local URL)
     cmds: ["node tools/timers-smoke.ts {{.CLI_ARGS}}"]
@@ -194,6 +218,7 @@ tasks:
     desc: Compare the built website with the golden household journeys (run ui:golden:setup first)
     env:
       GITHUB_SHA: golden
+      SENTRY_WEB_DSN: ""
       HEARTH_RECORD_GOLDEN: '{{.RECORD | default "0"}}'
     cmds:
       - npm run build -- --outDir .amp/in/golden/dist --emptyOutDir

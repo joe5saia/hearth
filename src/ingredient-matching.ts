@@ -66,12 +66,16 @@ const runModel = Effect.fn("ai.model", { captureStackTrace: false })(function* (
       orElse: () => Effect.fail(new MatchingError({ reason: "timeout" })),
     }),
     Effect.tapError((error) =>
-      record("model_failure", {
-        model,
-        reason: error.reason,
-        outcome: "error",
-        durationMs: performance.now() - started,
-      }),
+      record(
+        "model_failure",
+        {
+          model,
+          reason: error.reason,
+          outcome: "error",
+          durationMs: performance.now() - started,
+        },
+        error,
+      ),
     ),
   );
 

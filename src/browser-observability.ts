@@ -1,4 +1,5 @@
 import { onCLS, onFCP, onINP, onLCP, onTTFB, type Metric } from "web-vitals";
+import { reportBrowser, startSentry } from "./browser-sentry";
 import { device } from "./device";
 import { readRoute, type Route } from "./navigation";
 import { apiOperation, type BrowserEvent, type BrowserMeasurement } from "./telemetry-contract";
@@ -114,11 +115,23 @@ export function browserOperation(path: string) {
   return operation === "assets" || operation === "telemetry" ? "unknown" : operation;
 }
 
-/** Buffers at most 80 typed measurements; never supply household content or exception text. */
-export function browserEvent(event: BrowserEvent["event"], fields: BrowserMeasurement = {}) {
-  if (enabled === false || queue.length >= 80) return;
+/** Axiom buffers at most 80 measurements. Only the Sentry adapter sees an Error, for code locations. */
+export function browserEvent(event: BrowserEvent["event"], fields: BrowserMeasurement = {}, error?: Error) {
+  const measurement: BrowserEvent = {
+    event,
+    ...screen,
+    ui: device,
+    device: innerWidth < 768 ? "narrow" : "wide",
+    ...fields,
+  };
 
-  queue.push({ event, ...screen, ui: device, device: innerWidth < 768 ? "narrow" : "wide", ...fields });
+  if (enabled !== false && queue.length < 80) queue.push(measurement);
+
+  try {
+    reportBrowser(measurement, error);
+  } catch {
+    // Reporting must not turn a successful write into an uncertain one.
+  }
 }
 
 /** Applies server telemetry opt-in and returns validated response correlation for a generated operation ID. */
@@ -162,6 +175,8 @@ async function flush(hidden = false) {
 
 /** Installs page-lifetime listeners and best-effort flushing; call once at browser startup. */
 export function initializeBrowserTelemetry() {
+  startSentry();
+
   const vital = (metric: Metric) =>
     browserEvent("browser_vital", {
       metric: metric.name,
@@ -178,14 +193,22 @@ export function initializeBrowserTelemetry() {
   window.addEventListener(
     "error",
     (event) =>
-      browserEvent("browser_error", {
-        reason: event instanceof ErrorEvent ? "script_error" : "resource_error",
-        outcome: "error",
-      }),
+      browserEvent(
+        "browser_error",
+        {
+          reason: event instanceof ErrorEvent ? "script_error" : "resource_error",
+          outcome: "error",
+        },
+        event instanceof ErrorEvent && event.error instanceof Error ? event.error : undefined,
+      ),
     true,
   );
-  window.addEventListener("unhandledrejection", () =>
-    browserEvent("browser_error", { reason: "unhandled_rejection", outcome: "error" }),
+  window.addEventListener("unhandledrejection", (event) =>
+    browserEvent(
+      "browser_error",
+      { reason: "unhandled_rejection", outcome: "error" },
+      event.reason instanceof Error ? event.reason : undefined,
+    ),
   );
 
   if (PerformanceObserver.supportedEntryTypes.includes("longtask")) {

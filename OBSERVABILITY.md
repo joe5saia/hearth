@@ -1,6 +1,32 @@
-# Performance monitoring and tracing with Axiom
+# Observing Hearth with Sentry and Axiom
 
-## Goal and rollout plan
+Use Sentry to find new failures, group them by release and follow a request through Effect. Use Axiom for the full record of browser timings, save acknowledgements, refreshes and database measurements. Both exporters use Hearth's existing IDs. A Sentry outage does not disable Axiom, and neither service has to accept an event for a save to succeed.
+
+## Sentry coverage
+
+| Project      | `runtime`    | What to look for                                                                                                                                                                                                              |
+| ------------ | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `hearth-web` | `browser`    | Script and resource errors, unhandled rejections, Effect UI mount failures, unreadable household responses, online network errors and HTTP 5xx. The last 30 navigation, request and save breadcrumbs accompany failures only. |
+| `hearth-web` | `web-worker` | HTTP 5xx, storage and decode failures, authentication infrastructure failures, feedback delivery, partial model failures and background work.                                                                                 |
+| `hearth-mcp` | `mcp-worker` | OAuth and HTTP failures, server-side tool errors even under HTTP 200, and webhook delivery failures, including the scheduled retry.                                                                                           |
+
+Start with `runtime`, `failure.kind`, `tool` and `release`. A browser error and a server error can describe the same request. Match `request_id` to Axiom's `requestId` or follow the shared trace ID. For a save followed by a failed refresh, search `operation_id` as `operationId` in Axiom and `relatedOperationId` on browser events. The two requests have different trace IDs. A failed refresh alone does not mean the write failed.
+
+The Workers export a single issue per failing observation plus classified logs, metrics and the sampled Effect span tree. The exporter reuses Effect's parentage, span budget and `TELEMETRY_TRACE_SAMPLE_RATE`; setting it to zero leaves issues, logs and metrics enabled. It skips routine assets, telemetry uploads and idle cron runs. Expected validation failures, conflicts, denied credentials and cancellations do not open issues. Webhook retries appear in logs; abandoned or exhausted deliveries open issues.
+
+The SDKs have no automatic request, console, DOM, user, session, profiling or replay integrations. Only recognized bundle names and numeric code positions survive stack parsing. Exception text, function names, URLs, headers, SQL, MCP arguments, model input/output and household content stay out of events. The browser sends errors directly to the public ingest endpoint without cookies or referrer. As with any direct browser request, the receiver sees the network address. Enable IP scrubbing in Sentry before turning it on. Worker exports use the same bounded, redirect-free HTTP policy as other private calls.
+
+### Activation and verification
+
+1. Create the two JavaScript projects above in `saiaai`, connect the `joe5saia/hearth` GitHub repository for commit association, and restrict the web project's browser origins to the website. Keep server SDK ingestion available. Set GitHub **production environment variables** `SENTRY_WEB_DSN` and `SENTRY_MCP_DSN` to the corresponding public DSNs. A missing DSN disables that project. Never put an auth token in a DSN.
+2. Store a Sentry organization CI token with release and source map access as the **production environment secret** `SENTRY_AUTH_TOKEN`. Only the post-deploy step receives it. Without it, event capture can run, but CI skips release publication and source maps.
+3. An authorized production deployment uses the Git SHA for all three runtimes. During the build, the pinned CLI registers debug IDs and stages JS and maps outside public assets in `.amp/in/sentry/`. After the MCP smoke check, `npx task sentry:upload` links the commit, uploads those exact artifacts, finalizes the release and records its production deployment. An upload failure at this point does not roll back the Workers.
+4. Run `npx task test` and `npx task telemetry:smoke` for local wire checks. They capture real SDK envelopes with disposable receivers. The browser smoke uses a separate build and same-origin test tunnel. Even `--live` forwards only Axiom data. Dev and Cloudflare Preview modes do not enable production Sentry.
+5. After rollout, check both projects for the deployed SHA, request logs, sampled spans and metrics. Confirm a source-mapped frame on a naturally occurring issue or a separately authorized validation event. A local envelope does not prove ingestion, symbolication or notification delivery. For export failures check Worker logs for `telemetry_export_failed` with `signal: sentry`.
+
+Suggested production alerts, not provisioned by the code: notify on new or regressed issues, more than five HTTP 5xx responses (`http.server.requests`) or more than five `mcp.tool.calls` with `outcome:error` in five minutes. Review `http.server.duration`, `mcp.tool.duration`, `ai.model.duration` and the sum of `mcp.rows_read` by tool before setting latency and cost thresholds. The row count includes only D1 calls with metadata within the observation budget.
+
+## Axiom goal and rollout plan
 
 Find regressions and scaling limits before users encounter them, and distinguish an app failure from a slow database, model, import, browser, or telemetry exporter. This app is still one shared household, not a multi-tenant service. Adding users alone does not increase household cardinality; recipe/photo growth and concurrent edits are separate load dimensions.
 
@@ -69,7 +95,7 @@ Endpoints are `https://<region>.aws.edge.axiom.co/v1/ingest/<dataset>` for event
 
 References: [Axiom OTLP](https://axiom.co/docs/send-data/opentelemetry), [event ingest](https://axiom.co/docs/restapi/ingest), [regions](https://axiom.co/docs/reference/edge-deployments), [trace explorer](https://axiom.co/docs/query-data/traces).
 
-## Privacy, delivery and cost controls
+## Axiom privacy, delivery and cost controls
 
 - Only application-owned attribute names and primitive measurements are exported. Never export email/subject IDs, cookies, JWTs/OAuth codes, headers, IPs, SQL or bind values, request/response bodies, ingredient/recipe/grocery names, notes, query strings, URLs, AI prompts/output, error messages or stack traces. Span failures are replaced with fixed generic errors. Browser ingestion rejects extra fields and validates every string against a finite enum or correlation-ID pattern.
 - The browser calls authenticated, same-origin `POST /api/telemetry`; it does not contact Axiom. The endpoint checks Access, JSON content type, Origin, a streamed 16 KiB body limit, and 1–20 events per batch. It accepts no D1 writes. Its 120-batch/minute limit is **per isolate, shared by users**, not a global or per-user quota. Add platform-level abuse protection before opening access broadly; rejected requests still have request telemetry.

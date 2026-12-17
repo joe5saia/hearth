@@ -1,4 +1,4 @@
-import { Effect, Option, Ref, Schema, Tracer } from "effect";
+import { Cause, Effect, Option, Ref, Schema, Tracer } from "effect";
 import { AccessDenied, verifyAccess } from "./access";
 import { readBounded } from "./request-body";
 import type { WebsiteEnv } from "../alchemy.run";
@@ -24,11 +24,15 @@ async function photoApi(request: Request, db: D1Database, observation: Observati
         ),
       ),
       Effect.withSpan("api.operation", {}, { captureStackTrace: false }),
-      Effect.catchCause(() =>
-        record("api_failure", { reason: "internal_error", outcome: "error" }).pipe(
-          Effect.as(Response.json({ error: unexpectedFailure().error }, { status: 500 })),
-        ),
-      ),
+      Effect.catchCause((cause) => {
+        const defect = Cause.squash(cause);
+
+        return record(
+          "api_failure",
+          { reason: "internal_error", outcome: "error" },
+          defect instanceof Error ? defect : undefined,
+        ).pipe(Effect.as(Response.json({ error: unexpectedFailure().error }, { status: 500 })));
+      }),
     ),
     tracer,
     request.signal,
@@ -110,6 +114,13 @@ const authenticate = Effect.fn("auth.website")(function* (
         // Never log assertions, claims, cookies, credentials, or raw exceptions.
         // Keep dependency failures distinguishable from missing/invalid identity.
         const ray = request.headers.get("Cf-Ray");
+
+        if (denied.code === "KeySetUnavailable" || denied.reason === "missing_audience")
+          observation.event(
+            "access_unavailable",
+            { reason: denied.code ?? denied.reason, outcome: "error" },
+            denied,
+          );
         observation.event("auth_failure", { reason: denied.reason, outcome: "rejected" });
         console.warn(
           JSON.stringify({

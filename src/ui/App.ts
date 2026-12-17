@@ -1,4 +1,4 @@
-import { Effect, Layer, Schema, Stream } from "effect";
+import { Cause, Effect, Layer, Schema, Stream } from "effect";
 import { Component, Mount, UiSchema } from "effect/ui";
 import { BrowserHost, BrowserRouter, Html, HtmlCommand } from "effect/ui/html";
 import { Menu } from "effect/ui/kit";
@@ -363,8 +363,16 @@ export function mount(root: Element, device: Device) {
       }),
     ),
     Layer.launch,
-    Effect.tapCause(() =>
-      Effect.sync(() => browserEvent("browser_error", { reason: "render_error", outcome: "error" })),
+    Effect.tapCause((cause) =>
+      Effect.sync(() => {
+        if (Cause.hasInterruptsOnly(cause)) return;
+        const error = Cause.squash(cause);
+        browserEvent(
+          "browser_error",
+          { reason: "render_error", outcome: "error" },
+          error instanceof Error ? error : undefined,
+        );
+      }),
     ),
     Effect.runFork,
   );

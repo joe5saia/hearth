@@ -1,6 +1,6 @@
 import { Effect, Option, Schema } from "effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
-import { privateHttp } from "./observability";
+import { privateHttp, record } from "./observability";
 import { readBounded } from "./request-body";
 import { database, decodeStored } from "./storage";
 import { FeedbackInputSchema, FeedbackSchema, feedbackURL, type Feedback } from "./feedback-contract";
@@ -58,6 +58,9 @@ export const submitFeedback = Effect.fn("feedback.submit")(function* (
       { status: 202, headers: { "Cache-Control": "no-store" } },
     );
 
+  if (outcome !== "busy" && outcome !== "conflict")
+    yield* record("api_failure", { reason: `feedback_${outcome}`, outcome: "error" });
+
   return {
     unconnected: reply("Ticket intake isn’t connected yet. Your draft is still here.", 503),
     busy: reply("A few tickets just came in. Please try again in ten minutes.", 429),
@@ -70,10 +73,11 @@ export const submitFeedback = Effect.fn("feedback.submit")(function* (
 /** A ticket was not confirmed as queued; message says whether resending is safe. */
 export class FeedbackUnavailable extends Schema.TaggedError<FeedbackUnavailable>()("FeedbackUnavailable", {
   message: Schema.String,
+  outcome: Schema.Literals(["unconnected", "busy", "conflict", "rejected", "uncertain"]),
 }) {}
 
 /** Why a ticket was not queued; every outcome except conflict leaves a same-ID retry safe. */
-export type FeedbackOutcome = "queued" | "unconnected" | "busy" | "conflict" | "rejected" | "uncertain";
+export type FeedbackOutcome = "queued" | FeedbackUnavailable["outcome"];
 
 /**
  * Persists the immutable ticket once, then signs and delivers its exact stored envelope to the Amp intake.

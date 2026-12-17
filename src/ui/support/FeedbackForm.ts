@@ -1,6 +1,7 @@
 import { Effect, Option, Schema } from "effect";
 import { Command, Component, UiSchema } from "effect/ui";
 import { Html, HtmlCommand } from "effect/ui/html";
+import { browserEvent, browserResponse } from "../../browser-observability";
 import { FeedbackDraftSchema, FeedbackInputSchema, type FeedbackDraft } from "../../feedback-contract";
 import { icon } from "../../icons";
 import { Action, type Builder, type State } from "../State";
@@ -95,12 +96,25 @@ class Submit extends Command.Service<Submit>()("Feedback/Submit", {
         persist(submission);
         stored((storage) => storage.setItem(attemptKey, ticket.id));
 
+        const started = performance.now();
+        const request = { operation: "feedback", method: "POST", relatedOperationId: ticket.id } as const;
+        let received: Response | undefined;
+
         return yield* Effect.tryPromise(async () => {
           const response = await fetch("/api/feedback", {
             method: "POST",
             headers: { "Content-Type": "application/json", "X-Hearth-Operation-Id": ticket.id },
             body: JSON.stringify(submission),
             signal: AbortSignal.timeout(15000),
+          });
+
+          received = response;
+          browserEvent("browser_request", {
+            ...request,
+            ...browserResponse(response.headers, ticket.id),
+            status: response.status,
+            outcome: response.ok ? "success" : "error",
+            durationMs: performance.now() - started,
           });
 
           const body: unknown = await response.json();
@@ -124,7 +138,18 @@ class Submit extends Command.Service<Submit>()("Feedback/Submit", {
           }
 
           return unconfirmed(submission);
-        }).pipe(Effect.orElseSucceed(() => unconfirmed(submission)));
+        }).pipe(
+          Effect.orElseSucceed(() => {
+            if (!received)
+              browserEvent("browser_request", {
+                ...request,
+                outcome: "network_error",
+                durationMs: performance.now() - started,
+              });
+
+            return unconfirmed(submission);
+          }),
+        );
       }),
     ),
   );

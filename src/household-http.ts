@@ -65,7 +65,7 @@ const unknownPage = "That page couldn’t be found.";
 
 /** Records the expected failure, then fails with its public `{ error }` response and status. */
 export const publicFailure = (error: HouseholdError | AiUnavailable) =>
-  record("api_failure", { reason: error._tag, outcome: "error" }).pipe(
+  record("api_failure", { reason: error._tag, outcome: "error" }, error).pipe(
     Effect.andThen(Effect.fail(toPublicFailure(error))),
   );
 
@@ -166,13 +166,17 @@ const ApiBoundaryLive = Layer.succeed(ApiBoundary)((httpEffect, { endpoint, grou
       },
     ),
     // Unexpected failures stay private; the caller learns only that the state may need a refresh.
-    Effect.catchDefect(() =>
+    Effect.catchDefect((defect) =>
       Effect.flatMap(HttpServerRequest.HttpServerRequest, ({ source }) =>
         // A request the caller abandoned is recorded as such, as before the shared API.
-        record("api_failure", {
-          reason: source instanceof Request && source.signal.aborted ? "aborted" : "internal_error",
-          outcome: "error",
-        }),
+        record(
+          "api_failure",
+          {
+            reason: source instanceof Request && source.signal.aborted ? "aborted" : "internal_error",
+            outcome: "error",
+          },
+          defect instanceof Error ? defect : undefined,
+        ),
       ).pipe(Effect.andThen(Effect.fail(unexpectedFailure()))),
     ),
     Effect.withSpan("api.operation", {}, { captureStackTrace: false }),

@@ -6,6 +6,7 @@ import { Effect, Layer, Redacted } from "effect";
 import { workerRuntime } from "./cloudflare.config";
 import { publicInstallPaths } from "./src/install-assets";
 import { localImportFiles } from "./tools/production-data";
+import { sentryMaps } from "./tools/sentry-maps";
 
 // Secret bindings never enter the browser bundle. Missing credentials disable ingestion.
 const telemetry = {
@@ -110,6 +111,7 @@ export const Website = Cloudflare.Worker(
 
     return {
       main: workerRuntime.main,
+      ...(!dev && process.env.SENTRY_WEB_DSN && { build: { output: sentryMaps("website") } }),
       // Production only: the household Access gate and the public domain.
       ...(access && { access, domain: "hearth.joesaia.trade" }),
       compatibility: {
@@ -124,7 +126,13 @@ export const Website = Cloudflare.Worker(
             FEEDBACK_WEBHOOK_URL: Redacted.make(process.env.FEEDBACK_WEBHOOK_URL ?? ""),
             FEEDBACK_SIGNING_KEY: Redacted.make(process.env.FEEDBACK_SIGNING_KEY ?? ""),
           }
-        : { ...env, ...telemetry, ...hooksToken(), AI: Cloudflare.Workers.AI() },
+        : {
+            ...env,
+            ...telemetry,
+            SENTRY_DSN: process.env.SENTRY_WEB_DSN ?? "",
+            ...hooksToken(),
+            AI: Cloudflare.Workers.AI(),
+          },
     } as const;
   }),
 );
@@ -186,6 +194,7 @@ export const Mcp = Cloudflare.Worker(
 
     return {
       main: "src/mcp-worker.ts",
+      ...(process.env.SENTRY_MCP_DSN && { build: { output: sentryMaps("mcp") } }),
       domain: hostname,
       workersDev: false,
       // Retries webhook deliveries that failed or were never sent after a write.
@@ -197,6 +206,7 @@ export const Mcp = Cloudflare.Worker(
       // No Worker `access` enrollment: only /authorize belongs behind Access.
       env: {
         ...telemetry,
+        SENTRY_DSN: process.env.SENTRY_MCP_DSN ?? "",
         DB: Database,
         AI: Cloudflare.Workers.AI(),
         OAUTH_KV: McpOAuth,

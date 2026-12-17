@@ -11,7 +11,13 @@ import { recipeMcp } from "./mcp";
 import { deliverEvents } from "./events";
 import { actOnce, ticketMessage } from "./marcus-actions";
 import { consentPage } from "./mcp-consent";
-import { background, observedFetch, type TelemetryEnv } from "./observability";
+import {
+  background,
+  observedDelivery,
+  observedFetch,
+  type Observation,
+  type TelemetryEnv,
+} from "./observability";
 
 /** Current MCP Worker bindings; OAuth persistence and household storage belong to this environment. */
 export interface McpEnv extends TelemetryEnv {
@@ -72,11 +78,26 @@ const consentSubject = Effect.fn("auth.mcpConsent")(function* (request: Request,
   return household.includes(String(claims.email)) ? Option.some(claims.sub) : Option.none();
 });
 
-async function authorize(request: Request, env: McpEnv & { OAUTH_PROVIDER: OAuthHelpers }) {
+async function authorize(
+  request: Request,
+  env: McpEnv & { OAUTH_PROVIDER: OAuthHelpers },
+  observation: Observation,
+) {
   if (new URL(request.url).pathname !== "/authorize") return new Response("Not found", { status: 404 });
 
   const consenting = await Effect.runPromise(
-    consentSubject(request, env).pipe(Effect.orElseSucceed(() => Option.none<string>())),
+    consentSubject(request, env).pipe(
+      Effect.orElseSucceed((error) => {
+        if (error.code === "KeySetUnavailable" || error.reason === "missing_audience")
+          observation.event(
+            "access_unavailable",
+            { reason: error.code ?? error.reason, outcome: "error" },
+            error,
+          );
+
+        return Option.none<string>();
+      }),
+    ),
   );
 
   if (Option.isNone(consenting)) return new Response("Household sign-in required.", { status: 403 });
@@ -143,6 +164,13 @@ async function authorize(request: Request, env: McpEnv & { OAUTH_PROVIDER: OAuth
     return new Response("Method not allowed", { status: 405, headers: { Allow: "GET, POST" } });
   } catch (error) {
     const clientError = error instanceof OAuthError || error instanceof AuthorizationError;
+
+    if (!clientError)
+      observation.event(
+        "oauth_exception",
+        { reason: "internal_error", outcome: "error" },
+        error instanceof Error ? error : undefined,
+      );
 
     return new Response(clientError ? error.message : "Authorization could not be completed. Start again.", {
       status: clientError ? 400 : 500,
@@ -228,7 +256,7 @@ export default {
               "oauth.consent",
               // SAFETY: OAuthProvider injects OAUTH_PROVIDER before dispatch, but its handler
               // Env type omits the binding. tests/mcp.test.ts exercises consent and CSRF rejection.
-              () => authorize(request, env as McpEnv & { OAUTH_PROVIDER: OAuthHelpers }),
+              () => authorize(request, env as McpEnv & { OAUTH_PROVIDER: OAuthHelpers }, observation),
               tracer,
             ),
         },
@@ -263,6 +291,6 @@ export default {
 
   /** Retries due webhook deliveries; never contacts a subscriber except to deliver. */
   async scheduled(_controller: ScheduledController, env: McpEnv, ctx: ExecutionContext) {
-    ctx.waitUntil(Effect.runPromise(deliverEvents(env)));
+    ctx.waitUntil(observedDelivery(env, deliverEvents(env)));
   },
 };

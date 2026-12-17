@@ -1,5 +1,5 @@
 import { createMcpHandler, McpServer, type ServerContext } from "@modelcontextprotocol/server";
-import { Effect, Schema, Struct, Tracer } from "effect";
+import { Cause, Effect, Schema, Struct, Tracer } from "effect";
 import { record, type Observation } from "./observability";
 import {
   shoppingList,
@@ -60,7 +60,7 @@ import { matchGroceries, matchNewRecipes, type AiUnavailable } from "./matching-
 import { deliverFeedback, FeedbackUnavailable, type FeedbackEnv } from "./feedback";
 import { AgentFeedbackInputSchema } from "./feedback-contract";
 import { ValidationError, type HouseholdError } from "./storage";
-import { storageUnavailable, toPublicFailure } from "./household-api";
+import { failureStatus, storageUnavailable, toPublicFailure } from "./household-api";
 import { supportMessages, supportUpdate } from "./tickets";
 import { TicketPersonSchema, TicketResourceSchema, TicketTextSchema } from "./tickets-contract";
 import { attachEvents, forbidEvents, type EventsEnv } from "./events";
@@ -212,9 +212,6 @@ export function recipeMcp(
     const started = performance.now();
 
     const program = operation.pipe(
-      Effect.tapError((error) =>
-        record("mcp_tool_failure", { operation: name, reason: error._tag, outcome: "error" }),
-      ),
       Effect.withSpan(`mcp.${name}`),
       // Map successes before recovering errors so failures never acquire structuredContent.
       Effect.map((data) => ({
@@ -222,16 +219,38 @@ export function recipeMcp(
         structuredContent: data,
       })),
       // The same public text the website sends for each expected failure.
-      Effect.catchTag("FeedbackUnavailable", (error) => Effect.succeed(failure(error.message))),
-      Effect.catch((error) => Effect.succeed(failure(toPublicFailure(error).error))),
+      Effect.catch((error) => {
+        const result = error._tag === "FeedbackUnavailable" ? error : toPublicFailure(error);
+
+        const unexpected =
+          result instanceof FeedbackUnavailable
+            ? result.outcome !== "busy" && result.outcome !== "conflict"
+            : failureStatus(result) >= 500;
+
+        return record(
+          "mcp_tool_failure",
+          {
+            operation: name,
+            reason: error._tag,
+            outcome: unexpected ? "error" : "rejected",
+          },
+          unexpected ? error : undefined,
+        ).pipe(Effect.as(failure(result instanceof FeedbackUnavailable ? result.message : result.error)));
+      }),
       Effect.satisfiesErrorType<never>(),
-      Effect.catchCause(() =>
-        record("mcp_tool_failure", {
-          operation: name,
-          reason: context.mcpReq.signal.aborted ? "aborted" : "internal_error",
-          outcome: "error",
-        }).pipe(Effect.as(failure(unavailable))),
-      ),
+      Effect.catchCause((cause) => {
+        const defect = Cause.squash(cause);
+
+        return record(
+          "mcp_tool_failure",
+          {
+            operation: name,
+            reason: context.mcpReq.signal.aborted ? "aborted" : "internal_error",
+            outcome: "error",
+          },
+          defect instanceof Error ? defect : undefined,
+        ).pipe(Effect.as(failure(unavailable)));
+      }),
       Effect.tap((output) =>
         record("mcp_tool", {
           operation: name,
@@ -1054,6 +1073,7 @@ export function recipeMcp(
                 if (outcome === "queued") return { id: ticket.id, status: outcome };
 
                 return yield* new FeedbackUnavailable({
+                  outcome,
                   message: {
                     unconnected: "Feedback intake isn’t connected yet. Nothing was sent; try again later.",
                     busy: "Several tickets just came in. Nothing was sent; try again in ten minutes.",

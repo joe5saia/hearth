@@ -202,23 +202,32 @@ export class HouseholdQuery extends Query.Service<HouseholdQuery>()("Hearth/Hous
             { operationId, read: true },
           );
 
-          const body = yield* response.text.pipe(Effect.mapError((cause) => new ApiUnavailable({ cause })));
           const headers = new Headers(response.headers);
 
-          const downloaded = performance.now();
-
-          const data = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(HouseholdSchema))(body).pipe(
-            Effect.tapError(() =>
-              Effect.sync(() =>
-                browserEvent("browser_household", {
+          const unreadable = (cause: Error) => {
+            if (response.status < 300)
+              browserEvent(
+                "browser_household",
+                {
+                  operation: "household",
+                  method: "GET",
+                  status: response.status,
                   outcome: "error",
                   reason: "decode_error",
                   durationMs: performance.now() - started,
                   ...browserResponse(headers, operationId),
-                }),
-              ),
-            ),
-            Effect.mapError((cause) => new ApiUnavailable({ cause })),
+                },
+                cause,
+              );
+
+            return new ApiUnavailable({ cause });
+          };
+
+          const body = yield* response.text.pipe(Effect.mapError(unreadable));
+          const downloaded = performance.now();
+
+          const data = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(HouseholdSchema))(body).pipe(
+            Effect.mapError(unreadable),
           );
 
           const decoded = performance.now();

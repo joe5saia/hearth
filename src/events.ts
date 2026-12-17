@@ -1,7 +1,7 @@
 import { ProtocolError, ProtocolErrorCode, type McpServer } from "@modelcontextprotocol/server";
 import { Effect, Option, Schema } from "effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
-import { privateHttp } from "./observability";
+import { privateHttp, record } from "./observability";
 import { database, decodeStored } from "./storage";
 
 /** Extension identifier advertised on `server/discover` (SEP-3415). */
@@ -339,7 +339,9 @@ export const deliverEvents = Effect.fn("events.deliver")(function* (env: EventsE
   ).pipe(
     Effect.flatMap((rows) => decodeClaims(rows.results)),
     // Nothing was claimed that this run can deliver; rows it did lease are retried once the lease expires.
-    Effect.catch(() => Effect.succeed([])),
+    Effect.catch((error) =>
+      record("delivery_failed", { reason: error._tag, outcome: "error" }, error).pipe(Effect.as([])),
+    ),
   );
 
   yield* Effect.forEach(
@@ -412,6 +414,11 @@ export const deliverEvents = Effect.fn("events.deliver")(function* (env: EventsE
 
         const attempts = due.attempts + 1;
         const exhausted = outcome === "retry" && attempts >= backoffMs.length;
+        yield* record(exhausted || outcome === "abandoned" ? "delivery_failed" : "delivery", {
+          attempts,
+          outcome: exhausted ? "exhausted" : outcome,
+          reason: error ?? outcome,
+        });
 
         yield* database(() =>
           db.batch([
@@ -446,7 +453,7 @@ export const deliverEvents = Effect.fn("events.deliver")(function* (env: EventsE
         );
       }).pipe(
         // A row that fails here keeps its lease until it expires, then a later run retries it.
-        Effect.catch(() => Effect.void),
+        Effect.catch((error) => record("delivery_failed", { reason: error._tag, outcome: "error" }, error)),
       ),
     { concurrency: "unbounded", discard: true },
   );

@@ -1,9 +1,23 @@
-import { Context, Effect, Exit, Layer, Logger, Option, References, Schema, Scope, Tracer } from "effect";
+import {
+  Cause,
+  Context,
+  Effect,
+  Exit,
+  Layer,
+  Logger,
+  Option,
+  References,
+  Schema,
+  Scope,
+  Tracer,
+} from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { OtlpExporter, OtlpSerialization, OtlpTracer } from "effect/observability";
+import { exportSentry, sentrySpan, workerFrames } from "./worker-sentry";
 
 /** Per-invocation export configuration; credentials never belong in telemetry fields. */
 export interface TelemetryEnv {
+  SENTRY_DSN?: string;
   AXIOM_TOKEN?: string;
   AXIOM_TRACES_DATASET?: string;
   AXIOM_EVENTS_DATASET?: string;
@@ -169,6 +183,12 @@ export class Observation {
   readonly requestId = crypto.randomUUID();
   /** Bounded export buffer; use event() to preserve filtering and correlation. */
   readonly events: Fields[] = [];
+  /** Snapshots use the existing sampling decision and span budget. */
+  readonly sentrySpans: ReturnType<typeof sentrySpan>[] = [];
+  /** Only bundle positions, never exception text or the cause itself. */
+  failureFrames: ReturnType<typeof workerFrames> = [];
+  /** An abandoned request must not create a server incident. */
+  aborted = false;
   /** Request root, replaced by the configured tracer before running the handler. */
   root: Tracer.Span;
   /** Monotonic request start used to measure elapsed duration. */
@@ -213,9 +233,11 @@ export class Observation {
   }
 
   /** Buffers a classified event, filtering fields and reserving capacity for the request summary. */
-  event(event: string, fields: Readonly<Record<string, Fields[string] | undefined>> = {}) {
+  event(event: string, fields: Readonly<Record<string, Fields[string] | undefined>> = {}, error?: Error) {
+    if (error && this.env.SENTRY_DSN && !this.failureFrames.length) this.failureFrames = workerFrames(error);
+
     const limit =
-      event === "server_request"
+      event === "server_request" || event === "scheduled_run"
         ? 257
         : ["database_call", "model_call", "model_failure"].includes(event)
           ? 240
@@ -288,8 +310,12 @@ export class Observation {
 
         if (!span.sampled && this.sampled) this.droppedSpans++;
         const end = span.end.bind(span);
-        span.end = (time, exit) =>
+        span.end = (time, exit) => {
+          if (this.env.SENTRY_DSN && span.sampled && span.status._tag !== "Ended")
+            this.sentrySpans.push(sentrySpan(span, this.root, time, Exit.isFailure(exit)));
           end(time, Exit.isFailure(exit) ? Exit.fail("operation_failed") : Exit.void);
+        };
+
         const attribute = span.attribute.bind(span);
         span.attribute = (key, value) => {
           if (fieldNames.has(key)) attribute(key, value);
@@ -344,7 +370,7 @@ export class Observation {
     this.root.attribute("status", status);
     this.root.attribute("outcome", status >= 500 ? "error" : status >= 400 ? "rejected" : "success");
     this.root.end(nanos(), status >= 500 ? Exit.fail("request_failed") : Exit.void);
-    this.event("server_request", {
+    this.event(this.method === "CRON" ? "scheduled_run" : "server_request", {
       operation: this.operation,
       method: this.method,
       status,
@@ -426,15 +452,31 @@ export const background = Effect.fnUntraced(function* (
 ) {
   if (!ctx) return;
 
-  const done = Effect.runPromiseWith(yield* Effect.context<never>())(Effect.ignore(work));
+  const done = Effect.runPromiseWith(yield* Effect.context<never>())(
+    work.pipe(
+      Effect.tapCause((cause) => {
+        const error = Cause.squash(cause);
+
+        return Cause.hasInterruptsOnly(cause)
+          ? Effect.void
+          : record(
+              "background_failure",
+              { outcome: "error", reason: "background_error" },
+              error instanceof Error ? error : undefined,
+            );
+      }),
+      Effect.ignore,
+    ),
+  );
+
   (yield* CurrentObservation)?.background.push(done);
   ctx.waitUntil(done);
 });
 
 /** Records application-owned measurements and annotates the active span without logging causes. */
-export const record = Effect.fnUntraced(function* (event: string, fields: Fields) {
+export const record = Effect.fnUntraced(function* (event: string, fields: Fields, error?: Error) {
   const observation = yield* CurrentObservation;
-  observation?.event(event, fields);
+  observation?.event(event, fields, error);
   yield* Effect.annotateCurrentSpan(fields);
 });
 
@@ -463,6 +505,46 @@ export async function observedFetch(
     operationId,
   );
 
+  return observed(observation, ctx, async (tracer) => {
+    try {
+      const response = await run(observation, tracer);
+      const headers = new Headers(response.headers);
+      headers.set("X-Hearth-Request-Id", observation.requestId);
+      headers.set("X-Hearth-Trace-Id", observation.traceId);
+      headers.set("X-Hearth-Telemetry", env.AXIOM_TOKEN && env.AXIOM_EVENTS_DATASET ? "1" : "0");
+
+      return new Response(response.body, {
+        status: response.status,
+        statusText: response.statusText,
+        headers,
+      });
+    } finally {
+      observation.aborted = request.signal.aborted;
+    }
+  });
+}
+
+/** Retry work has no HTTP request, but its handled failures still need an observation. */
+export function observedDelivery(env: TelemetryEnv, work: Effect.Effect<void>) {
+  if (!env.SENTRY_DSN) return Effect.runPromise(work);
+
+  // The minute timer is not an HTTP request. Keep it out of Axiom's request counts and idle traces.
+  const observation = new Observation(
+    "hearth-mcp",
+    { ...env, AXIOM_TOKEN: "" },
+    "events.deliver",
+    "CRON",
+    crypto.randomUUID(),
+  );
+
+  return observed(observation, undefined, (tracer) => observation.run(work, tracer));
+}
+
+async function observed<A extends Response | void>(
+  observation: Observation,
+  ctx: ExecutionContext | undefined,
+  run: (tracer: Tracer.Tracer) => Promise<A>,
+) {
   const scope = await Effect.runPromise(Scope.make());
   let tracer: Tracer.Tracer;
 
@@ -484,21 +566,24 @@ export async function observedFetch(
     startTime: nanos(),
     sampled: observation.sampled,
   });
-  observation.root.attribute("operation", operation);
+  observation.root.attribute("operation", observation.operation);
   observation.root.attribute("method", observation.method);
   observation.root.attribute("requestId", observation.requestId);
   observation.root.attribute("operationId", observation.operationId);
   let status = 500;
 
   try {
-    const response = await run(observation, tracer);
-    status = response.status;
-    const headers = new Headers(response.headers);
-    headers.set("X-Hearth-Request-Id", observation.requestId);
-    headers.set("X-Hearth-Trace-Id", observation.traceId);
-    headers.set("X-Hearth-Telemetry", env.AXIOM_TOKEN && env.AXIOM_EVENTS_DATASET ? "1" : "0");
+    const response = await run(tracer);
+    status = response instanceof Response ? response.status : 200;
 
-    return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+    return response;
+  } catch (error) {
+    observation.event(
+      "uncaught_failure",
+      { reason: "internal_error", outcome: "error" },
+      error instanceof Error ? error : undefined,
+    );
+    throw error;
   } finally {
     observation.finish(status);
 
@@ -515,6 +600,10 @@ export async function observedFetch(
         Promise.all([
           Effect.runPromise(observation.exportEvents()),
           Effect.runPromise(Scope.close(scope, Exit.void)),
+          observation.env.SENTRY_DSN &&
+            Effect.runPromise(exportSentry(observation).pipe(privateHttp)).catch(() => {
+              console.warn(JSON.stringify({ event: "telemetry_export_failed", signal: "sentry" }));
+            }),
         ]),
       )
       .then(() => undefined)

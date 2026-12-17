@@ -1,6 +1,8 @@
 import { beforeAll, beforeEach, afterEach, expect, it } from "vitest";
 import { convertV4MiniflareOptions } from "miniflare";
 import { TestWorker as Miniflare } from "./fixtures/test-worker";
+import { sentrySink } from "./fixtures/sentry";
+import { sentryMaps } from "../tools/sentry-maps";
 import { rolldown } from "rolldown";
 import { parseAst } from "rolldown/parseAst";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
@@ -39,6 +41,10 @@ let token: string;
 let signingKey: CryptoKey;
 
 const telemetryPayloads: string[] = [];
+
+let sentry = sentrySink();
+
+let debugId: string;
 
 const telemetryEvents: Record<string, string | number | boolean>[] = [];
 
@@ -454,11 +460,12 @@ beforeAll(async () => {
     resolve: { conditionNames: ["workerd", "browser", "import", "default"] },
   });
 
-  const output = await bundle.generate({ format: "esm" });
+  const output = await bundle.generate({ format: "esm", ...sentryMaps("mcp", true) });
   await bundle.close();
   const script = output.output.find((o) => o.type === "chunk");
 
-  if (!script || script.type !== "chunk") throw new Error("Bundle missing");
+  if (!script?.map?.debugId) throw new Error("Missing MCP bundle or source map");
+  debugId = script.map.debugId;
   startWorker = () =>
     new Miniflare(
       convertV4MiniflareOptions({
@@ -466,6 +473,7 @@ beforeAll(async () => {
           {
             name: "mcp",
             modules: true,
+            scriptPath: "mcp-worker.js",
             script: script.code,
             compatibilityDate: "2026-09-08",
             compatibilityFlags: ["nodejs_compat", "global_fetch_strictly_public"],
@@ -475,6 +483,7 @@ beforeAll(async () => {
               MCP_ORIGIN: origin,
               ACCESS_AUD: "mcp-test",
               PREVIEW_CLIENT_ID: "preview-test.access",
+              SENTRY_DSN: "https://local@sentry.test/2",
               AXIOM_TOKEN: "disposable-mcp-ingestion",
               AXIOM_EVENTS_DATASET: "mcp-smoke-events",
               AXIOM_TRACES_DATASET: "mcp-smoke-traces",
@@ -482,6 +491,14 @@ beforeAll(async () => {
               FEEDBACK_SIGNING_KEY: "disposable-mcp-feedback-signing-key",
             },
             outboundService: async (req) => {
+              if (new URL(req.url).hostname === "sentry.test") {
+                const body = await req.text();
+                sentry.receive(body);
+                telemetryPayloads.push(body);
+
+                return Response.json({});
+              }
+
               if (req.url === "https://intake.example.test/tickets") {
                 intake.push({ body: await req.text(), signature: req.headers.get("X-Hearth-Signature") });
 
@@ -544,6 +561,7 @@ beforeAll(async () => {
 }, 30000);
 
 beforeEach(async () => {
+  sentry = sentrySink();
   intakeStatus = 200;
   telemetryPayloads.length = telemetryEvents.length = intake.length = 0;
   worker = startWorker();
@@ -2235,6 +2253,29 @@ it("exports MCP tool failures even under HTTP 200 and never exports OAuth creden
   expect(
     telemetryEvents.find((event) => event.event === "mcp_tool" && event.requestId === failure.requestId),
   ).toMatchObject({ outcome: "error" });
+  await expect
+    .poll(() => sentry.payloads("trace_metric"))
+    .toContainEqual(
+      expect.objectContaining({
+        items: expect.arrayContaining([
+          expect.objectContaining({ name: "mcp.tool.calls", trace_id: failure.traceId }),
+        ]),
+      }),
+    );
+  expect(sentry.payloads("event")).toHaveLength(0);
+  await (await worker.getD1Database("DB")).prepare("DROP TABLE recipes").run();
+  expect((await call("search_recipes", { query: "PRIVATE-SEARCH-NEVER-EXPORT" })).isError).toBe(true);
+  await expect.poll(() => sentry.payloads("event")).toHaveLength(1);
+  expect(sentry.payloads("event")[0]).toMatchObject({
+    debug_meta: { images: [{ type: "sourcemap", code_file: "mcp-worker.js", debug_id: debugId }] },
+    tags: {
+      runtime: "mcp-worker",
+      "failure.kind": "StorageError",
+      tool: "search_recipes",
+      "http.status_code": 200,
+    },
+  });
+  expect(JSON.stringify(sentry.payloads("trace_metric"))).not.toContain("request_id");
   const exported = telemetryPayloads.join("\n");
 
   for (const secret of [
@@ -2250,6 +2291,16 @@ it("exports MCP tool failures even under HTTP 200 and never exports OAuth creden
     expect(exported).not.toContain(secret);
   expect(exported).toContain("oauth.dispatch");
   expect(exported).toContain("mcp.delete_recipe");
+});
+
+it("reports handled delivery failures from the scheduled MCP retry without an HTTP request", async () => {
+  await (await worker.getD1Database("DB")).prepare("DROP TABLE event_outbox").run();
+  await (await worker.getWorker("mcp")).scheduled({ cron: "* * * * *" });
+  await expect.poll(() => sentry.payloads("event")).toHaveLength(1);
+  expect(sentry.payloads("event")[0]).toMatchObject({
+    tags: { runtime: "mcp-worker", job: "events.deliver", "failure.kind": "StorageError" },
+  });
+  expect(JSON.stringify(sentry.payloads("event"))).not.toContain("event_outbox");
 });
 
 it("files agent feedback as a signed MCP ticket for the Amp intake and reports undelivered tickets", async () => {
@@ -2280,6 +2331,11 @@ it("files agent feedback as a signed MCP ticket for the Amp intake and reports u
   expect(rejected.isError).toBe(true);
   expect(rejected.content[0].text).toContain("Amp didn’t accept this ticket");
   expect(intake).toHaveLength(2);
+  await expect.poll(() => sentry.payloads("event")).toHaveLength(1);
+  expect(sentry.payloads("event")[0]).toMatchObject({
+    tags: { tool: "feedback", "failure.kind": "FeedbackUnavailable" },
+  });
+  expect(telemetryPayloads.join("\n")).not.toContain("Second ticket");
 
   const blank = await call("feedback", { request: "   " });
   expect(blank.isError).toBe(true);

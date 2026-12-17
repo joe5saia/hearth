@@ -2,6 +2,7 @@ import { defineConfig, type Plugin } from "vite";
 import { cloudflare } from "@cloudflare/vite-plugin";
 import { DevToolsVite } from "@effect/ui-devtools/node";
 import { execFileSync } from "node:child_process";
+import { sentryMaps } from "./tools/sentry-maps.ts";
 
 /**
  * `dev:built` portals: when HEARTH_PORTAL_DEVICE is set, page loads without `?device=` redirect to
@@ -33,7 +34,20 @@ function portalDevice(): Plugin {
 
 /** Uses Cloudflare only for isolated Preview builds; MCP builds exclude website assets. */
 export default defineConfig(({ mode }) => ({
+  ...((mode === "sentry-smoke" || (mode === "production" && process.env.SENTRY_WEB_DSN)) && {
+    build: {
+      sourcemap: "hidden",
+      rolldownOptions: { output: sentryMaps("browser", mode === "sentry-smoke") },
+    },
+  }),
   define: {
+    "import.meta.env.HEARTH_SENTRY_DSN": JSON.stringify(
+      mode === "sentry-smoke"
+        ? "https://local@sentry.test/1"
+        : mode === "production"
+          ? (process.env.SENTRY_WEB_DSN ?? "")
+          : "",
+    ),
     "import.meta.env.HEARTH_BUILD_VERSION": JSON.stringify(
       process.env.GITHUB_SHA ??
         process.env.TELEMETRY_VERSION ??
