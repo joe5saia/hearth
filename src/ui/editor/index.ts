@@ -1,4 +1,6 @@
-import { Schema } from "effect";
+import { Layer, Schema } from "effect";
+import { Component } from "effect/ui";
+import { HouseholdClient } from "../../api";
 import { MealSchema, UnitSchema, units } from "../../domain";
 import { icon } from "../../icons";
 import { aisles, type Builder, type State } from "../State";
@@ -447,7 +449,11 @@ const Form = Editor.make({
         ),
       );
   },
-});
+}).pipe(
+  Component.provide(
+    Layer.mergeAll(ImportRecipe.layer, Sync.layer).pipe(Layer.provide(HouseholdClient.layer)),
+  ),
+);
 
 /** Place both children directly in the dialog scoped by RecipeEditor, never nest native forms. */
 export function RecipeForm(h: Builder, state: State) {

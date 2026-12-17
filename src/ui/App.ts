@@ -2,6 +2,7 @@ import { Effect, Layer, Schema, Stream } from "effect";
 import { Component, Mount, UiSchema } from "effect/ui";
 import { BrowserHost, BrowserRouter, Html, HtmlCommand } from "effect/ui/html";
 import { Menu } from "effect/ui/kit";
+import { HouseholdClient } from "../api";
 import { browserEvent } from "../browser-observability";
 import type { Device } from "../device";
 import { dateKey, newGrocery } from "../domain";
@@ -338,7 +339,9 @@ const Shell = Html.component({
 
 const App = Component.provide(Shell, [
   { provider: Hearth, props: (props) => props },
-  Layer.mergeAll(HouseholdQuery.layer, Write.layer).pipe(Layer.provide(LastWrite.layer)),
+  Layer.mergeAll(HouseholdQuery.layer, Write.layer).pipe(
+    Layer.provide([LastWrite.layer, HouseholdClient.layer]),
+  ),
   Refresh.layer,
   Timers,
   timerLayer,

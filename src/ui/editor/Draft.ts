@@ -1,7 +1,7 @@
 import { Effect, Schema, Stream } from "effect";
 import { Command, Component, Mount, UiSchema } from "effect/ui";
 import { Html, HtmlCommand, HtmlFiles } from "effect/ui/html";
-import { api, draft as recipeFrom } from "../../api";
+import { draft as recipeFrom, explained, failureText, HouseholdClient } from "../../api";
 import {
   CollectionSchema,
   GroceryItemSchema,
@@ -14,7 +14,7 @@ import {
 } from "../../domain";
 import { Action, State } from "../State";
 import { Product, RecipeEditor } from "./Product";
-import { importMessages, ImportRecipe } from "./RecipeImport";
+import { importMessages, importRecipe } from "./RecipeImport";
 
 const text = Schema.String;
 
@@ -104,26 +104,33 @@ export const Message = UiSchema.TaggedEnum({
   ConfirmedDelete: {},
 });
 
-/** The same request disables sync, recipe edits, and submission until its response. */
-export const Sync = Command.make(
-  "editor/Sync",
-  { args: { recipe: Schema.toEncoded(RecipeSchema) } },
-  ({ recipe }) =>
-    api((h) =>
-      Effect.flatMap(recipeFrom(RecipeSchema)(recipe), (payload) => h.recipes.matchRecipe({ payload })),
-    ).pipe(
-      Effect.match({
-        onSuccess: Message.Synced,
-        onFailure: (failure) =>
-          Message.FailedSync({
-            error:
-              failure._tag === "ApiError"
-                ? failure.message
-                : "Ingredient suggestions couldn’t be loaded. Try syncing again or choose groceries manually; save the recipe to keep your choices.",
+/** Fills in grocery links and suggestions for the draft without saving it; the editor stays locked until it answers. */
+export class Sync extends Command.Service<Sync>()("editor/Sync", {
+  args: { recipe: Schema.toEncoded(RecipeSchema) },
+  success: Schema.Union([Message.cases.Synced, Message.cases.FailedSync]),
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const { recipes } = yield* HouseholdClient;
+
+      return ({ recipe }) =>
+        explained(
+          Effect.flatMap(recipeFrom(RecipeSchema)(recipe), (payload) => recipes.matchRecipe({ payload })),
+        ).pipe(
+          Effect.match({
+            onSuccess: (matched) => Message.Synced(matched),
+            onFailure: (failure) =>
+              Message.FailedSync({
+                error: failureText(
+                  failure,
+                  "Ingredient suggestions couldn’t be loaded. Try syncing again or choose groceries manually; save the recipe to keep your choices.",
+                ),
+              }),
           }),
-      }),
-    ),
-);
+        );
+    }),
+  );
+}
 
 const ReadPhoto = Command.make("editor/ReadPhoto", { args: { file }, mode: "switch" }, ({ file }) =>
   HtmlFiles.readAsDataUrl(file).pipe(
@@ -377,7 +384,7 @@ export const update = Editor.update(($, message) => {
       return $.evolve({ syncFailed: true, syncMessage: message.error });
     case "RequestedImport":
       return recipe.source.trim()
-        ? $.evolve({ importError: "" }).run(ImportRecipe.make({ url: recipe.source.trim() }))
+        ? $.evolve({ importError: "" }).run(importRecipe(recipe.source.trim()))
         : $.model;
     case "Imported":
       return $.emit(

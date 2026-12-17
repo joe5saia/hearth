@@ -1,9 +1,11 @@
-import { Effect, Schema, Stream } from "effect";
-import { Command, Component, Subscription, UiSchema } from "effect/ui";
+import { Effect, Layer, Schema } from "effect";
+import { AsyncResult } from "effect/reactivity";
+import { Command, Component, UiHttpApi, UiSchema } from "effect/ui";
 import { Html, HtmlCommand } from "effect/ui/html";
-import { api } from "../../api";
+import { explained, failureText, HouseholdClient } from "../../api";
+import { HouseholdApi } from "../../household-api";
 import { icon } from "../../icons";
-import { TicketDetailSchema, TicketSummarySchema, type TicketStatus } from "../../tickets-contract";
+import { TicketDetailSchema, type TicketStatus } from "../../tickets-contract";
 import type { Builder, State } from "../State";
 
 const statusLabel: Record<TicketStatus, string> = {
@@ -28,7 +30,30 @@ const messageTime = (at: string) =>
     minute: "2-digit",
   });
 
-const tickets = Schema.Array(TicketSummarySchema);
+// Marcus answers on his own time, so both queries reread while the page shows them.
+const poll = "5 seconds";
+
+/** Every conversation, most recently active first. */
+class ListTickets extends UiHttpApi.QueryService<ListTickets>()("Marcus/ListTickets", {
+  api: HouseholdApi,
+  client: HouseholdClient,
+  group: "marcus",
+  endpoint: "listTickets",
+  staleTime: 0,
+  refetchInterval: poll,
+}) {}
+
+/** One conversation with its messages and Marcus's changes. */
+class GetTicket extends UiHttpApi.QueryService<GetTicket>()("Marcus/GetTicket", {
+  api: HouseholdApi,
+  client: HouseholdClient,
+  group: "marcus",
+  endpoint: "getTicket",
+  args: { ticketId: Schema.String },
+  request: ({ ticketId }) => ({ params: { ticketId } }),
+  staleTime: 0,
+  refetchInterval: poll,
+}) {}
 
 const composerField = Html.ref("Marcus.composer", "textarea");
 
@@ -41,10 +66,9 @@ const outgoing = Schema.Struct({
   text: Schema.String,
 });
 
+// The conversations themselves live in the query cache; the Model holds only what the person is doing.
 const Model = Schema.Struct({
-  tickets,
   selected,
-  detail: Schema.NullOr(TicketDetailSchema),
   reading: Schema.Boolean,
   draft: Schema.String,
   sending: Schema.Boolean,
@@ -54,8 +78,6 @@ const Model = Schema.Struct({
 });
 
 const Message = UiSchema.TaggedEnum({
-  ReceivedList: { tickets },
-  ReceivedDetail: { detail: TicketDetailSchema },
   Opened: { ticketId: selected },
   ReturnedToList: {},
   Edited: { draft: Schema.String },
@@ -65,26 +87,6 @@ const Message = UiSchema.TaggedEnum({
   Failed: { generation: Schema.Number, retry: outgoing, error: Schema.String },
 });
 
-const list = api((h) => h.marcus.listTickets(), { read: true }).pipe(
-  Effect.map((tickets) => Message.ReceivedList({ tickets })),
-);
-
-const RefreshList = Command.make("Marcus/RefreshList", { args: {} }, () =>
-  list.pipe(Effect.orElseSucceed(() => Component.noop)),
-);
-
-function conversations(ticketId: string | null) {
-  const refresh = Stream.fromEffect(list);
-
-  if (!ticketId) return refresh;
-
-  const detail = api((h) => h.marcus.getTicket({ params: { ticketId } }), { read: true }).pipe(
-    Effect.map((detail) => Message.ReceivedDetail({ detail })),
-  );
-
-  return Stream.concat(refresh, Stream.fromEffect(detail));
-}
-
 class Send extends Command.Service<Send>()("Marcus/Send", {
   args: {
     ticketId: selected,
@@ -93,10 +95,14 @@ class Send extends Command.Service<Send>()("Marcus/Send", {
     generation: Schema.Number,
   },
   success: Message,
+  // A send may have landed even when it wasn't confirmed, so the list and every open conversation reread.
+  invalidates: () => [ListTickets, GetTicket],
 }) {
   static readonly layer = this.toLayer(
-    Effect.succeed(({ ticketId, text, retry, generation }) =>
-      Effect.gen(function* () {
+    Effect.gen(function* () {
+      const { marcus } = yield* HouseholdClient;
+
+      return ({ ticketId, text, retry, generation }) => {
         // An unconfirmed POST may already have succeeded. Only a different draft gets fresh IDs.
         const message =
           retry?.text === text && retry.ticketId === ticketId
@@ -105,10 +111,10 @@ class Send extends Command.Service<Send>()("Marcus/Send", {
 
         const { messageId, newTicketId } = message;
 
-        return yield* api((h) =>
+        return explained(
           ticketId
-            ? h.marcus.addTicketMessage({ params: { ticketId }, payload: { messageId, text } })
-            : h.marcus.openTicket({ payload: { ticketId: newTicketId, messageId, text } }),
+            ? marcus.addTicketMessage({ params: { ticketId }, payload: { messageId, text } })
+            : marcus.openTicket({ payload: { ticketId: newTicketId, messageId, text } }),
         ).pipe(
           Effect.match({
             onSuccess: (detail) => Message.Sent({ generation, detail }),
@@ -116,15 +122,15 @@ class Send extends Command.Service<Send>()("Marcus/Send", {
               Message.Failed({
                 generation,
                 retry: message,
-                error:
-                  failure._tag === "ApiError"
-                    ? failure.message
-                    : "Your message couldn’t be confirmed. Send it again; Marcus won’t get it twice.",
+                error: failureText(
+                  failure,
+                  "Your message couldn’t be confirmed. Send it again; Marcus won’t get it twice.",
+                ),
               }),
           }),
         );
-      }),
-    ),
+      };
+    }),
   );
 }
 
@@ -134,12 +140,20 @@ const Conversations = Html.component({
   model: Model,
   message: Message,
   restore: false,
+  queries: {
+    tickets: { query: ListTickets, args: () => ({}), restore: false },
+    // A conversation never shows under another's title while its own loads.
+    detail: {
+      query: GetTicket,
+      args: ({ model }) => (model.selected === null ? undefined : { ticketId: model.selected }),
+      dropPrevious: true,
+      restore: false,
+    },
+  },
 })
   .make({
     init: () => ({
-      tickets: [],
       selected: null,
-      detail: null,
       reading: false,
       draft: "",
       sending: false,
@@ -148,16 +162,12 @@ const Conversations = Html.component({
       generation: 0,
     }),
     update: {
-      ReceivedList: ($, { tickets }) => $.evolve({ tickets }),
-      ReceivedDetail: ($, { detail }) =>
-        detail.ticketId === $.model.selected ? $.evolve({ detail }) : $.model,
       Opened: ($, { ticketId }) =>
         ticketId === $.model.selected
           ? $.evolve({ reading: true })
           : $.evolve({
               selected: ticketId,
               reading: true,
-              detail: null,
               draft: "",
               retry: null,
               error: "",
@@ -172,40 +182,33 @@ const Conversations = Html.component({
 
         if (!text || sending) return $.model;
 
+        // The result waits for the reread it triggers, so the sent message shows as the composer clears.
         return $.evolve({ sending: true, error: "" }).run(
-          Send.make({ ticketId: selected, text, retry, generation }),
+          Send.make({ ticketId: selected, text, retry, generation }).pipe(Command.afterRefetch(poll)),
         );
       },
       Sent: ($, { generation, detail }) => {
+        // A send answered after the person moved to another conversation leaves that one alone.
         if (generation !== $.model.generation) return $.evolve({ sending: false });
 
-        const next = $.evolve({
+        return $.evolve({
           sending: false,
           selected: detail.ticketId,
-          detail,
           draft: "",
           retry: null,
           generation: generation + 1,
         });
-
-        // Creating a conversation refreshes the list independently of opening the new thread.
-        return $.model.selected === null ? next.run(RefreshList.make({})) : next;
       },
       Failed: ($, { generation, retry, error }) =>
         generation !== $.model.generation
           ? $.evolve({ sending: false })
           : $.evolve({ sending: false, retry, error }),
     },
-    // Opening a conversation or confirming a send replaces the poll, including any outstanding read.
-    subscriptions: ({ model }) => [
-      Subscription.make("conversations", [model.selected, model.generation], ([ticketId]) =>
-        Stream.tick("5 seconds").pipe(
-          Stream.flatMap(() => conversations(ticketId).pipe(Stream.catch(() => Stream.empty))),
-        ),
-      ),
-    ],
-    view: (h, { tickets, selected, detail, reading, draft, sending, error }) => {
+    view: (h, { selected, reading, draft, sending, error }) => {
       const { touch } = h.props;
+      // A failed reread keeps the last copy on screen; the next poll tries again.
+      const tickets = AsyncResult.getOrElse(h.queries.tickets, () => []);
+      const detail = AsyncResult.getOrElse(h.queries.detail, () => null);
       const prefix = touch ? "touch-messages" : "messages";
 
       const timeline = detail
@@ -329,7 +332,13 @@ const Conversations = Html.component({
       );
     },
   })
-  .pipe(Component.provide(Send.layer));
+  .pipe(
+    Component.provide(
+      Layer.mergeAll(ListTickets.layer, GetTicket.layer, Send.layer).pipe(
+        Layer.provide(HouseholdClient.layer),
+      ),
+    ),
+  );
 
 /** The polling conversation and its draft live only while the Marcus page is mounted. */
 export function MessagesPage(h: Builder, state: State) {

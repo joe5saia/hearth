@@ -23,13 +23,22 @@ Durable Object service conventions do not apply to this app.
 - `src/household-api.ts` declares the household API once with `HttpApi`: paths, methods,
   request and response schemas, the writes that carry `expectedRevision`, headers, and each
   public failure with its status and `{ error }` body. The Worker serves it with
-  `HttpApiBuilder` in `src/household-http.ts`, and the browser calls it through
-  `HttpApiClient` in `src/api.ts`. Change a route or a body there, never as a path string
+  `HttpApiBuilder` in `src/household-http.ts`, and the browser calls it through the
+  `HouseholdClient` service in `src/api.ts`. Change a route or a body there, never as a path string
   or a hand-written type in one consumer. Input schemas that both the website and MCP
   accept live in `src/domain.ts`, and `toPublicFailure` gives both transports one wording.
 - The browser holds household data in the `HouseholdQuery` cache (`src/ui/Household.ts`).
   Writes go through the queued `Write` Command with optimistic patches and wait for their
   refetch; do not keep a second copy of the household in a Model or guard reads by hand.
+  The same holds for any other fetched data: the Marcus conversations are polled queries
+  (`src/ui/support/MessagesPage.ts`), and a Model keeps only what the person is doing.
+- A Command or query that reaches the household API is a `Command.Service` or
+  `Query.Service` whose Layer takes `HouseholdClient`, so a test can replace it with a Layer.
+  Derive it from the endpoint with `UiHttpApi` when its args map straight onto the request,
+  as recipe import and the Marcus queries do; write the Layer by hand when the call needs
+  work first, as ingredient sync and `Write` do. `Command.make` is only for Effects that need
+  nothing but the runtime. Each component provides the Layers of the Commands and queries it
+  uses, with `HouseholdClient.layer` under them; that Layer is shared, so the app has one client.
 - Use the kit (`effect/ui/kit`) for toasts, menus, dialogs and dismissal, styled with
   Hearth's own classes. A new form validates with `Validation` from `effect/ui`, mirroring
   the server's schema, and draws its fields with the kit's `Form` and `Field`, as the

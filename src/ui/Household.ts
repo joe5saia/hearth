@@ -1,7 +1,7 @@
 import { Context, Effect, Layer, Option, Predicate, Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { Command, Query, UiSchema } from "effect/ui";
-import { api, ApiError, ApiUnavailable, draft } from "../api";
+import { ApiError, ApiUnavailable, draft, explained, HouseholdClient } from "../api";
 import { browserEvent, browserOperation, browserResponse } from "../browser-observability";
 import {
   dateKey,
@@ -185,6 +185,7 @@ export class HouseholdQuery extends Query.Service<HouseholdQuery>()("Hearth/Hous
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const last = yield* LastWrite;
+      const client = yield* HouseholdClient;
       let initial = true;
 
       return () =>
@@ -196,10 +197,10 @@ export class HouseholdQuery extends Query.Service<HouseholdQuery>()("Hearth/Hous
           last.operationId = undefined;
 
           // The raw response, so download and decode time are measured separately.
-          const response = yield* api((h) => h.household.getHousehold({ responseMode: "response-only" }), {
-            operationId,
-            read: true,
-          });
+          const response = yield* explained(
+            client.household.getHousehold({ responseMode: "response-only" }),
+            { operationId, read: true },
+          );
 
           const body = yield* response.text.pipe(Effect.mapError((cause) => new ApiUnavailable({ cause })));
           const headers = new Headers(response.headers);
@@ -251,7 +252,7 @@ export class Refresh extends Command.Service<Refresh>()("Hearth/Refresh", {
   static readonly layer = this.toLayer(() => Effect.void);
 }
 
-type Client = Parameters<Parameters<typeof api>[0]>[0];
+type Client = HouseholdClient["Service"];
 
 const grocery = draft(GroceryItemSchema);
 
@@ -513,6 +514,7 @@ export class Write extends Command.Service<Write>()("Hearth/Write", {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const last = yield* LastWrite;
+      const client = yield* HouseholdClient;
 
       return ({ job }: { readonly job: typeof Job.Type }) =>
         Effect.gen(function* () {
@@ -524,7 +526,7 @@ export class Write extends Command.Service<Write>()("Hearth/Write", {
           const rereads = (status: number | undefined) =>
             status === 409 || ("edit" in job ? status === 400 && job.edit.kind !== "order" : status === 404);
 
-          return yield* api(call, { operationId }).pipe(
+          return yield* explained(call(client), { operationId }).pipe(
             // Set once the server has answered and before the run ends, so only the refetch it invalidates
             // repeats it.
             Effect.ensuring(Effect.sync(() => (last.operationId = operationId))),
