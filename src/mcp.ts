@@ -64,6 +64,22 @@ import { failureStatus, storageUnavailable, toPublicFailure } from "./household-
 import { supportMessages, supportUpdate } from "./tickets";
 import { TicketPersonSchema, TicketResourceSchema, TicketTextSchema } from "./tickets-contract";
 import { attachEvents, forbidEvents, type EventsEnv } from "./events";
+import {
+  adjustCookingDay,
+  applyCookingDay,
+  describeCookingDay,
+  proposeCookingDay,
+  updateCookingTask,
+} from "./cooking";
+import {
+  CookingActionSchema,
+  CookingAdjustmentsSchema,
+  CookingDayDraftSchema,
+  CookingDaySchema,
+  CookingOverviewSchema,
+  CookingProposalSchema,
+  RequestIdSchema,
+} from "./cooking-contract";
 
 /** Which tool sets a request's grant reaches. */
 export type McpAccess = {
@@ -77,6 +93,13 @@ export type McpAccess = {
     /** Runs after a subscribe that may have made deliveries due. */
     delivered: () => void;
   };
+  /**
+   * `cooking_day.changed` Events for a `recipes` grant, present only where the environment names a callback
+   * host for them. Without it a household grant is refused Events, as before.
+   */
+  cooking?: NonNullable<McpAccess["support"]>;
+  /** Runs after a cooking change, so its subscribers hear of it without waiting for the next retry run. */
+  changed?: () => void;
 };
 
 const id = IdSchema;
@@ -179,6 +202,21 @@ const changes = fields.mapFields(Struct.map(Schema.optionalKey)).check(
     expected: "Supply at least one changed field",
   }),
 );
+
+// Exactly one of a whole draft or adjustments to the saved day.
+const oneChange = Schema.makeFilter(
+  (input: { draft?: unknown; adjustments?: unknown }) =>
+    (input.draft === undefined) !== (input.adjustments === undefined),
+  { expected: "exactly one of draft or adjustments" },
+);
+
+const cookingChange = {
+  date: date.annotate({ description: "The cooking date, YYYY-MM-DD in the kitchen's calendar." }),
+  draft: Schema.optionalKey(CookingDayDraftSchema),
+  adjustments: Schema.optionalKey(CookingAdjustmentsSchema),
+};
+
+const savedDay = Schema.Struct({ day: CookingDaySchema });
 
 const readAnnotations = {
   readOnlyHint: true,
@@ -340,7 +378,119 @@ export function recipeMcp(
 
     // Events depend on server/discover, so 2025-era requests never see the extension.
     if (era === "modern")
-      attachEvents(server, { ...support.env, DB: db }, support.principal, support.delivered);
+      attachEvents(server, { ...support.env, DB: db }, support.principal, support.delivered, {
+        support: true,
+        cooking: access.cooking !== undefined,
+      });
+  }
+
+  /** The shared cooking agenda, through the same validation and storage as the website. */
+  function registerCooking(server: McpServer) {
+    const announced = <A, E>(change: Effect.Effect<A, E>) =>
+      Effect.tap(change, () => Effect.sync(() => access.changed?.()));
+
+    // The grant behind a write, where Events are served: its own subscription is told the change was its own.
+    const actor = access.cooking?.principal;
+
+    server.registerTool(
+      "get_cooking_day",
+      {
+        title: "Read a cooking day",
+        description:
+          "Read the shared cooking agenda for one date: serving groups, dishes, untimed prep (daysAhead is the earliest day to start, never a deadline), timed steps with startAt in minutes after local midnight, each task's done state and any linked timer. overview adds the next step, blockers (a due step whose prep or earlier step is unfinished), active timer deadlines, a per-meal forecast, and checkpoints: the latest start of each open step. Nothing notifies you when a step is simply not started, so schedule your own wake-up at a checkpoint and read again before speaking. Returns {day: null, overview: null} before anyone has set the day up; read list_meals with start and end both set to the date for its planned meals, snapshots, scales, slots and notes. A dish whose status is not current was edited, moved or removed in the meal plan after the agenda was made; its steps stay until someone applies a new draft. This read writes nothing: a timer past its deadline reads as ended even before Hearth has recorded it. Task titles and details are yours to write when you draft an agenda. Once the cook has started, meaning any task is checked or any timer has been started, a change to the agenda is a suggestion: make it in your own conversation, where Hearth shows nothing of it, and save it only after the cook agrees.",
+        inputSchema: mcpSchema(Schema.Struct({ date: cookingChange.date })),
+        outputSchema: mcpSchema(
+          Schema.Struct({
+            day: Schema.NullOr(CookingDaySchema),
+            overview: Schema.NullOr(CookingOverviewSchema),
+          }),
+        ),
+        annotations: readAnnotations,
+      },
+      (input, context) => result("get_cooking_day", context, describeCookingDay(db, input.date)),
+    );
+
+    server.registerTool(
+      "propose_cooking_day",
+      {
+        title: "Check a cooking schedule without saving",
+        description:
+          "Validate a whole draft or adjustments to the saved day and return what Hearth would save. Nothing is saved or moved. A draft lists serving groups, the planned meals (mealId and revision from list_meals) and tasks: untimed prep up to three days ahead, and steps with the minutes each needs before anything after it can begin. You turn recipe prose into those actions and waits; do not trust a recipe's total minutes. Hearth schedules each step backward from its group's serving time, as late as the steps after it allow, and checks links, cycles and feasibility. adjustments move a serving time or one step on the saved day and keep checked steps, steps with a timer, other meals and prep in place. Returns valid, the revisions it was computed from (expectedRevision for apply_cooking_day, and each meal's), then either problems, or schedule with startAtLocal times, changedTaskIds, assumptions and conflicts (competing hands-on work, clashing oven temperatures; warnings to weigh, not errors). A duration is never shortened to make a time fit: an impossible target comes back as a problem that names the constraint. Reuse a task's id in later drafts to keep its check and timer. A draft that drops a step whose timer is running or not yet dismissed, or reuses a checked or timed task's id for another dish, is a problem: stop the timer with the cook's say-so or keep the step, and give the new task its own id. Ask the cook before relying on a make-ahead assumption you are unsure of.",
+        inputSchema: mcpSchema(Schema.Struct(cookingChange).check(oneChange)),
+        outputSchema: mcpSchema(CookingProposalSchema),
+        annotations: readAnnotations,
+      },
+      ({ date, draft, adjustments }, context) =>
+        result(
+          "propose_cooking_day",
+          context,
+          proposeCookingDay(db, date, draft ? { draft } : { adjustments: adjustments ?? [] }),
+        ),
+    );
+
+    server.registerTool(
+      "apply_cooking_day",
+      {
+        title: "Save a cooking schedule",
+        description:
+          "Save a draft or adjustments; propose_cooking_day first. Before the cook has started you may save the agenda you drafted, with your own task titles and details. Once any task is checked or any timer has been started, a change is a suggestion: show the cook the proposal in your conversation and save it only after they agree. expectedRevision is the proposal's expectedRevision: null to set a day up, else the agenda revision it was computed from. It applies only if the agenda is still at that revision and every dish's meal is still at the revision in the draft; otherwise it fails and changes nothing, so read get_cooking_day and list_meals again, re-propose and ask again. requestId is your own stable ID for this change: resend the same one after a lost response and it applies once, and never reuse it for a different change, which is refused. Returns {day}. The cook sees the new times in Hearth as an ordinary edit, with nothing that names an agent.",
+        inputSchema: mcpSchema(
+          Schema.Struct({ ...cookingChange, requestId: RequestIdSchema, expectedRevision }).check(oneChange),
+        ),
+        outputSchema: mcpSchema(savedDay),
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: true,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
+      },
+      ({ date, draft, adjustments, requestId, expectedRevision }, context) =>
+        result(
+          "apply_cooking_day",
+          context,
+          announced(
+            draft
+              ? applyCookingDay(db, date, { requestId, expectedRevision, draft, actor })
+              : adjustCookingDay(db, date, {
+                  requestId,
+                  expectedRevision,
+                  adjustments: adjustments ?? [],
+                  actor,
+                }),
+          ),
+        ),
+    );
+
+    server.registerTool(
+      "update_cooking_task",
+      {
+        title: "Record progress on a cooking task",
+        description:
+          "Record one explicit action on a task: complete or uncheck it; startTimer (minutes defaults to the step's preset), extendTimer or stopTimer on a step's linked timer (stopTimer cancels a running timer and dismisses an ended one), naming the timerId and timerVersion you last read on that step's timer so a timer someone replaced or extended since is refused, not changed; or delay a timed step's start by some minutes, which is refused with the reason if it would shorten a step or miss the serving time, or if the step has a timer: extend the timer instead. complete and uncheck set a state, they never toggle, and an action whose goal is already true changes nothing but still uses up its requestId. requestId is your own stable ID: resend the same one after a lost response and it applies once, and never reuse it for a different action, which is refused. Returns {day}. A timer you start counts down on every device showing the agenda, but only the device that started a timer chimes, so a timer started here makes no sound in the kitchen. Act only on what the cook asked for or approved.",
+        inputSchema: mcpSchema(
+          Schema.Struct({
+            date: cookingChange.date,
+            taskId: id,
+            requestId: RequestIdSchema,
+            action: CookingActionSchema,
+          }),
+        ),
+        outputSchema: mcpSchema(savedDay),
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
+      },
+      ({ date, taskId, requestId, action }, context) =>
+        result(
+          "update_cooking_task",
+          context,
+          announced(updateCookingTask(db, date, taskId, { requestId, action, actor })),
+        ),
+    );
   }
 
   return createMcpHandler(
@@ -1105,7 +1255,17 @@ export function recipeMcp(
         );
       }
 
+      if (access.household) registerCooking(server);
+
       if (access.support) registerSupport(server, access.support, era);
+      else if (era === "modern" && access.cooking)
+        attachEvents(
+          server,
+          { ...access.cooking.env, DB: db },
+          access.cooking.principal,
+          access.cooking.delivered,
+          { support: false, cooking: true },
+        );
       else if (era === "modern") forbidEvents(server);
 
       return server;

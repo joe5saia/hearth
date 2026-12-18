@@ -895,9 +895,9 @@ stateless Streamable HTTP handler (MCP 2026-07-28), with legacy client compatibi
 the SDK. Recipe persistence and validation are shared with the website API in `src/recipes.ts`;
 search uses the same predicate as the app. The household is shared, not partitioned per user.
 
-The 27 tools cover all shared app state: recipes and imports, collections, grocery catalog and
-ingredient links, meal planning, dated shopping lists and their items, checking, saved route
-order, and sample data. Browser-local timers, audio, clipboard and screen navigation intentionally
+The 31 tools cover all shared app state: recipes and imports, collections, grocery catalog and
+ingredient links, meal planning, cooking days, dated shopping lists and their items, checking,
+saved route order, and sample data. Browser-local timers, audio, clipboard and screen navigation intentionally
 remain in the browser; this is shared-state coverage, not literal remote browser parity.
 
 ### Tools by workflow
@@ -943,6 +943,79 @@ if any entry is stale. `create_recipes` generates fresh IDs and needs no revisio
 | `set_shopping_order`    | `{aisles,items}` replaces both complete arrays globally. Use exact aisle strings and **`item.key`**; values must be unique. Omitted entries follow default order; empty arrays reset it. The route is shared by every list.                                                                                  |
 | `add_demo_data`         | Explicit `{today}` local date; creates real shared sample recipes, linked grocery products, meals and a sample shopping list only when no recipes exist. Existing matching products are reused. Use only on user request.                                                                                    |
 
+| Cooking day           | Contract                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `get_cooking_day`     | `{date}` → `{day,overview}`, both null before the day is set up. `day` holds serving groups, dishes (with `status` when the planned meal was edited, moved or removed since), untimed prep (`daysAhead` is the earliest start, never a deadline), steps with `startAt` in minutes after local midnight, `done`, any linked `timer` (`id`, `version`, `endsAt`), and `timedOutAt` once a timer that ran out was dismissed. `overview` adds progress, the next step, blockers, active deadlines, a per-meal forecast, and `checkpoints`: the latest start of every unfinished timed step without a timer, with `overdue` on the ones already past it. A running timer keeps holding its meal's forecast after its step is checked off, and a timer that ran out on an unchecked step counts that step's time as spent, also after it is dismissed. Clock times are wall-clock times in the day's zone, on the days the clocks change too. |
+| `propose_cooking_day` | `{date, draft}` or `{date, adjustments}` → the schedule Hearth would save (`schedule`, `changedTaskIds`, `assumptions`, `conflicts`) with the revisions it used, or `valid:false` with `problems`. Saves nothing. Hearth schedules each step backward from its serving time and never shortens a duration. A moved serving time carries its meal's open steps with it; checked steps and steps with a timer stay, and a carried step that would land too late for what follows it starts earlier instead.                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `apply_cooking_day`   | The same change plus `requestId` and `expectedRevision` (the proposal's; null to set a day up) → `{day}`. Applies only while the agenda and every listed meal are at the revisions read; otherwise it fails and changes nothing. A draft that drops a step whose timer is running or not yet dismissed, or reuses a checked or timed task's ID for another dish, is refused (and reported by `propose_cooking_day`) until the timer is stopped or the task gets its own ID. A repeated `requestId` applies once.                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `update_cooking_task` | `{date,taskId,requestId,action}` → `{day}`. `action.type` is `complete`, `uncheck`, `startTimer`, `extendTimer`, `stopTimer` (cancels a running timer, dismisses an ended one) or `delay` (refused on a step that has a timer). `extendTimer` and `stopTimer` carry the `timerId` and `timerVersion` last read, and are refused with a conflict when the step's timer was replaced or extended since. States are explicit, never toggles; a repeated `requestId` applies once. A timer started remotely makes no sound in the kitchen.                                                                                                                                                                                                                                                                                                                                                                                                  |
+
+The website and these tools share `src/cooking.ts` and the rules in `src/cooking-contract.ts`, so
+each sees the other's writes. For a day's meals, call `list_meals` with `start` and `end` both set
+to the date. An agent turns recipe prose into steps and waits; Hearth validates links, order,
+cycles and feasibility, and flags competing hands-on work and clashing oven temperatures as
+`conflicts` without rescheduling them. An agent writes the agenda's task titles and details itself
+when it drafts a day. Once the cook has started, meaning any task is checked or any timer has been
+started, a change to the agenda is a suggestion: Hearth has no surface for one, so it and its
+approval happen in the agent's own conversation, and an approved change appears in Hearth as an
+ordinary edit.
+
+`get_cooking_day` and `propose_cooking_day` write nothing: a timer past its deadline reads as ended
+before the minute cron has recorded it. Saving a draft or adjustments ends no timer either, so the
+revision a proposal returned is still the day's when it is applied. A `requestId` repeats one
+change. Hearth keeps a digest of what each ID asked for, so the same ID with a different task,
+action, date or draft is refused with a conflict and changes nothing. The digest ignores the order
+of keys and whether a draft spells out its defaults, and an action that found its goal already true
+uses up its ID like any other.
+
+### Cooking day events
+
+`cooking_day.changed` is an MCP Events type (the same `io.modelcontextprotocol/events` extension as
+`support.message`, with its own event log and outbox in migration `0018_cooking_days.sql`). A
+subscription names one date in `arguments: {date}` and receives a signed Standard Webhooks POST for
+each change to that day only: `task.completed`, `task.unchecked`, `timer.started`,
+`timer.extended` (with `previousEndsAt` and `endsAt`), `timer.ended`, `timer.canceled`,
+`timer.dismissed` and `schedule.changed`. Countdown ticks are never sent. Each delivery carries
+`eventId`, the day's `revision`, and `sequence`, the change's position in that day's own log.
+
+- A change and its event commit in one D1 batch. Timers end on the server: the MCP Worker's
+  minute cron, the website's read of the day and any action on a task end a running timer whose
+  deadline passed, checking its version in the same write, so an extended timer's old deadline ends
+  nothing and a canceled timer never ends. An MCP read never writes, and saving or moving the
+  schedule ends no timer: it judges the day as the clock shows it. A failed cron step is recorded
+  as `delivery_failed` under its own `operation` (`cooking.expireTimers` or `events.pruneCooking`)
+  and retried by the next run.
+- A change the subscribing grant made itself through MCP carries `own: true`, so a harness need not
+  wake for what it just did. The cook's changes, other grants' and timers that ran out carry no
+  `own`.
+- Subscribe before reading the day. A grant lasts at most a day; subscribing again renews it under
+  the same ID. A failed delivery is retried with the same `webhook-id` and `eventId` (five attempts
+  over about 15 minutes, then the subscription is suspended until renewed). A subscription that
+  lapsed replays everything after the `cursor` it passes. Deduplicate by `eventId` and read the day
+  again when `sequence` skips. A delivery's `cursor` is the position safely behind it.
+- One subscription's changes are sent one at a time in `sequence` order. A change made while an
+  earlier one is still being sent goes out as soon as that send finishes, without waiting for the cron. A change the receiver did not
+  accept is retried before any later one is sent, also across overlapping delivery runs, so later
+  changes wait behind it. Order is still not a guarantee a receiver may rely on alone: a delivery
+  whose answer was lost is sent again, and a subscription renewed with an older `cursor` replays.
+  A change whose record can no longer be read is abandoned, so it never holds back the ones after
+  it. A delivery run takes up nothing new after 20 seconds or about a hundred changes, which keeps
+  it inside a Worker's limits; the next minute's run carries on. A cooking subscription that lapsed more than a week ago is removed with its outbox rows; the
+  day's change log stays, so a later subscribe with a cursor still replays.
+- Nothing fires when a step is simply not started. A harness schedules its own wake-up at
+  `get_cooking_day`'s `checkpoints` and reads the day again before saying anything.
+- **Off unless configured.** A `recipes` grant may subscribe only where the MCP Worker has
+  `COOKING_WEBHOOK_PREFIXES`, a comma-separated list of https URL prefixes. A callback is parsed
+  before it is compared: it must be https without a user name, password or query string and without
+  an encoded slash or backslash, on a prefix's own host and port, and under the prefix's path by
+  whole segments, so `..`, a look-alike host or a longer path segment does not match. Hearth stores
+  and calls the parsed URL without its fragment, so two spellings of one address are one
+  subscription, and one grant may hold at most five subscriptions to one cooking day. A cooking
+  subscription never targets a `support.message` endpoint. Production does not set it, so production household grants are still refused Events
+  (`-32024`) exactly as before; `support.message` keeps its exact-URL list and Marcus-only scope,
+  and Marcus's Access service token is sent only to those exact URLs. The MCP Preview sets the
+  prefix to Amp's plugin webhook route.
+
 ### Composition and write safety
 
 Ranges are **inclusive**, explicit local calendar dates in `YYYY-MM-DD` form, with `start <= end`,
@@ -964,7 +1037,7 @@ is only for route ordering. Shopping list writes use the list ID from `list_shop
 
 Every tool advertises JSON input/output schemas and returns `structuredContent` plus equivalent
 JSON text for code-mode and older clients. The existing single `recipes` OAuth scope and grant
-remain unchanged and expose all 27 tools. When a tool's inputs change, clients must refresh
+remain unchanged and expose all 31 tools. When a tool's inputs change, clients must refresh
 their tool inventory and start a new chat, and plugin users must install the matching plugin
 release so bundled skills agree (see the plugin README's tool-contract section). Reconnecting
 or reconsenting is needed only if the scope changes.

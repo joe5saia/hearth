@@ -8,13 +8,21 @@ import OAuthProvider, {
 import { Effect, Option } from "effect";
 import { verifyAccess } from "./access";
 import { recipeMcp } from "./mcp";
-import { deliverEvents } from "./events";
+import { expireCookingTimers } from "./cooking";
+import {
+  COOKING_DAY_CHANGED,
+  cookingEventsEnabled,
+  deliverEvents,
+  pruneCookingSubscriptions,
+  SUPPORT_MESSAGE,
+} from "./events";
 import { actOnce, ticketMessage } from "./marcus-actions";
 import { consentPage } from "./mcp-consent";
 import {
   background,
   observedDelivery,
   observedFetch,
+  record,
   type Observation,
   type TelemetryEnv,
 } from "./observability";
@@ -33,6 +41,11 @@ export interface McpEnv extends TelemetryEnv {
   SUPPORT_CLIENT_ID?: string;
   /** Comma-separated webhook URLs `events/subscribe` accepts; no other URL can receive deliveries. */
   EVENTS_WEBHOOK_URLS?: string;
+  /**
+   * Comma-separated https URL prefixes of an agent harness's webhook route. Set, `recipes` grants may
+   * subscribe to `cooking_day.changed` with a callback under one of them; unset, they are refused Events.
+   */
+  COOKING_WEBHOOK_PREFIXES?: string;
   MARCUS_HOOKS_ACCESS_CLIENT_ID?: SecretsStoreSecret;
   MARCUS_HOOKS_ACCESS_CLIENT_SECRET?: SecretsStoreSecret;
 }
@@ -150,11 +163,17 @@ async function authorize(
 
       for (const id of replaced) await oauth.revokeGrant(id, subject);
 
-      // Without support, this principal's webhook subscriptions end and their pending deliveries go with them.
-      if (approved.request.clientId === env.SUPPORT_CLIENT_ID && !approved.request.scope.includes("support"))
-        await env.DB.prepare("DELETE FROM event_subscriptions WHERE principal=?")
-          .bind(`${approved.request.clientId} ${subject}`)
-          .run();
+      // Marcus's new grant replaced the earlier ones, so the subscriptions its scope no longer covers end here
+      // and their pending deliveries go with them: support messages without support, cooking days without recipes.
+      if (approved.request.clientId === env.SUPPORT_CLIENT_ID)
+        for (const [scope, name] of [
+          ["support", SUPPORT_MESSAGE],
+          ["recipes", COOKING_DAY_CHANGED],
+        ] as const)
+          if (!approved.request.scope.includes(scope))
+            await env.DB.prepare("DELETE FROM event_subscriptions WHERE principal=? AND name=?")
+              .bind(`${approved.request.clientId} ${subject}`, name)
+              .run();
 
       approved.headers.set("Location", redirectTo);
 
@@ -226,16 +245,16 @@ export default {
                 { status: 403, headers: { "Cache-Control": "no-store" } },
               );
 
+            const delivered = () => void observation.run(background(ctx, deliverEvents(env)), tracer);
+            const events = { principal, env, delivered };
+
             const serve = (request: Request) =>
               recipeMcp(env.DB, env.AI, observation, tracer, ctx, env, {
                 household: auth.scope.includes("recipes") || message !== undefined,
-                ...(support && {
-                  support: {
-                    principal,
-                    env,
-                    delivered: () => void observation.run(background(ctx, deliverEvents(env)), tracer),
-                  },
-                }),
+                ...(support && { support: events }),
+                // The grant's own scope, not a ticket message, opens a day's changes to its webhook.
+                ...(auth.scope.includes("recipes") && cookingEventsEnabled(env) && { cooking: events }),
+                changed: delivered,
               }).fetch(request, {
                 authInfo: {
                   token: auth.token,
@@ -289,8 +308,36 @@ export default {
     });
   },
 
-  /** Retries due webhook deliveries; never contacts a subscriber except to deliver. */
-  async scheduled(_controller: ScheduledController, env: McpEnv, ctx: ExecutionContext) {
-    ctx.waitUntil(observedDelivery(env, deliverEvents(env)));
+  /**
+   * One run of the minute timer: ends linked cooking timers whose deadline passed, drops long-lapsed cooking
+   * subscriptions, then sends due webhook deliveries; it never contacts a subscriber except to deliver. A timer
+   * nobody is watching still ends within a minute of its deadline. A step that fails is recorded under its own
+   * operation and retried by the next run, and deliveries that are already due still go out. Resolves to
+   * whether the first two steps succeeded; a delivery that fails is recorded on its own row.
+   */
+  async scheduled(_controller: ScheduledController, env: McpEnv, _ctx: ExecutionContext) {
+    let clean = true;
+
+    const kept = <E extends Error & { readonly _tag: string }>(
+      operation: string,
+      step: Effect.Effect<unknown, E>,
+    ) =>
+      step.pipe(
+        Effect.catch((error) => {
+          clean = false;
+
+          return record("delivery_failed", { operation, reason: error._tag, outcome: "error" }, error);
+        }),
+      );
+
+    await observedDelivery(
+      env,
+      kept("cooking.expireTimers", expireCookingTimers(env.DB)).pipe(
+        Effect.andThen(kept("events.pruneCooking", pruneCookingSubscriptions(env.DB))),
+        Effect.andThen(deliverEvents(env)),
+      ),
+    );
+
+    return clean;
   },
 };

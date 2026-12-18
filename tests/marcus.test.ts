@@ -624,12 +624,27 @@ it("lets Marcus hold recipes and support in one grant, step up to it, and opt ou
   const db = await worker.getD1Database("DB", "mcp");
   expect(await db.prepare("SELECT COUNT(*) AS n FROM marcus_actions").first("n")).toBe(0);
 
-  // Opt out: re-consent with support unchecked keeps recipes and ends the subscription.
+  // The combined grant also watches a cooking day, which its recipes scope covers.
+  const names = async () =>
+    (await db.prepare("SELECT name FROM event_subscriptions ORDER BY name").all()).results.map(
+      (row) => row.name,
+    );
+
+  await db
+    .prepare(
+      `INSERT INTO event_subscriptions(id,principal,name,arguments,url,secret,expires_at)
+       SELECT 'sub_cooking',principal,'cooking_day.changed','{"date":"2026-12-13"}',url,secret,expires_at
+       FROM event_subscriptions`,
+    )
+    .run();
+  expect(await names()).toEqual(["cooking_day.changed", "support.message"]);
+
+  // Opt out: re-consent with support unchecked keeps recipes, ends the support subscription and keeps the day's.
   const out = await login(marcusClient, ["recipes"]);
 
   if (!out.token || !out.refresh) throw new Error("No opt-out token");
   expect(out.scope).toBe("recipes");
-  expect(await db.prepare("SELECT COUNT(*) AS n FROM event_subscriptions").first("n")).toBe(0);
+  expect(await names()).toEqual(["cooking_day.changed"]);
   expect((await refresh(next.refresh_token ?? "")).status).toBe(400);
   const afterRefresh = OAuthTokensSchema.parse(await (await refresh(out.refresh)).json());
   expect(afterRefresh.scope).toBe("recipes");
@@ -642,4 +657,8 @@ it("lets Marcus hold recipes and support in one grant, step up to it, and opt ou
   await site("joe", "/api/marcus/tickets", { ticketId: randomUUID(), messageId: unheard, text: "Anyone?" });
   expect((await db.prepare(outboxRows).bind(unheard).all()).results).toHaveLength(0);
   expect(deliveries).toHaveLength(0);
+
+  // A grant without recipes cannot read a cooking day, so replacing the grant with one ends that subscription.
+  await login(marcusClient, ["support"]);
+  expect(await names()).toEqual([]);
 });

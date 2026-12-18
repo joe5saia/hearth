@@ -9,6 +9,8 @@ export const readOnlyTools = new Set([
   "list_meals",
   "list_shopping_lists",
   "get_shopping_list",
+  "get_cooking_day",
+  "propose_cooking_day",
   "support_messages",
 ]);
 

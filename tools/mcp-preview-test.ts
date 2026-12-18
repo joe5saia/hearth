@@ -92,12 +92,12 @@ export async function checkHousehold(rpc: (method: string, params?: { name: stri
   const wireProperty = z.object({ type: z.string() });
   const tools = z.object({ tools: z.array(z.object({ name: z.string(), outputSchema: z.object({ type: z.string() }).optional(), inputSchema: z.unknown() })) }).parse(await rpc("tools/list")).tools;
   assert.deepEqual(tools.map((tool) => tool.name).sort(), [
-    "add_demo_data", "add_shopping_items", "create_recipes", "create_shopping_list", "delete_collection",
-    "delete_grocery", "delete_meal", "delete_recipe", "delete_shopping_list", "feedback", "get_recipes",
-    "get_shopping_list", "import_recipe", "list_collections", "list_groceries", "list_meals",
-    "list_shopping_lists", "match_groceries", "remove_shopping_items", "save_collection", "save_grocery",
-    "save_meal", "search_recipes", "set_shopping_item", "set_shopping_order", "update_recipes",
-    "update_shopping_list",
+    "add_demo_data", "add_shopping_items", "apply_cooking_day", "create_recipes", "create_shopping_list",
+    "delete_collection", "delete_grocery", "delete_meal", "delete_recipe", "delete_shopping_list", "feedback",
+    "get_cooking_day", "get_recipes", "get_shopping_list", "import_recipe", "list_collections", "list_groceries",
+    "list_meals", "list_shopping_lists", "match_groceries", "propose_cooking_day", "remove_shopping_items",
+    "save_collection", "save_grocery", "save_meal", "search_recipes", "set_shopping_item", "set_shopping_order",
+    "update_cooking_task", "update_recipes", "update_shopping_list",
   ]);
   assert.ok(tools.every((tool) => tool.outputSchema?.type === "object"));
   const createTool = tools.find((tool) => tool.name === "create_recipes");

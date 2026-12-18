@@ -593,7 +593,7 @@ it("allows OAuth grants for only the configured preview service and rejects unre
       .sign(signingKey);
 
   const preview = await login(scopes, false, await sign({ sub: "", common_name: "preview-test.access" }));
-  expect(await listTools(preview)).toHaveLength(27);
+  expect(await listTools(preview)).toHaveLength(31);
 
   for (const claims of [
     { sub: "", common_name: "other.access" },
@@ -632,11 +632,12 @@ it("advertises CIMD and resource discovery; denies anonymous and forged tokens",
   await login(scopes, true);
 });
 
-it("publishes all 27 code-mode-friendly schemas with the single recipes scope", async () => {
+it("publishes all 31 code-mode-friendly schemas with the single recipes scope", async () => {
   const tools = await listTools();
   expect(tools.map((t) => t.name).sort()).toEqual([
     "add_demo_data",
     "add_shopping_items",
+    "apply_cooking_day",
     "create_recipes",
     "create_shopping_list",
     "delete_collection",
@@ -645,6 +646,7 @@ it("publishes all 27 code-mode-friendly schemas with the single recipes scope", 
     "delete_recipe",
     "delete_shopping_list",
     "feedback",
+    "get_cooking_day",
     "get_recipes",
     "get_shopping_list",
     "import_recipe",
@@ -653,6 +655,7 @@ it("publishes all 27 code-mode-friendly schemas with the single recipes scope", 
     "list_meals",
     "list_shopping_lists",
     "match_groceries",
+    "propose_cooking_day",
     "remove_shopping_items",
     "save_collection",
     "save_grocery",
@@ -660,6 +663,7 @@ it("publishes all 27 code-mode-friendly schemas with the single recipes scope", 
     "search_recipes",
     "set_shopping_item",
     "set_shopping_order",
+    "update_cooking_task",
     "update_recipes",
     "update_shopping_list",
   ]);
