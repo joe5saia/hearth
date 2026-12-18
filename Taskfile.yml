@@ -213,6 +213,9 @@ tasks:
   navigation:smoke:
     desc: Deep links, sharing and browser history E2E on desktop/iPhone/iPad (run ui:setup first; local disposable fixtures; optional -- local URL --only <regex>)
     cmds: ["node tools/navigation-smoke.ts {{.CLI_ARGS}}"]
+  cooking:smoke:
+    desc: Cooking agenda E2E on iPad landscape/portrait, iPhone and desktop (run ui:setup first; local disposable fixtures, best on dev:empty; optional -- local URL --only <regex>)
+    cmds: ["node tools/cooking-smoke.ts {{.CLI_ARGS}}"]
   state:smoke:
     desc: Two-device stale drafts, resume refresh, conflicts and deletion E2E (run ui:setup first; optional -- local URL --only <regex>)
     cmds: ["node tools/state-smoke.ts {{.CLI_ARGS}}"]

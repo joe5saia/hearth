@@ -1,0 +1,527 @@
+import assert from "node:assert/strict";
+import { mkdir } from "node:fs/promises";
+import { resolve } from "node:path";
+import { clock } from "../src/cooking-contract.ts";
+import { addDays } from "../src/domain.ts";
+import { seedCookingWeekend, type CookingFixture } from "./cooking-fixtures.ts";
+import { smokeArgs } from "./smoke-args.ts";
+
+// Supplied by ui:setup alongside the browser runtime below.
+// @ts-ignore Browser declarations exist only after task ui:setup, outside the checkout.
+import type * as Playwright from "/tmp/hearth-ui/node_modules/@playwright/test/index.d.ts";
+
+// The cooking agenda's acceptance checks on iPad landscape and portrait, iPhone and desktop. Every profile
+// seeds its own disposable weekend, so shared checks and timers never cross profiles.
+
+// Supplied by the repository's ui:setup task, not a project dependency.
+// @ts-expect-error External browser runtime.
+const { chromium, webkit, devices, expect }: typeof Playwright = await import("/tmp/hearth-ui/node_modules/@playwright/test/index.mjs");
+const { url, only, selected } = smokeArgs();
+const root = new URL(url).origin;
+assert(["localhost", "127.0.0.1"].includes(new URL(root).hostname), "Disposable local data only");
+const artifacts = resolve(".amp/in/artifacts");
+await mkdir(artifacts, { recursive: true });
+const errors: string[] = [];
+const seeded: CookingFixture[] = [];
+let count = 0;
+
+// Nothing an agent says or needs belongs in Hearth: the agenda has no agent, suggestion or subscription UI.
+const agentWords = /\b(agent|suggest\w*|subscri\w*|approve\w*|amp)\b/i;
+
+try {
+  for (const [engine, profile, device, options] of [
+    [webkit, "ipad-landscape", "touch", devices["iPad Pro 11 landscape"]],
+    [webkit, "ipad-portrait", "touch", devices["iPad Pro 11"]],
+    [webkit, "iphone", "touch", devices["iPhone 14"]],
+    [chromium, "desktop", "desktop", { viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 }],
+  ] as const) {
+    // A profile none of whose checks can be selected seeds nothing.
+    if (only && /^[a-z-]+$/i.test(only) && !profile.includes(only.toLowerCase())) continue;
+    const fixture = await seedCookingWeekend(root, { midLunch: true });
+    seeded.push(fixture);
+    const { saturday, sunday, ids } = fixture;
+    const before = await fixture.household();
+    const browser = await engine.launch();
+    const context = await browser.newContext({ ...options, timezoneId: "America/New_York" });
+    const page = await context.newPage();
+    let scenario = "initial load";
+
+    page.on("pageerror", (error) => {
+      const message = `${profile}: ${scenario}: ${error.name}: ${error.message}`;
+      errors.push(message);
+      console.error(message);
+    });
+
+    try {
+      const check = async (name: string, run: () => Promise<void>) => {
+        if (!selected(`${profile}: ${name}`)) return;
+        scenario = name;
+
+        try {
+          await run();
+        } catch (error) {
+          // What the page showed when a check failed, outside the reviewable artifacts.
+          await page.screenshot({ path: `/tmp/cooking-smoke-${profile}-failure.png` }).catch(() => {});
+          throw error;
+        }
+
+        count++;
+        console.log(`PASS ${profile}: ${name}`);
+      };
+
+      const link = (date: string, cook = true) =>
+        `${root}/?device=${device}#/plan?week=${saturday}${cook ? `&view=cook&date=${date}` : ""}`;
+
+      // Writes are sent one after another and a page that goes away drops the ones still waiting, so
+      // a check lets them finish before it reloads: no write in flight, and none started for a moment.
+      let writing = 0;
+      let wrote = 0;
+      page.on("request", (request) => { if (request.method() !== "GET") { writing++; wrote++; } });
+      const settled = (request: Playwright.Request) => { if (request.method() !== "GET") writing--; };
+      page.on("requestfinished", settled);
+      page.on("requestfailed", settled);
+
+      const saved = async () => {
+        for (let seen = -1; writing > 0 || seen !== wrote; ) {
+          seen = wrote;
+          await page.waitForTimeout(300);
+        }
+      };
+
+      const open = async (target: Playwright.Page, date: string) => {
+        if (target === page) await saved();
+        await target.goto(link(date), { waitUntil: "networkidle" });
+        await target.reload({ waitUntil: "networkidle" });
+        await expect(target.locator(".agenda")).toBeVisible();
+      };
+
+      const shot = async (name: string, fullPage = false) => {
+        await page.evaluate(() => document.fonts.ready);
+        await page.screenshot({ path: resolve(artifacts, `cooking-${profile}-${name}.png`), fullPage });
+      };
+
+      const agenda = page.locator(".agenda");
+      const dialog = () => page.locator(".modal[data-open]");
+      const progress = (target = page) => target.locator(".agenda-progress");
+      const row = (title: string, target = page) => target.locator(".agenda-row:not(.forward)", { has: target.getByText(title, { exact: true }) });
+      const timeOf = async (title: string) => (await row(title).locator(".agenda-time").innerText()).split("\n")[0];
+      const tray = page.locator(".agenda-tray");
+      const seconds = (text: string) => { const [m, s] = text.split(":").map(Number); return m * 60 + s; };
+      const left = async (name: string) => seconds(await tray.locator("span", { hasText: name }).locator("b").innerText());
+
+      await check("the date and Cook this day open the agenda, and Back returns to the plan", async () => {
+        await page.goto(link(saturday, false), { waitUntil: "networkidle" });
+        const day = page.locator(`#plan-${saturday}`);
+        await expect(day.locator(".meal-card")).toHaveCount(5);
+        await expect(day.getByRole("button", { name: /^Add meal for/ })).toBeVisible();
+        const cook = day.getByRole("button", { name: /^Cook this day/ });
+        const box = await cook.boundingBox();
+        assert(box && box.width >= 44 && box.height >= 44, "Cook this day is a 44 px target");
+        await day.evaluate((element) => element.scrollIntoView({ block: "start" }));
+        await shot("plan");
+        await day.getByRole("button", { name: /^Open the cooking agenda for Saturday/ }).click();
+        await expect(agenda.getByRole("heading", { name: "Cooking agenda" })).toBeVisible();
+        expect(page.url()).toContain(`view=cook&date=${saturday}`);
+        await page.goBack();
+        await expect(day.locator(".meal-card")).toHaveCount(5);
+        await cook.click();
+        await expect(agenda).toBeVisible();
+        await agenda.getByRole("button", { name: "Meal plan" }).click();
+        await expect(agenda).toHaveCount(0);
+        await expect(day.locator(".meal-card")).toHaveCount(5);
+        // Meal cards keep their own gestures: a card still opens its meal, not the agenda.
+        await day.locator(".meal-card").first().click();
+        await expect(dialog()).toHaveAttribute("aria-label", "Meal details");
+      });
+
+      await check("Saturday shows five dishes, four untimed prep windows and interleaved lunch", async () => {
+        await open(page, saturday);
+        await expect(progress()).toContainText("16 of 37 done");
+        await expect(agenda.locator(".agenda-label")).toHaveText(/Saturday, [a-z]+ \d+, 20\d\d/i);
+        const next = agenda.locator(".agenda-row.now");
+        await expect(next).toContainText("Bake at 425°F");
+        await expect(next.locator(".agenda-time")).toContainText("11:55 AM");
+        await expect(next.locator(".agenda-time")).toContainText(/up next/i);
+        // The next unfinished action is in view on arrival.
+        await expect(next).toBeInViewport();
+        const order = await agenda.locator(".agenda-row:not(.forward) .agenda-task b").allInnerTexts();
+        assert.deepEqual(order.slice(0, 5), ["Bake at 425°F", "Roll the meatballs", "Simmer the meatballs", "Lower the oven to 350°F", "Fry the tortilla strips"]);
+        assert.deepEqual(await Promise.all(order.slice(0, 5).map(timeOf)), ["11:55 AM", "11:56 AM", "12:07 PM", "12:10 PM", "12:11 PM"]);
+        await shot("agenda");
+        await agenda.getByRole("button", { name: /Prep ahead · 3\/5 done/ }).click();
+        const windows = await agenda.locator(".agenda-prep .agenda-window").allInnerTexts();
+        // The phone layout puts the date on the window's own line, so compare the window's name only.
+        assert.deepEqual(windows.map((text) => text.replace(/\s*[A-Z][a-z]{2}, [A-Z][a-z]+ \d+$/, "")), ["Up to 3 days ahead", "Up to 2 days ahead", "Up to 1 day ahead", "The morning of", "The morning of"]);
+        assert(windows.every((text) => !/\d:\d\d/.test(text)), "Prep windows carry dates, never clock times");
+        assert.match(windows[0], /Wed, [A-Z][a-z]+ \d+/);
+        await shot("prep");
+        await agenda.getByRole("button", { name: /Show 13 earlier steps/ }).click();
+        const dishes = new Set(await agenda.locator(".agenda-task small").allInnerTexts());
+        assert.equal(dishes.size, 5, `Five dishes, got ${[...dishes].join(", ")}`);
+        assert(!agentWords.test(await page.locator("body").innerText()), "No agent UI in Hearth");
+      });
+
+      await check("prep checks undo, survive reload and share one count with another device", async () => {
+        await open(page, saturday);
+        const prep = agenda.getByRole("button", { name: /Prep ahead/ });
+        if ((await prep.getAttribute("aria-expanded")) === "false") await prep.click();
+        const sequence = (await fixture.day(saturday))?.sequence ?? 0;
+        await agenda.getByRole("button", { name: "Complete Clean the leeks" }).click();
+        await expect(progress()).toContainText("17 of 37 done");
+        await agenda.getByRole("button", { name: "Undo Clean the leeks" }).click();
+        await expect(progress()).toContainText("16 of 37 done");
+        await agenda.getByRole("button", { name: "Complete Clean the leeks" }).click();
+        await expect(progress()).toContainText("17 of 37 done");
+        // All three taps are saved, in order.
+        await saved();
+        assert.equal((await fixture.day(saturday))?.sequence, sequence + 3);
+        assert.equal((await fixture.day(saturday))?.tasks.find((task) => task.title === "Clean the leeks")?.done, true);
+        await saved();
+        await page.reload({ waitUntil: "networkidle" });
+        await expect(progress()).toContainText("17 of 37 done");
+        const other = await (await browser.newContext({ ...options, timezoneId: "America/New_York" })).newPage();
+        await open(other, saturday);
+        await expect(progress(other)).toContainText("17 of 37 done");
+        const otherPrep = other.locator(".agenda").getByRole("button", { name: /Prep ahead/ });
+        if ((await otherPrep.getAttribute("aria-expanded")) === "false") await otherPrep.click();
+        await other.locator(".agenda").getByRole("button", { name: "Undo Clean the leeks" }).click();
+        // The first device learns of it by rereading the day, without a reload.
+        await expect(progress()).toContainText("16 of 37 done", { timeout: 15000 });
+        await other.context().close();
+      });
+
+      await check("checkbox, text and timer are separate 44 px targets and a step opens without losing the place", async () => {
+        await open(page, saturday);
+        const next = agenda.locator(".agenda-row.now");
+        const boxes = [];
+        for (const part of [".agenda-check", ".agenda-task", ".agenda-timer"]) {
+          const box = await next.locator(part).boundingBox();
+          assert(box && box.width >= 44 && box.height >= 44, `${part} is at least 44 × 44`);
+          boxes.push(box);
+        }
+        const [a, b, c] = boxes;
+        const before = (p: typeof a, q: typeof a) => p.x + p.width <= q.x + 0.5 || p.y + p.height <= q.y + 0.5;
+        const apart = (p: typeof a, q: typeof a) => before(p, q) || before(q, p);
+        assert(apart(a, b) && apart(b, c) && apart(a, c), "Targets do not overlap");
+        const task = next.locator(".agenda-task");
+        await row("Fry the tortilla strips").scrollIntoViewIfNeeded();
+        const fry = row("Fry the tortilla strips").locator(".agenda-task");
+        const scrolled = await page.evaluate(() => scrollY);
+        await fry.click();
+        await expect(dialog()).toContainText("Heat 2 cups oil to 375°F");
+        await expect(dialog()).toContainText("Vegetarian Tortilla Soup · Step 3");
+        await expect(dialog()).toContainText("Starts 12:11 PM");
+        await expect(dialog()).toContainText("Still to do first: Cut the tortilla strips");
+        await shot("step");
+        await page.keyboard.press("Escape");
+        await expect(dialog()).toHaveCount(0);
+        await expect(fry).toBeFocused();
+        assert(Math.abs((await page.evaluate(() => scrollY)) - scrolled) <= 2, "Escape restores the scroll position");
+        await fry.click();
+        await dialog().getByRole("button", { name: "Back to agenda" }).click();
+        await expect(dialog()).toHaveCount(0);
+        await expect(fry).toBeFocused();
+        await fry.click();
+        await expect(dialog()).toBeVisible();
+        // Outside the sheet: its backdrop.
+        await page.mouse.click(4, 4);
+        await expect(dialog()).toHaveCount(0);
+        assert(Math.abs((await page.evaluate(() => scrollY)) - scrolled) <= 2, "Tapping outside restores the scroll position");
+        await row("Roll the meatballs").locator(".agenda-task").click();
+        await expect(dialog()).toContainText("Note: Keep a few meatballs plain for the kids.");
+        await dialog().getByRole("button", { name: "Mark done" }).click();
+        await expect(dialog()).toHaveCount(0);
+        await expect(progress()).toContainText("17 of 37 done");
+        await expect(row("Roll the meatballs")).toHaveClass(/done/);
+        await row("Roll the meatballs").getByRole("button", { name: "Undo Roll the meatballs" }).click();
+        await expect(progress()).toContainText("16 of 37 done");
+        await expect(task).toBeVisible();
+      });
+
+      await check("timers start in one tap, run together, extend without moving the schedule, restore and cancel", async () => {
+        await open(page, saturday);
+        await row("Bake at 425°F").locator(".agenda-timer").click();
+        await expect(tray).toContainText("Bake at 425°F");
+        // Starting a timer does not check the step off.
+        await expect(progress()).toContainText("16 of 37 done");
+        await expect(row("Bake at 425°F")).not.toHaveClass(/done/);
+        await row("Bake at 425°F").getByRole("button", { name: "Complete Bake at 425°F" }).click();
+        await expect(progress()).toContainText("17 of 37 done");
+        await expect(tray).toContainText("Bake at 425°F");
+        await row("Lower the oven to 350°F").locator(".agenda-timer").click();
+        await expect(tray.locator("> span")).toHaveCount(2);
+        // Earliest deadline first.
+        assert.deepEqual((await tray.locator(".agenda-tray-name span").allInnerTexts()), ["Lower the oven to 350°F", "Bake at 425°F"]);
+        const was = await left("Bake at 425°F");
+        assert(was > 14 * 60 && was <= 15 * 60, `A 15 minute timer, got ${was}s`);
+        await tray.getByRole("button", { name: "Add 1 minute to Bake at 425°F" }).click();
+        await expect.poll(() => left("Bake at 425°F")).toBeGreaterThan(15 * 60 + 30);
+        assert.equal(await timeOf("Lower the oven to 350°F"), "12:10 PM", "An extension never moves the schedule");
+        await expect.poll(async () => (await fixture.day(saturday))?.tasks.find((task) => task.id === ids.bake && task.kind === "step" && task.timer?.version === 2)?.id).toBe(ids.bake);
+        await shot("timers");
+        // Timers keep running while reading other steps and meals, and after a reload.
+        await agenda.getByRole("button", { name: /^Dinner/ }).click();
+        await expect(tray.locator("> span")).toHaveCount(2);
+        await saved();
+        await page.reload({ waitUntil: "networkidle" });
+        await expect(tray.locator("> span")).toHaveCount(2);
+        await expect.poll(() => left("Bake at 425°F")).toBeGreaterThan(15 * 60);
+        // Away from the agenda the header's timer panel lists the same countdowns.
+        await agenda.getByRole("button", { name: "Meal plan" }).click();
+        await expect(agenda).toHaveCount(0);
+        const header = page.locator(".kitchen-timers");
+        await expect(header.locator(".timer-toggle")).toContainText("Lower the oven to 350°F");
+        await header.locator(".timer-toggle").click();
+        await expect(header.locator(".timer-panel.is-open .timer-card")).toHaveCount(2);
+        await expect(header.locator(".timer-card").nth(1)).toContainText("Bake at 425°F");
+        // The panel slides in; the capture waits until it has arrived.
+        await expect.poll(async () => (await header.locator(".timer-panel.is-open").boundingBox())?.x).toBe(0);
+        await shot("header-timers");
+        // The header's own controls act on the shared timer, not on a copy in this browser.
+        await header.getByRole("button", { name: "Cancel Lower the oven to 350°F" }).click();
+        await expect(header.locator(".timer-card")).toHaveCount(1);
+        await expect.poll(async () => (await fixture.day(saturday))?.tasks.some((task) => task.id === ids.lowerOven && task.kind === "step" && task.timer !== null)).toBe(false);
+        await fixture.act(saturday, ids.lowerOven, { type: "startTimer", minutes: 10 });
+        await open(page, saturday);
+        await tray.getByRole("button", { name: "Cancel Lower the oven to 350°F timer" }).click();
+        await expect(tray.locator("> span")).toHaveCount(1);
+        await expect(row("Lower the oven to 350°F").locator(".agenda-timer")).toBeVisible();
+        await tray.getByRole("button", { name: "Cancel Bake at 425°F timer" }).click();
+        await expect(tray).toHaveCount(0);
+        await expect.poll(async () => (await fixture.day(saturday))?.tasks.some((task) => task.kind === "step" && task.timer)).toBe(false);
+      });
+
+      await check("the header follows timers on two dates and drops one that another device stopped", async () => {
+        const timerOn = async (date: string, id: string) => (await fixture.day(date))?.tasks.flatMap((task) => (task.kind === "step" && task.id === id && task.timer ? [task.timer] : []))[0];
+        const stop = async (date: string, id: string) => {
+          const timer = await timerOn(date, id);
+          assert(timer, `A timer on ${id}`);
+          await fixture.act(date, id, { type: "stopTimer", timerId: timer.id, timerVersion: timer.version });
+        };
+        await fixture.act(saturday, ids.lowerOven, { type: "startTimer", minutes: 10 });
+        await open(page, saturday);
+        await expect(tray).toContainText("Lower the oven to 350°F");
+        await open(page, sunday);
+        await row("Cover and cook on low").locator(".agenda-timer").click();
+        await expect(tray).toContainText("Cover and cook on low");
+        await expect.poll(() => timerOn(sunday, ids.cover)).toBeTruthy();
+        await saved();
+        await agenda.getByRole("button", { name: "Meal plan" }).click();
+        await expect(agenda).toHaveCount(0);
+        const header = page.locator(".kitchen-timers");
+        if (!(await header.locator(".timer-panel.is-open").count())) await header.locator(".timer-toggle").click();
+        const cards = header.locator(".timer-panel.is-open .timer-card");
+        await expect(cards).toHaveCount(2);
+        // Someone ends Sunday's countdown elsewhere while this device still follows Saturday's.
+        await stop(sunday, ids.cover);
+        await expect(cards).toHaveCount(1, { timeout: 15000 });
+        await expect(cards).toContainText("Lower the oven to 350°F");
+        await stop(saturday, ids.lowerOven);
+        await expect(header.locator(".timer-card")).toHaveCount(0, { timeout: 15000 });
+      });
+
+      await check("unfinished prep comes forward once when its step is next, and meal tabs focus one meal", async () => {
+        for (const id of [ids.bake, ids.roll, ids.simmer, ids.lowerOven]) await fixture.act(saturday, id, { type: "complete" });
+        await open(page, saturday);
+        const total = Number((await progress().innerText()).match(/(\d+) of 37/)?.[1]);
+        const forward = agenda.locator(".agenda-row.forward");
+        await expect(forward).toHaveCount(1);
+        await expect(forward).toContainText("Cut the tortilla strips");
+        await expect(forward).toContainText("Prep first");
+        await expect(agenda.locator(".agenda-row.now")).toContainText("Fry the tortilla strips");
+        await shot("prep-forward");
+        await forward.getByRole("button", { name: "Complete Cut the tortilla strips" }).click();
+        await expect(forward).toHaveCount(0);
+        // The same task, counted once.
+        await expect(progress()).toContainText(`${total + 1} of 37 done`);
+        assert.equal((await fixture.day(saturday))?.tasks.filter((task) => task.title === "Cut the tortilla strips").length, 1);
+        await agenda.getByRole("button", { name: /^Dinner · 6:30 PM/ }).click();
+        const dishes = new Set(await agenda.locator(".agenda-sheet:not(.agenda-prep) .agenda-task small").allInnerTexts());
+        assert.deepEqual([...dishes], ["Leek and Mushroom Cottage Pie"]);
+        await expect(agenda.locator(".agenda-serve")).toContainText("6:30 PM · Serve dinner");
+        await agenda.getByRole("button", { name: /^Lunch · 12:30 PM/ }).click();
+        await agenda.getByRole("button", { name: /Show \d+ earlier steps/ }).click();
+        await expect(row("Soften the aromatics")).toHaveClass(/done/);
+        await row("Soften the aromatics").getByRole("button", { name: "Undo Soften the aromatics" }).click();
+        await expect(progress()).toContainText(`${total} of 37 done`);
+        await agenda.getByRole("button", { name: /Next: Dinner/ }).click();
+        await expect(agenda.getByRole("button", { name: /^Dinner/ })).toHaveAttribute("aria-pressed", "true");
+      });
+
+      await check("moving Sunday dinner 15 minutes keeps done work, a running timer and Saturday", async () => {
+        const saturdayBefore = await fixture.day(saturday);
+        await open(page, sunday);
+        await expect(progress()).toContainText("0 of 9 done");
+        const edit = agenda.getByRole("button", { name: "Edit serve time" });
+        await edit.click();
+        await dialog().getByRole("button", { name: "15 minutes later" }).click();
+        await expect(dialog().locator(".agenda-adjust b")).toHaveText("6:45 PM");
+        await shot("serve-time");
+        await dialog().getByRole("button", { name: "Cancel" }).click();
+        assert.equal(await timeOf("Bring the rice to a boil"), "6:00 PM", "Cancel discards the change");
+        await edit.click();
+        await dialog().getByRole("button", { name: "15 minutes later" }).click();
+        await dialog().getByRole("button", { name: "Update agenda" }).click();
+        await expect(dialog()).toHaveCount(0);
+        await expect(agenda.getByRole("button", { name: /^Dinner · 6:45 PM/ })).toBeVisible();
+        assert.deepEqual(await Promise.all(["Bring the rice to a boil", "Add peas and salmon", "Check the fish and rice"].map(timeOf)), ["6:15 PM", "6:30 PM", "6:38 PM"]);
+        await shot("sunday", true);
+        // Again with the rice done and its covered cook counting down.
+        await row("Bring the rice to a boil").getByRole("button", { name: "Complete Bring the rice to a boil" }).click();
+        await row("Cover and cook on low").locator(".agenda-timer").click();
+        await expect(tray).toContainText("Cover and cook on low");
+        const deadline = async () => (await fixture.day(sunday))?.tasks.flatMap((task) => (task.kind === "step" && task.timer ? [task.timer.endsAt] : []))[0];
+        await expect.poll(deadline).toBeGreaterThan(0);
+        const endsAt = await deadline();
+        await agenda.getByRole("button", { name: "Edit serve time" }).click();
+        await dialog().getByRole("button", { name: "15 minutes later" }).click();
+        await dialog().getByRole("button", { name: "Update agenda" }).click();
+        await expect(dialog()).toHaveCount(0);
+        await expect(agenda.getByRole("button", { name: /^Dinner · 7:00 PM/ })).toBeVisible();
+        await agenda.getByRole("button", { name: /Show 1 earlier step/ }).click();
+        assert.equal(await timeOf("Bring the rice to a boil"), "6:15 PM", "A finished step keeps its time");
+        assert.equal(await timeOf("Cover and cook on low"), "6:20 PM", "A step with a running timer keeps its time");
+        assert.equal(await timeOf("Add peas and salmon"), "6:45 PM");
+        assert.equal(await deadline(), endsAt, "The running deadline is untouched");
+        await expect(row("Bring the rice to a boil")).toHaveClass(/done/);
+        assert.equal((await fixture.day(saturday))?.revision, saturdayBefore?.revision, "Saturday is untouched");
+        await tray.getByRole("button", { name: "Cancel Cover and cook on low timer" }).click();
+        await expect(tray).toHaveCount(0);
+      });
+
+      await check("a failed check rolls back, a failed or stale serve-time save explains itself", async () => {
+        await open(page, sunday);
+        const done = (await progress().innerText()).match(/\d+ of \d+ done/)?.[0] ?? "";
+        const tasks = `**/api/cooking-days/${sunday}/tasks/**`;
+        await page.route(tasks, (route) => route.abort());
+        await row("Mix the cucumber yogurt").getByRole("button", { name: "Complete Mix the cucumber yogurt" }).click();
+        // Shown at once, then undone when the save is given up.
+        await expect(row("Mix the cucumber yogurt")).toHaveClass(/done/);
+        await expect(agenda.getByRole("alert")).toContainText(/couldn’t be saved|couldn’t be reached|connection/i, { timeout: 30000 });
+        await expect(row("Mix the cucumber yogurt")).not.toHaveClass(/done/);
+        await expect(progress()).toContainText(done);
+        await shot("failed-check");
+        await page.unroute(tasks);
+        await agenda.getByRole("alert").getByRole("button", { name: "Dismiss" }).click();
+        await expect(agenda.getByRole("alert")).toHaveCount(0);
+        const moves = `**/api/cooking-days/${sunday}/adjustments`;
+        await page.route(moves, (route) => route.abort());
+        await agenda.getByRole("button", { name: "Edit serve time" }).click();
+        await dialog().getByRole("button", { name: "15 minutes earlier" }).click();
+        await dialog().getByRole("button", { name: "Update agenda" }).click();
+        await expect(dialog().getByRole("alert")).toContainText(/may or may not have been saved/);
+        await page.unroute(moves);
+        // Another cook moves dinner while this dialog is open: the stale save is refused, not applied.
+        const current = await fixture.day(sunday);
+        assert(current);
+        await fixture.call(`cooking-days/${sunday}/adjustments`, "POST", { requestId: crypto.randomUUID(), expectedRevision: current.revision, adjustments: [{ kind: "serve", groupId: "dinner", serveAt: current.groups[0].serveAt + 30 }] });
+        // The page behind the dialog picks the move up, so the save would carry the newest revision; the
+        // time was still chosen against the schedule the dialog opened on, so it is refused all the same.
+        await expect(agenda).toContainText(`Dinner · ${clock(current.groups[0].serveAt + 30)}`, { timeout: 20000 });
+        await dialog().getByRole("button", { name: "15 minutes earlier" }).click();
+        await dialog().getByRole("button", { name: "Update agenda" }).click();
+        await expect(dialog().getByRole("alert")).toContainText("times changed while this was open");
+        await saved();
+        assert.equal((await fixture.day(sunday))?.groups[0].serveAt, current.groups[0].serveAt + 30, "The newer serving time stands");
+        await shot("stale-serve-time");
+        await dialog().getByRole("button", { name: "Cancel" }).click();
+      });
+
+      await check("an impossible serving time explains the constraint", async () => {
+        const current = await fixture.day(sunday);
+        assert(current);
+        // The rice is done and dinner needs the steps after it: serving before they fit is refused.
+        const response = await fetch(`${root}/api/cooking-days/${sunday}/adjustments`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ requestId: crypto.randomUUID(), expectedRevision: current.revision, adjustments: [{ kind: "serve", groupId: "dinner", serveAt: 10 }] }) });
+        const text = await response.text();
+        assert(response.status >= 400 && response.status < 500, `Refused, got ${response.status}: ${text}`);
+        assert.match(text, /minute|before|earliest|midnight|fit/i, text);
+        assert.equal((await fixture.day(sunday))?.revision, current.revision);
+        console.log(`  refusal: ${JSON.parse(text).error}`);
+      });
+
+      await check("a day without an agenda offers setup, an edited meal is flagged, and an empty day offers Add a meal", async () => {
+        const date = addDays(sunday, 1);
+        const recipeId = fixture.recipeId("gougeres");
+        const mealId = `${fixture.mealId("setup")}`;
+        await fixture.call("meals", "PUT", { id: mealId, recipeId, date, slot: "Dinner", scale: 2, note: "", expectedRevision: null });
+        await fixture.call("meals", "PUT", { id: fixture.mealId("note"), recipeId: null, date, slot: "Lunch", scale: 1, note: "Leftover soup", expectedRevision: null });
+        await page.goto(`${root}/?device=${device}#/plan?week=${saturday}&view=cook&date=${date}`, { waitUntil: "networkidle" });
+        await saved();
+        await page.reload({ waitUntil: "networkidle" });
+        await expect(agenda).toContainText("Set up this day");
+        await expect(agenda.getByRole("group", { name: "Dinner serving time" })).toContainText("6:30 PM");
+        await expect(agenda.locator(".agenda-dish")).toHaveCount(2);
+        await expect(agenda).toContainText("Note only · no steps");
+        await agenda.getByRole("group", { name: "Dinner serving time" }).getByRole("button", { name: "15 minutes later" }).click();
+        await shot("setup");
+        await agenda.getByRole("button", { name: "Start cooking agenda" }).click();
+        await expect(agenda.getByRole("button", { name: /^Dinner · 6:45 PM/ })).toBeVisible();
+        // Recipe steps become an untimed checklist for review; a note-only meal invents none.
+        await agenda.getByRole("button", { name: /^Dinner/ }).click();
+        await expect(agenda.locator(".agenda-sheet:not(.agenda-prep) .agenda-row")).toHaveCount(4);
+        await expect(agenda.locator(".agenda-time").first()).toContainText("Untimed");
+        await agenda.getByRole("button", { name: /^Lunch/ }).click();
+        await expect(agenda).toContainText("No steps yet");
+        await shot("checklist");
+        // Editing the planned meal afterwards never changes the saved steps; it is flagged for review.
+        const meal = (await fixture.household()).meals.find((entry) => entry.id === mealId);
+        await fixture.call("meals", "PUT", { id: mealId, recipeId, date, slot: "Dinner", scale: 3, note: "", expectedRevision: meal?.revision ?? null });
+        await saved();
+        await page.reload({ waitUntil: "networkidle" });
+        await expect(agenda.locator(".agenda-notice")).toContainText("was edited in the meal plan");
+        await shot("reconcile");
+        await agenda.getByRole("button", { name: "Update agenda" }).click();
+        await expect(agenda.locator(".agenda-notice")).toHaveCount(0);
+        const empty = "2031-02-0" + (1 + seeded.length);
+        await page.goto(`${root}/?device=${device}#/plan?week=${empty}&view=cook&date=${empty}`, { waitUntil: "networkidle" });
+        await expect(agenda).toContainText("Nothing is planned for this day");
+        assert(!agentWords.test(await page.locator("body").innerText()), "No agent UI in Hearth");
+        // The existing add-meal flow, opened for this date over the plan.
+        await agenda.getByRole("button", { name: "Add a meal" }).click();
+        await expect(dialog()).toBeVisible();
+      });
+
+      await check("an untimed step is listed above the timed step that waits on it, and is up next", async () => {
+        const date = addDays(sunday, 2);
+        const mealId = fixture.mealId("mixed");
+        await fixture.call("meals", "PUT", { id: mealId, recipeId: fixture.recipeId("gougeres"), date, slot: "Dinner", scale: 1, note: "", expectedRevision: null });
+        const revision = (await fixture.household()).meals.find((entry) => entry.id === mealId)?.revision;
+        const task = (id: string, title: string, minutes: number | null, after: string[]) => ({ kind: "step", id, mealId, title, detail: `${title}.`, steps: [1], quantities: [], minutes, after, attention: "hands-on" });
+        // Nobody said how long the bake takes, so it has no clock time; plating still waits on it.
+        await fixture.call(`cooking-days/${date}`, "PUT", { requestId: crypto.randomUUID(), expectedRevision: null, draft: {
+          timeZone: "America/New_York", groups: [{ id: "dinner", label: "Dinner", serveAt: 1110 }],
+          dishes: [{ mealId, revision, title: "Classic Gougères", groupId: "dinner" }],
+          tasks: [task("pipe", "Pipe the dough", 10, []), task("bake", "Bake until puffed", null, ["pipe"]), task("plate", "Plate the gougères", 5, ["bake"])],
+        } });
+        await page.goto(`${root}/?device=${device}#/plan?week=${saturday}&view=cook&date=${date}`, { waitUntil: "networkidle" });
+        await saved();
+        await page.reload({ waitUntil: "networkidle" });
+        const titles = agenda.locator(".agenda-sheet:not(.agenda-prep) .agenda-row .agenda-task b");
+        await expect(titles).toHaveText(["Pipe the dough", "Bake until puffed", "Plate the gougères"]);
+        await row("Pipe the dough").getByRole("button", { name: "Complete Pipe the dough" }).click();
+        await expect(row("Bake until puffed")).toHaveClass(/now/);
+        await expect(row("Bake until puffed").locator(".agenda-time")).toContainText("Untimed");
+        await expect(row("Plate the gougères")).not.toHaveClass(/now/);
+        await agenda.getByRole("button", { name: /earlier step/ }).click();
+        await shot("mixed-order");
+      });
+
+      // Cooking changes nothing else: the same meals at the same revisions, and the same shopping state.
+      const after = await fixture.household();
+      const own = (id: string) => [fixture.mealId("setup"), fixture.mealId("note"), fixture.mealId("mixed")].includes(id);
+      assert.deepEqual(after.meals.filter((meal) => !own(meal.id)), before.meals, "Meals are untouched");
+      assert.deepEqual([after.shoppingLists, after.shoppingItems, after.groceries], [before.shoppingLists, before.shoppingItems, before.groceries], "Shopping is untouched");
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, "No page overflow");
+    } finally {
+      await context.close();
+      await browser.close();
+    }
+  }
+
+  assert.deepEqual(errors, [], "No browser exceptions");
+} finally {
+  for (const fixture of seeded) await fixture.remove();
+}
+
+assert(!only || count > 0, `--only ${only} matched no checks`);
+console.log(`PASS ${count} cooking agenda checks across iPad landscape and portrait, iPhone and desktop.`);
