@@ -7,7 +7,6 @@
     ".agents/skills/effect/**",
     "dist/**",
     "package-lock.json",
-    "tests/golden/**",
     "tests/fixtures/smitten-kitchen-fruit-galette.html"
   ],
   "printWidth": 110

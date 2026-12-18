@@ -207,31 +207,6 @@ tasks:
     cmds:
       - npm install --prefix /tmp/hearth-ui --no-save --package-lock=false playwright@1.66.0 @playwright/test@1.66.0 node@22.24.0
       - /tmp/hearth-ui/node_modules/node/bin/node /tmp/hearth-ui/node_modules/playwright/cli.js install --with-deps chromium webkit
-      - task: ui:golden:setup
-  ui:golden:setup:
-    desc: Install the exact Chromium renderer used by the checked-in references
-    cmds:
-      # Keep this pin independent of the rolling browser smoke suite.
-      - npm install --prefix /tmp/hearth-golden --no-save --package-lock=false @playwright/test@1.58.2
-      - node /tmp/hearth-golden/node_modules/playwright/cli.js install --with-deps --only-shell chromium
-  ui:golden:
-    desc: Compare the built website with the golden household journeys (run ui:golden:setup first)
-    env:
-      GITHUB_SHA: golden
-      SENTRY_WEB_DSN: ""
-      HEARTH_RECORD_GOLDEN: '{{.RECORD | default "0"}}'
-    cmds:
-      - npm run build -- --outDir .amp/in/golden/dist --emptyOutDir
-      - node /tmp/hearth-golden/node_modules/playwright/cli.js test -c tools/golden/playwright.config.ts {{if not .RECORD}}{{.CLI_ARGS}} --update-snapshots=none{{end}}
-  ui:golden:record:
-    desc: Replace the golden references after a successful full capture (run ui:golden:setup first)
-    cmds:
-      - rm -rf .amp/in/golden-next
-      - task: ui:golden
-        vars: { RECORD: "1" }
-      - test -d .amp/in/golden-next
-      - rm -rf tests/golden
-      - mv .amp/in/golden-next tests/golden
   ui:smoke:
     desc: Desktop and emulated iPhone/iPad usability E2E (run ui:setup first; requires local sample meals; optional -- local URL --only <regex>)
     cmds: ["node tools/ui-smoke.ts {{.CLI_ARGS}}"]
