@@ -13,3 +13,4 @@ dist/
 .amp/portal-dist/
 .env*
 !.env.example
+.amp/cooking-state/

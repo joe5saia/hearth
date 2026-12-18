@@ -1016,6 +1016,26 @@ each change to that day only: `task.completed`, `task.unchecked`, `timer.started
   and Marcus's Access service token is sent only to those exact URLs. The MCP Preview sets the
   prefix to Amp's plugin webhook route.
 
+`.amp/plugins/hearth-cooking.ts` is the Amp side. Amp's MCP client does not issue
+`events/subscribe`, so the plugin does: `hearth_cooking_watch` registers a per-thread Amp webhook,
+subscribes that thread to one date, and renews; a verified delivery is appended to the same thread
+as a message, which wakes it. Each watch call also arms two one-time Amp schedules on the thread and
+clears the ones it armed before: a renewal two hours before the grant lapses, and a check one minute
+after the next unfinished step's latest start (never sooner than five minutes away, so a run of
+close steps costs one wake-up). Each wake-up calls the watch again, which arms the next.
+A watch whose grant outlasts the cooking date arms no renewal, and a date without an agenda stops
+renewing once it has ended everywhere. The watch is saved as soon as Hearth accepts the
+subscription and each schedule ID as it is armed, so a failure in between leaves nothing unknown;
+each wake-up first checks `hearth_cooking_status` and does nothing for a day that is no longer
+watched. The thread's own changes (`own: true`) advance its sequence but do not wake it.
+`hearth_cooking_unwatch` stops, clears both schedules, and `hearth_cooking_status` lists watches. It verifies the signature and freshness, drops repeats by `eventId`, and keeps the
+callback URL and secret in owner-only gitignored files. A change that arrives while the thread is
+working is held and sent with the others as one message when its turn ends, or five seconds after a
+turn the person cancelled if the thread is still idle then; stopping a watch drops what is still
+held for that day. It signs in with the orb's Amp identity, which only a Preview's
+`/eval/mcp` accepts; watching production needs a production sign-in a plugin can present and the
+prefix binding above.
+
 ### Composition and write safety
 
 Ranges are **inclusive**, explicit local calendar dates in `YYYY-MM-DD` form, with `start <= end`,
