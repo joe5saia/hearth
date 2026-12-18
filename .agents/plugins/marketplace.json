@@ -1,0 +1,10 @@
+{
+  "name": "hearth-household",
+  "interface": { "displayName": "Hearth household" },
+  "plugins": [
+    {
+      "name": "hearth",
+      "source": { "source": "local", "path": "./plugins/hearth" }
+    }
+  ]
+}

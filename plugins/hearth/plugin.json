@@ -12,6 +12,7 @@
   "keywords": ["recipes", "meal-planning", "groceries", "shopping", "household"],
   "extensions": {
     "com.openai": {
+      "apps": "./.app.json",
       "interface": {
         "displayName": "Hearth",
         "shortDescription": "Recipes, meals & shopping",

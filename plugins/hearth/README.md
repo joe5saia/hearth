@@ -6,6 +6,32 @@ implementation stays deployed on Cloudflare; installing a ZIP does not deploy
 Workers or databases. Only authorized household members can sign in. This is one
 shared household, not a public multi-tenant service.
 
+## Automatic workspace updates
+
+Set this up once as a ChatGPT workspace admin. A manual ZIP install alone never syncs.
+
+1. In [Admin](https://admin.openai.com/), choose **Plugins → Add → Import marketplace**.
+   Enter `https://github.com/joe5saia/hearth`, leave **Path** empty, choose `main`, and
+   authorize GitHub. Keep daily sync on and maintain the importing account's repo access.
+   Check the import report and the existing Hearth installation before enabling a second copy.
+2. Allow the intended roles to use the imported plugin and its required Hearth connection.
+   Each member still needs household OAuth. In the connection's **App → Tools**, turn on
+   **Dynamic tools**. Review **App → New tools**: **Enable all new tools** allows future
+   writes as well as reads without admin review. Choose **Only enable new read tools**
+   if writes should wait for approval. Explicitly disabled tools stay disabled.
+3. Start a new Work chat and ask `@Hearth` to show saved recipes. Check the actual tool
+   call. After a change, test the changed behavior in another new chat.
+
+Existing calls run the deployed server code. ChatGPT discovers definitions per connection
+and checks GitHub daily for skill and package changes. Opening a chat does not guarantee
+either refresh. Keep old tool inputs working during rollout. If stale, check **Marketplaces →
+Sync now** for plugin files or **App → Tools → Refresh** for tool definitions.
+See [GitHub sync](https://help.openai.com/en/articles/20001504) and
+[dynamic tools](https://learn.chatgpt.com/docs/enterprise/apps-and-connectors#manage-dynamic-tools).
+
+ChatGPT can request a cooking day's current status through MCP. The background cooking
+watcher uses Amp webhooks and schedules and cannot wake a ChatGPT conversation.
+
 ## Choose the right archive
 
 - **hearth-chatgpt.zip**: manual ChatGPT **web** installation. Contains an existing
@@ -41,7 +67,7 @@ Availability depends on your account and workspace policies.
 If upload is absent, ask your workspace administrator. The developer-mode MCP-only
 connection is a useful fallback but does **not** install these bundled skills.
 
-## Update without duplicate installs
+## Update a manual installation
 
 Download the latest `hearth-chatgpt.zip`. Open the existing manually uploaded
 plugin's details and choose **Upload new version** when available. Keep the same
@@ -52,8 +78,8 @@ Hosted MCP implementation updates happen independently of bundled skill updates.
 
 ### After a tool contract change
 
-The server's tools change when Hearth deploys, but bundled skills change only when
-you install a newer plugin. An old install keeps giving old guidance, such as a
+For manual installs, bundled skills change only when you install a newer plugin.
+An old install keeps giving old guidance, such as a
 date-range `get_shopping_list` instead of `{listId}` or saves without
 `expectedRevision`. Check `BUILD.json` against the latest release and upgrade the
 plugin. Desktop/Codex users should reinstall `hearth-plugin.zip`. Then refresh

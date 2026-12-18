@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { strFromU8, unzipSync } from "fflate";
 import { expect, it } from "vitest";
 import { z } from "zod";
@@ -146,6 +146,27 @@ it("builds real, reproducible web and portable ZIPs with distinct connection wir
     expect(JSON.parse(strFromU8(configured[".app.json"]))).toEqual({
       apps: { hearth: { id: "asdk_app_6abc4d71239c8191b3718add10501aff", required: true } },
     });
+
+    // GitHub imports the directory directly, without running the archive builder.
+    const marketplace = z.object({
+      plugins: z.tuple([z.object({
+        name: z.literal("hearth"),
+        source: z.object({ source: z.literal("local"), path: z.string() }),
+      })]),
+    }).parse(JSON.parse(await readFile(".agents/plugins/marketplace.json", "utf8")));
+    const root = marketplace.plugins[0].source.path;
+    const paths = (await readdir(root, { recursive: true, withFileTypes: true }))
+      .filter((entry) => !entry.isDirectory())
+      .map((entry) => relative(root, join(entry.parentPath, entry.name)));
+    expect(paths.sort()).toEqual(Object.keys(configured).filter((path) => path !== "BUILD.json").sort());
+    for (const path of paths) {
+      const source = await readFile(join(root, path));
+      if (path.endsWith(".json")) {
+        expect(JSON.parse(source.toString())).toEqual(JSON.parse(strFromU8(configured[path])));
+      } else {
+        expect(source.equals(configured[path]), path).toBe(true);
+      }
+    }
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

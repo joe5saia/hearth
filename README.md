@@ -827,6 +827,12 @@ Validate deployment changes with the required live end-to-end test described in 
 
 ## ChatGPT plugin archives
 
+For [automatic workspace updates](plugins/hearth/README.md#automatic-workspace-updates),
+import this repository's marketplace and enable dynamic tools on the registered app.
+ChatGPT syncs `plugins/hearth` directly from GitHub daily, independently of deployment.
+Keep the desktop-only MCP configuration outside that directory. The packaging smoke
+compares the marketplace source with the default web ZIP, excluding `BUILD.json`.
+
 Use **ChatGPT** in Hearth's header for download and manual installation instructions.
 The [latest GitHub release](https://github.com/joe5saia/hearth/releases/latest) provides:
 

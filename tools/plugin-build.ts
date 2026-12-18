@@ -24,7 +24,7 @@ const manifest = z.looseObject({
   version: z.string(),
   extensions: z.looseObject({
     "com.openai": z.looseObject({
-      apps: z.string().optional(),
+      apps: z.literal("./.app.json"),
       interface: z.looseObject({
         displayName: z.string(), shortDescription: z.string(),
         defaultPrompt: z.array(z.string()),
@@ -37,7 +37,7 @@ const manifest = z.looseObject({
 const mcp = z.looseObject({
   $schema: z.string(),
   mcpServers: z.record(z.string(), z.looseObject({ type: z.string(), url: z.string() })),
-}).parse(JSON.parse(await readFile(`${root}/mcp.json`, "utf8")));
+}).parse(JSON.parse(await readFile("plugins/portable/mcp.json", "utf8")));
 const apps = z.object({ apps: z.object({ hearth: z.object({ id: z.string() }) }) })
   .parse(JSON.parse(await readFile(`${root}/.app.json`, "utf8")));
 const version = values.version ?? manifest.version;
@@ -85,7 +85,11 @@ const archive = (entries: Record<string, Uint8Array>) => zipSync(
   { level: 9, mtime: new Date("2000-01-01T00:00:00Z") },
 );
 const artifacts = new Map<string, Uint8Array>();
-const portable: Record<string, Uint8Array> = { ...files, "plugin.json": json(manifest), "mcp.json": json(mcp),
+// Only the portable package connects directly instead of requiring the workspace app.
+const portableManifest = { ...manifest, extensions: { ...manifest.extensions,
+  "com.openai": { ...manifest.extensions["com.openai"], apps: undefined },
+} };
+const portable: Record<string, Uint8Array> = { ...files, "plugin.json": json(portableManifest), "mcp.json": json(mcp),
   "BUILD.json": json({ version, commit, dirty, target: "portable" }) };
 for (const skill of skills) {
   portable[`skills/${skill}/agents/openai.yaml`] = strToU8(
@@ -94,7 +98,6 @@ for (const skill of skills) {
 }
 artifacts.set("hearth-plugin.zip", archive(portable));
 if (appId) {
-  manifest.extensions["com.openai"].apps = "./.app.json";
   artifacts.set("hearth-chatgpt.zip", archive({
     ...files,
     "plugin.json": json(manifest),
