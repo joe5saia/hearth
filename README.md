@@ -1175,7 +1175,9 @@ resolution changes; keep private-network/VPC bindings out of this import path.
 
 ### Automatic MCP access for eval orbs
 
-`mcp:preview up` prints a separate `/eval/mcp` URL. This endpoint exists only in the disposable
+`mcp:preview up` prints a separate `/eval/mcp` URL. A Preview has no cron trigger, so the same
+identity may POST `/eval/cron` to run one sweep of production's minute cron (ending due cooking
+timers and sending due deliveries). It answers once the sweep has finished: 204, or 500 when ending timers or pruning subscriptions failed. This endpoint exists only in the disposable
 Preview entrypoint; production `/mcp` continues to require OAuth. Preview provisioning verifies
 the current orb's Amp identity and binds its exact project and owner user IDs. Eval orbs for that
 same project and owner can access that Preview with their own short-lived Amp identities. Other

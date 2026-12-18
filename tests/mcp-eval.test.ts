@@ -135,12 +135,12 @@ beforeAll(async () => {
 
     workers.push(config);
 
+    // "unmigrated" is a Preview whose database has no tables, so its cron sweep cannot do its work.
     if (name === "preview")
-      workers.push({
-        ...config,
-        name: "contracts",
-        d1Databases: { DB: "contract-database" },
-      });
+      workers.push(
+        { ...config, name: "contracts", d1Databases: { DB: "contract-database" } },
+        { ...config, name: "unmigrated", d1Databases: { DB: "unmigrated-database" } },
+      );
   }
 
   worker = new Miniflare(convertV4MiniflareOptions({ workers }));
@@ -303,4 +303,10 @@ it("rejects invalid identities before writes, fails closed without policy, and l
   expect((await request(valid, "tools/list", {}, "/mcp")).status).toBe(401);
   expect((await request(valid, "tools/list", {}, "/mcp", "production")).status).toBe(401);
   expect((await request(valid, "tools/list", {}, "/eval/mcp", "production")).status).toBe(404);
+
+  // The cron stand-in takes the same identity and answers for the sweep it ran: done, or failed.
+  expect((await request(valid, "tools/list", {}, "/eval/cron")).status).toBe(204);
+  expect((await request(valid, "tools/list", {}, "/eval/cron", "unmigrated")).status).toBe(500);
+  expect((await request("malformed", "tools/list", {}, "/eval/cron")).status).toBe(401);
+  expect((await request(valid, "tools/list", {}, "/eval/cron", "production")).status).toBe(404);
 });

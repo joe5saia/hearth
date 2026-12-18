@@ -151,6 +151,8 @@ async function main() {
     env: {
       MCP_ORIGIN: bindings.text(state.url), ACCESS_AUD: bindings.text(state.aud), PREVIEW_CLIENT_ID: bindings.text(state.client_id),
       AMP_EVAL_PROJECT_ID: bindings.text(identity.project_id), AMP_EVAL_USER_ID: bindings.text(identity.user_id),
+      // Only an eval thread's own Amp plugin webhook can receive this Preview's cooking_day.changed events.
+      COOKING_WEBHOOK_PREFIXES: bindings.text("https://ampcode.com/api/plugin-triggers/webhooks/"),
       AI: bindings.ai(), DB: bindings.d1({ id: state.db, name: state.dbName ?? `hearth-${name}` }), OAUTH_KV: bindings.kv({ id: state.kv }),
       ...marcus,
     },
