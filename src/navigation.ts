@@ -26,6 +26,8 @@ const detail = {
       "chatgpt",
       "shopping-recipes",
       "shopping-lists",
+      // The cooking agenda for `date`: a view of the plan page, not a dialog.
+      "cook",
     ]),
   ),
   id: text,

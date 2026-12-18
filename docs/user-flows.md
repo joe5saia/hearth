@@ -149,9 +149,15 @@ complete feature audit or permission to implement extra features in an unrelated
   uses dated lists (any date; several may share one) whose membership is chosen explicitly,
   selected once at the root of the Shopping tab; meal/recipe ingredient selection and
   quantity review, Add an item, List Builder, and Shop Mode all act on that selected list. Meal dates do not define list membership.
-- Prep-ahead continuity and cooking multiple dishes are design requirements to evaluate.
-  This guide does not promise a dedicated prep schedule, persistent cooking progress, or a
-  simultaneous multi-recipe workspace.
+- A day's cooking agenda (opened from the meal plan) keeps untimed prep up to three days ahead,
+  one interleaved list of timed steps across that day's dishes, shared checks and linked timers,
+  all saved per date. Its steps come from a basic checklist of each planned meal's own
+  instructions, or from a schedule an agent saved through MCP; Hearth does not derive durations
+  or prep from recipe prose itself. The agenda is built from the planned meals at the time it is
+  made and flags later meal edits for an explicit update instead of following them. An agent
+  may write a day's steps, titles and details directly. Once the cook has started, a change an
+  agent wants is a suggestion: it is made in the agent's own conversation and never shown in
+  Hearth, and it reaches the agenda only as an edit the cook agreed to.
 - Earlier dated lists are the record of past shops: they show what was added, picked up, and
   left unchecked, and they stay editable. Removing an item deletes it from that list rather
   than recording it, so a list does not remember items that were removed.

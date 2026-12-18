@@ -42,7 +42,8 @@ function act(m: Next, commands: Commands, a: Action) {
     case "Opened":
       return open(m, commands, a.modal);
     case "Closed":
-      return close(m, commands);
+      // The cooking agenda is a view of the plan without a dialog; leaving it returns to the plan below it.
+      return !m.modal && route.view === "cook" ? open(m, commands, null) : close(m, commands);
     case "Jumped":
       m.jump = { date: a.date, sequence: (jump?.sequence ?? 0) + 1 };
 

@@ -40,6 +40,8 @@ export const TimerAction = UiSchema.TaggedEnum({
   Extended: { id: Schema.String, minutes: Schema.Number, now: Schema.Number },
   Dismissed: { id: Schema.String, header: Schema.Boolean },
   TestedSound: {},
+  /** A tap elsewhere, such as an agenda step's timer, that should let this device chime later. */
+  Unlocked: {},
 });
 
 const Message = UiSchema.TaggedEnum({
@@ -104,7 +106,8 @@ class EnableSound extends Command.Service<EnableSound>()("Timers/EnableSound", {
   success: Message,
 }) {}
 
-class Alarm extends Context.Service<
+/** The device's chime; `ring` is silent until a tap has enabled sound. */
+export class Alarm extends Context.Service<
   Alarm,
   {
     changes: Stream.Stream<boolean>;
@@ -249,6 +252,8 @@ export const Timers = Component.define({
 
       case "TestedSound":
         return $.evolve({ error: "" }).run(EnableSound.make({ test: true }));
+      case "Unlocked":
+        return $.run(EnableSound.make());
     }
   },
   subscriptions: ({ model }) => {

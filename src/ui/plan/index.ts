@@ -8,6 +8,8 @@ import { Action, type Builder, State } from "../State";
 import { DateJump } from "./DateJump";
 import { MealCard } from "./MealCard";
 
+export { AgendaPage } from "./Agenda";
+
 export { MealForm } from "./MealForm";
 
 const Message = UiSchema.TaggedEnum({
@@ -174,6 +176,10 @@ const Timeline = Html.component({
                     .filter((meal) => meal.date === day)
                     .sort((a, b) => slots.indexOf(a.slot) - slots.indexOf(b.slot));
 
+                  const cook = Message.Requested({
+                    action: Action.ChangedRoute({ patch: { view: "cook", date: day } }),
+                  });
+
                   return h.section
                     .key(day)
                     .class(`day ${day === today ? "is-today" : ""}`)
@@ -185,8 +191,25 @@ const Timeline = Html.component({
                     .children(
                       h.div.class("day-heading").children(
                         h.span(readableDate(day, { weekday: "short" })),
-                        h.span.class("day-number").children(String(Number(day.slice(-2)))),
+                        h.button
+                          .class("day-number")
+                          .attr(
+                            "aria-label",
+                            `Open the cooking agenda for ${readableDate(day, { weekday: "long", month: "long", day: "numeric" })}`,
+                          )
+                          .on("click", cook)
+                          .children(String(Number(day.slice(-2)))),
                         day === today && h.small("Today"),
+                        // The date opens the agenda for any day; the labeled control shows where cooking starts.
+                        planned.length > 0 &&
+                          h.button
+                            .class("cook-day")
+                            .attr(
+                              "aria-label",
+                              `Cook this day, ${readableDate(day, { weekday: "long", month: "long", day: "numeric" })}`,
+                            )
+                            .on("click", cook)
+                            .children(icon(h, "CookingPot", 16), h.span("Cook this day")),
                         h.button
                           .class("add-day")
                           .attr("aria-label", `Add meal for ${readableDate(day)}`)

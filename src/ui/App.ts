@@ -18,7 +18,8 @@ import { Dialogs } from "./Dialogs";
 import { Notices } from "./Notices";
 import { GroceriesPage } from "./groceries";
 import { RecipesPage } from "./recipes";
-import { PlanPage } from "./plan";
+import { AgendaPage, PlanPage } from "./plan";
+import { Cooking, cookingWrites, GetCookingDay } from "./cooking";
 import { ShoppingPage } from "./shopping";
 import { MessagesPage } from "./support";
 
@@ -328,7 +329,9 @@ const Shell = Html.component({
               ],
           loaded && page === "groceries" && GroceriesPage(h, state),
           loaded && page === "recipes" && RecipesPage(h, state),
-          loaded && page === "plan" && PlanPage(h, state),
+          loaded &&
+            page === "plan" &&
+            (state.route.view === "cook" && state.route.date ? AgendaPage(h, state) : PlanPage(h, state)),
           loaded && page === "shopping" && ShoppingPage(h, state),
           loaded && page === "messages" && MessagesPage(h, state),
         ),
@@ -340,12 +343,13 @@ const Shell = Html.component({
 
 const App = Component.provide(Shell, [
   { provider: Hearth, props: (props) => props },
-  Layer.mergeAll(HouseholdQuery.layer, Write.layer).pipe(
+  Layer.mergeAll(HouseholdQuery.layer, Write.layer, GetCookingDay.layer, cookingWrites).pipe(
     Layer.provide([LastWrite.layer, HouseholdClient.layer]),
   ),
   Refresh.layer,
   Arrive.layer,
   Timers,
+  Cooking,
   timerLayer,
 ]);
 

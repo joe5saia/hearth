@@ -4,6 +4,7 @@ import { Html, HtmlCommand } from "effect/ui/html";
 import { Dismissal } from "effect/ui/kit";
 import { icon } from "../../icons";
 import type { Builder, State } from "../State";
+import { activeTimers, CookAction, Cooking, dispatchCooking } from "../cooking";
 import { dispatchTimer, TimerAction, Timers } from "./provider";
 
 export { timerLayer, Timers } from "./provider";
@@ -86,20 +87,51 @@ const Panel = Html.component({
   name: "TimersPanel",
   model: Schema.Null,
   message: TimerAction,
-  reads: { timers: Timers },
+  reads: { timers: Timers, cooking: Cooking },
   props: Schema.Struct({ recipeName: Schema.String, interactive: Schema.Boolean }),
 }).make({
   init: () => null,
   update: ($, action) => {
-    const step = $.send(Timers, dispatchTimer(action));
+    // A timer linked to an agenda step is shared, so its extension or stop goes to the cooking day.
+    const linked =
+      action._tag === "Extended" || action._tag === "Dismissed"
+        ? activeTimers($.reads.cooking).find((timer) => timer.id === action.id)
+        : undefined;
+
+    const step =
+      linked && (action._tag === "Extended" || action._tag === "Dismissed")
+        ? $.send(
+            Cooking,
+            dispatchCooking(
+              CookAction.Acted({
+                date: linked.date,
+                taskId: linked.taskId,
+                name: linked.name,
+                requestId: crypto.randomUUID(),
+                now: action._tag === "Extended" ? action.now : $.reads.timers.now,
+                // Aimed at the countdown this header was showing, never at one that replaced it.
+                action: {
+                  ...(action._tag === "Extended"
+                    ? { type: "extendTimer" as const, minutes: action.minutes }
+                    : { type: "stopTimer" as const }),
+                  timerId: linked.id,
+                  timerVersion: linked.version,
+                },
+              }),
+            ),
+          )
+        : $.send(Timers, dispatchTimer(action));
 
     return action._tag === "Collapsed" || (action._tag === "Dismissed" && action.header)
       ? step.run(HtmlCommand.Focus.make({ ref: Toggle }).pipe(Command.asNoop))
       : step;
   },
   view: (h) => {
-    const { timers, now, open, creating, panelTop, name, hours, minutes, error, storageError, soundReady } =
+    const { now, open, creating, panelTop, name, hours, minutes, error, storageError, soundReady } =
       h.reads.timers;
+
+    // Kitchen timers from this browser, and the shared countdowns of the cooking agenda.
+    const timers = [...h.reads.timers.timers, ...activeTimers(h.reads.cooking)];
 
     const { recipeName, interactive } = h.props;
     const sorted = [...timers].sort((a, b) => a.endsAt - b.endsAt);
@@ -302,7 +334,7 @@ const Panel = Html.component({
                   .on("click", TimerAction.TestedSound())
                   .children(icon(h, "Volume2", 18), soundReady ? "Test chime" : "Enable & test sound"),
                 h.p(
-                  "Keep Hearth open, your device awake, and volume on. Timers stay on this browser; they aren’t shared.",
+                  "Keep Hearth open, your device awake, and volume on. Timers you add here stay on this browser. Timers started from a cooking agenda are shared, and chime on the device that started them.",
                 ),
                 storageError && h.p.class("timer-error").attr("role", "alert").children(storageError),
               ),

@@ -77,6 +77,7 @@ export const BrowserEventSchema = Schema.Struct({
       "import",
       "chatgpt",
       "shopping-recipes",
+      "cook",
       "shopping-lists",
       "list",
       "focus",
