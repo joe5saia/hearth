@@ -213,6 +213,10 @@ export const Mcp = Cloudflare.Worker(
         MCP_ORIGIN: `https://${hostname}`,
         ACCESS_AUD: access.aud,
         ...hooksToken(),
+        // Joe's Amp account: its threads sign in to /amp/mcp with Amp workload identity, as a `recipes` grant.
+        AMP_USER_IDS: "user_01JT10C8QGGPETCT6FTHWJ524K",
+        // Amp plugin webhooks, so a `recipes` grant may watch a cooking day from an Amp thread.
+        COOKING_WEBHOOK_PREFIXES: "https://ampcode.com/api/plugin-triggers/webhooks/",
       },
     } as const;
   }),

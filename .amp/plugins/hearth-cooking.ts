@@ -145,12 +145,14 @@ function once(at: number, timeZone: string) {
 
 const RpcError = Schema.Struct({ error: Schema.Struct({ code: Schema.Number, message: Schema.String }) });
 
-/**
- * Only an isolated Preview's eval endpoint authenticates an orb by Amp identity. Production Hearth takes OAuth,
- * which a plugin cannot present, so it is refused here instead of failing with a confusing 401.
- */
-function evalEndpoint(value: string) {
+// Production Hearth's MCP route for Amp threads, which signs them in with Amp workload identity instead of OAuth.
+const PRODUCTION = "https://hearth-mcp.joesaia.trade/amp/mcp";
+
+/** Accepts production's Amp route or an isolated Preview's eval endpoint, the two that take Amp identity. */
+function endpointOf(value: string) {
   const url = new URL(value);
+
+  if (url.href === PRODUCTION) return url;
 
   if (
     url.protocol !== "https:" ||
@@ -162,9 +164,7 @@ function evalEndpoint(value: string) {
     url.pathname !== "/eval/mcp" ||
     !/^(p\d{6}-[a-f0-9]{10}-mcp)-hearth-mcp-\1\.[a-z0-9-]+\.workers\.dev$/.test(url.hostname)
   )
-    throw new Error(
-      "Expected an isolated Hearth Preview HTTPS /eval/mcp URL. Production Hearth has no plugin-reachable Events sign-in yet.",
-    );
+    throw new Error(`Expected ${PRODUCTION} or an isolated Hearth Preview HTTPS /eval/mcp URL.`);
 
   return url;
 }
@@ -394,7 +394,7 @@ export default async function (amp: PluginAPI) {
 
   const mcpUrl = {
     type: "string",
-    description: "The isolated Hearth Preview /eval/mcp URL this thread's Hearth tools use.",
+    description: `Hearth's MCP URL for Amp threads: ${PRODUCTION}, or an isolated Preview's /eval/mcp URL.`,
   };
 
   amp.registerTool({
@@ -408,7 +408,7 @@ export default async function (amp: PluginAPI) {
       additionalProperties: false,
     },
     async execute(input, ctx) {
-      const endpoint = evalEndpoint(String(input.mcpUrl));
+      const endpoint = endpointOf(String(input.mcpUrl));
       const day = String(input.date);
 
       const state: State = load() ?? {
@@ -568,7 +568,7 @@ export default async function (amp: PluginAPI) {
       additionalProperties: false,
     },
     async execute(input, ctx) {
-      const endpoint = evalEndpoint(String(input.mcpUrl));
+      const endpoint = endpointOf(String(input.mcpUrl));
       const state = load();
       const watch = state?.watches.find((item) => item.mcpUrl === endpoint.href && item.date === input.date);
 

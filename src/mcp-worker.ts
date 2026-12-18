@@ -6,7 +6,7 @@ import OAuthProvider, {
   insufficientScope,
 } from "@cloudflare/workers-oauth-provider";
 import { Effect, Option } from "effect";
-import { verifyAccess } from "./access";
+import { verifyAccess, verifyAmpIdentity } from "./access";
 import { recipeMcp } from "./mcp";
 import { expireCookingTimers } from "./cooking";
 import {
@@ -46,6 +46,11 @@ export interface McpEnv extends TelemetryEnv {
    * subscribe to `cooking_day.changed` with a callback under one of them; unset, they are refused Events.
    */
   COOKING_WEBHOOK_PREFIXES?: string;
+  /**
+   * Comma-separated Amp user IDs whose threads may use `/amp/mcp` with Amp workload identity instead of OAuth, with
+   * the access of a `recipes` grant. Unset, `/amp/mcp` refuses everyone.
+   */
+  AMP_USER_IDS?: string;
   MARCUS_HOOKS_ACCESS_CLIENT_ID?: SecretsStoreSecret;
   MARCUS_HOOKS_ACCESS_CLIENT_SECRET?: SecretsStoreSecret;
 }
@@ -206,6 +211,7 @@ export default {
 
     const operation = [
       "/mcp",
+      "/amp/mcp",
       "/authorize",
       "/oauth/token",
       "/oauth/register",
@@ -218,6 +224,51 @@ export default {
     return observedFetch(request, env, ctx, "hearth-mcp", operation, async (observation, tracer) => {
       if (new URL(request.url).origin !== env.MCP_ORIGIN)
         return new Response("Unknown origin", { status: 421 });
+
+      // An Amp thread signs in with its owner's workload identity, which Amp mints per call for this origin, so a
+      // plugin can subscribe to a cooking day and the thread's own Hearth tools share its principal.
+      if (path === "/amp/mcp") {
+        const token = request.headers.get("Authorization")?.match(/^Bearer (\S+)$/i)?.[1];
+
+        const identity = await observation.run(
+          verifyAmpIdentity(token, env.MCP_ORIGIN, env.AMP_USER_IDS).pipe(
+            Effect.tapError((error) =>
+              Effect.sync(() =>
+                observation.event("amp_identity_denied", {
+                  reason: error.code ?? error.reason,
+                  outcome: error.code === "KeySetUnavailable" ? "error" : "rejected",
+                }),
+              ),
+            ),
+            Effect.option,
+          ),
+          tracer,
+        );
+
+        if (Option.isNone(identity))
+          return Response.json(
+            { error: "invalid_token" },
+            { status: 401, headers: { "WWW-Authenticate": "Bearer", "Cache-Control": "no-store" } },
+          );
+
+        const { userId, threadId, expiresAt } = identity.value;
+        const delivered = () => void observation.run(background(ctx, deliverEvents(env)), tracer);
+        const cooking = { principal: `amp ${userId} ${threadId}`, env, delivered };
+
+        return recipeMcp(env.DB, env.AI, observation, tracer, ctx, env, {
+          household: true,
+          changed: delivered,
+          ...(cookingEventsEnabled(env) && { cooking }),
+        }).fetch(request, {
+          authInfo: {
+            token: token ?? "",
+            clientId: `amp ${threadId}`,
+            scopes: ["recipes"],
+            ...(expiresAt !== undefined && { expiresAt }),
+            resource: new URL(`${env.MCP_ORIGIN}/amp/mcp`),
+          },
+        });
+      }
 
       const provider = new OAuthProvider<McpEnv>({
         apiRoute: "/mcp",

@@ -126,6 +126,11 @@ beforeAll(async () => {
         ACCESS_AUD: "oauth-test",
         AMP_EVAL_PROJECT_ID: name === "unconfigured" ? "" : "meal-planning",
         AMP_EVAL_USER_ID: "owner",
+        // Production lists the owner for /amp/mcp; a Preview lists nobody.
+        ...(name === "production" && {
+          AMP_USER_IDS: "someone-else, owner",
+          COOKING_WEBHOOK_PREFIXES: "https://ampcode.com/api/plugin-triggers/webhooks/",
+        }),
       },
       outboundService: async (req: Request) =>
         req.url === `${issuer}/jwks.json`
@@ -309,4 +314,47 @@ it("rejects invalid identities before writes, fails closed without policy, and l
   expect((await request(valid, "tools/list", {}, "/eval/cron", "unmigrated")).status).toBe(500);
   expect((await request("malformed", "tools/list", {}, "/eval/cron")).status).toBe(401);
   expect((await request(valid, "tools/list", {}, "/eval/cron", "production")).status).toBe(404);
+});
+
+it("signs a listed Amp user's threads in to production's /amp/mcp and refuses everyone else", async () => {
+  // A remote MCP definition presents `mcp` and an orb's plugin presents `exchanged`; both reach the household
+  // tools and cooking day events.
+  for (const token_use of ["mcp", "exchanged"]) {
+    const bearer = await sign({ token_use });
+    const tools = await request(bearer, "tools/list", {}, "/amp/mcp", "production");
+    expect(tools.status).toBe(200);
+
+    expect(
+      z
+        .object({ result: z.object({ tools: z.array(z.object({ name: z.string() })) }) })
+        .parse(await tools.json())
+        .result.tools.map((tool) => tool.name),
+    ).toContain("get_cooking_day");
+
+    const events = await request(bearer, "events/list", {}, "/amp/mcp", "production");
+    expect(JSON.stringify(await events.json())).toContain("cooking_day.changed");
+  }
+
+  const refused = [
+    "",
+    "malformed",
+    await sign({}, forgedKey),
+    await sign({ iss: "https://other.example.com" }),
+    await sign({ aud: "https://another-preview.example.com" }),
+    await sign({ exp: Math.floor(Date.now() / 1000) - 1 }),
+    await sign({ user_id: "other-user" }),
+    await sign({ user_id: undefined }),
+    await sign({ user_id: "someone" }),
+    await sign({ thread_id: "" }),
+    await sign({ token_use: "id" }),
+  ];
+
+  for (const bearer of refused) {
+    const denied = await request(bearer, "tools/list", {}, "/amp/mcp", "production");
+    expect(denied.status).toBe(401);
+    expect(await denied.json()).toEqual({ error: "invalid_token" });
+  }
+
+  // A Worker that lists no Amp user refuses every identity.
+  expect((await request(await sign(), "tools/list", {}, "/amp/mcp", "preview")).status).toBe(401);
 });

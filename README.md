@@ -1017,10 +1017,10 @@ each change to that day only: `task.completed`, `task.unchecked`, `timer.started
   whole segments, so `..`, a look-alike host or a longer path segment does not match. Hearth stores
   and calls the parsed URL without its fragment, so two spellings of one address are one
   subscription, and one grant may hold at most five subscriptions to one cooking day. A cooking
-  subscription never targets a `support.message` endpoint. Production does not set it, so production household grants are still refused Events
-  (`-32024`) exactly as before; `support.message` keeps its exact-URL list and Marcus-only scope,
-  and Marcus's Access service token is sent only to those exact URLs. The MCP Preview sets the
-  prefix to Amp's plugin webhook route.
+  subscription never targets a `support.message` endpoint. Production and the MCP Preview set it to
+  Amp's plugin webhook route; without it, household grants are refused Events (`-32024`).
+  `support.message` keeps its exact-URL list and Marcus-only scope, and Marcus's Access service
+  token is sent only to those exact URLs.
 
 `.amp/plugins/hearth-cooking.ts` is the Amp side. Amp's MCP client does not issue
 `events/subscribe`, so the plugin does: `hearth_cooking_watch` registers a per-thread Amp webhook,
@@ -1038,9 +1038,8 @@ watched. The thread's own changes (`own: true`) advance its sequence but do not 
 callback URL and secret in owner-only gitignored files. A change that arrives while the thread is
 working is held and sent with the others as one message when its turn ends, or five seconds after a
 turn the person cancelled if the thread is still idle then; stopping a watch drops what is still
-held for that day. It signs in with the orb's Amp identity, which only a Preview's
-`/eval/mcp` accepts; watching production needs a production sign-in a plugin can present and the
-prefix binding above.
+held for that day. It signs in with the orb's Amp identity: to production's
+`https://hearth-mcp.joesaia.trade/amp/mcp` (below) or a Preview's `/eval/mcp`.
 
 ### Composition and write safety
 
@@ -1149,6 +1148,14 @@ Use the existing `npx task plan` and authorized `npx task deploy -- --yes` for b
 and the Access consent redirect without credentials or household writes. Household Google login
 is required to verify consent, token exchange, and authenticated recipe reads. Do not grant a
 machine identity or run the write-capable preview test against production to bypass that requirement.
+
+`/amp/mcp` is the one exception: it accepts Amp workload identity (issuer
+`https://ampcode.com/api/workload-identity`, audience `https://hearth-mcp.joesaia.trade`,
+`token_use` `mcp` or `exchanged`) from the Amp users listed in `AMP_USER_IDS` and serves them as a
+`recipes` grant, with cooking day events, so an Amp thread and its `hearth-cooking` plugin can sign
+in without OAuth. Its principal is the user and thread, so each thread's subscriptions are its own.
+The identity is the thread owner's, also when other workspace members prompt a shared thread.
+With `AMP_USER_IDS` unset it refuses everyone.
 
 ### Isolated MCP preview
 
