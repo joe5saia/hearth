@@ -21,6 +21,13 @@ import {
   ShoppingOrderSchema,
 } from "./domain";
 import {
+  CookingActionSchema,
+  CookingAdjustmentsSchema,
+  CookingDayDraftSchema,
+  CookingDaySchema,
+  RequestIdSchema,
+} from "./cooking-contract";
+import {
   NewTicketMessageSchema,
   NewTicketSchema,
   TicketDetailSchema,
@@ -418,11 +425,61 @@ export class MarcusGroup extends HttpApiGroup.make("marcus").add(
     .middleware(RequireAuthor),
 ) {}
 
+/** The saved agenda for a date, or null before anyone has set one up. */
+export const CookingDayStateSchema = Schema.Struct({ day: Schema.NullOr(CookingDaySchema) });
+
+/**
+ * One shared cooking agenda per date. Setup and schedule moves carry the day's revision; checks and linked
+ * timers do not, so two cooks never block each other. Every write names a request ID and applies once.
+ */
+export class CookingDaysGroup extends HttpApiGroup.make("cooking").add(
+  HttpApiEndpoint.get("getCookingDay", "/cooking-days/:date", {
+    disableCodecs: true,
+    params: { date: DateSchema },
+    success: CookingDayStateSchema,
+    error: errors,
+  }),
+  HttpApiEndpoint.put("applyCookingDay", "/cooking-days/:date", {
+    disableCodecs: true,
+    params: { date: DateSchema },
+    payload: guarded({ requestId: RequestIdSchema, draft: CookingDayDraftSchema }),
+    success: CookingDayStateSchema,
+    error: errors,
+  })
+    .annotate(InvalidPayload, "Check the agenda's serving times, dishes and steps.")
+    .middleware(RevisionGuard),
+  HttpApiEndpoint.post("adjustCookingDay", "/cooking-days/:date/adjustments", {
+    disableCodecs: true,
+    params: { date: DateSchema },
+    payload: guarded({ requestId: RequestIdSchema, adjustments: CookingAdjustmentsSchema }),
+    success: CookingDayStateSchema,
+    error: errors,
+  })
+    .annotate(InvalidPayload, "Choose a serving time within the day.")
+    .middleware(RevisionGuard),
+  HttpApiEndpoint.post("updateCookingTask", "/cooking-days/:date/tasks/:taskId", {
+    disableCodecs: true,
+    params: { date: DateSchema, taskId: Schema.String },
+    payload: Schema.Struct({ requestId: RequestIdSchema, action: CookingActionSchema }),
+    success: CookingDayStateSchema,
+    error: errors,
+  }).annotate(InvalidPayload, "That agenda change isn’t one Hearth understands. Refresh and try again."),
+) {}
+
 /**
  * The website's household API under `/api`, shared by the Worker that serves it and the browser that calls it.
  * Telemetry, feedback, and photo routes are served outside it.
  */
 export class HouseholdApi extends HttpApi.make("hearth")
-  .add(HouseholdGroup, RecipesGroup, MealsGroup, GroceriesGroup, CollectionsGroup, ShoppingGroup, MarcusGroup)
+  .add(
+    HouseholdGroup,
+    RecipesGroup,
+    MealsGroup,
+    GroceriesGroup,
+    CollectionsGroup,
+    ShoppingGroup,
+    MarcusGroup,
+    CookingDaysGroup,
+  )
   .prefix("/api")
   .middleware(ApiBoundary) {}

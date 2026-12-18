@@ -17,6 +17,13 @@ import {
   toPublicFailure,
   unexpectedFailure,
 } from "./household-api";
+import {
+  adjustCookingDay,
+  applyCookingDay,
+  expireCookingTimers,
+  getCookingDay,
+  updateCookingTask,
+} from "./cooking";
 import { ExpectedRevisionSchema } from "./domain";
 import { deliverEvents, type EventsEnv } from "./events";
 import { deleteGrocery, renameAisle, saveGrocery, saveGroceryToList } from "./groceries";
@@ -359,7 +366,7 @@ const ShoppingHandlers = HttpApiBuilder.group(HouseholdApi, "shopping", (handler
     ),
 );
 
-// A new human message is announced to subscribers after its batch commits.
+// A new human message or cooking change is announced to subscribers after its batch commits.
 const announce = Effect.flatMap(bindings, ({ ctx, db, events }) =>
   background(ctx, deliverEvents({ ...events, DB: db })),
 );
@@ -390,6 +397,59 @@ const MarcusHandlers = HttpApiBuilder.group(HouseholdApi, "marcus", (handlers) =
     ),
 );
 
+const CookingHandlers = HttpApiBuilder.group(HouseholdApi, "cooking", (handlers) =>
+  handlers
+    .handle("getCookingDay", ({ params }) =>
+      Effect.gen(function* () {
+        const { db } = yield* bindings;
+
+        // A read that finds a timer past its deadline ends it; that is a change its subscribers wait for.
+        if ((yield* expireCookingTimers(db)) > 0) yield* announce;
+
+        return { day: yield* getCookingDay(db, params.date) };
+      }).pipe(respond),
+    )
+    .handle("applyCookingDay", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const { db } = yield* bindings;
+
+        const saved = yield* applyCookingDay(db, params.date, {
+          requestId: payload.requestId,
+          draft: payload.draft,
+          expectedRevision: yield* ExpectedRevision,
+        });
+
+        yield* announce;
+
+        return saved;
+      }).pipe(respond),
+    )
+    .handle("adjustCookingDay", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const { db } = yield* bindings;
+
+        const saved = yield* adjustCookingDay(db, params.date, {
+          requestId: payload.requestId,
+          adjustments: payload.adjustments,
+          expectedRevision: yield* ExpectedRevision,
+        });
+
+        yield* announce;
+
+        return saved;
+      }).pipe(respond),
+    )
+    .handle("updateCookingTask", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const { db } = yield* bindings;
+        const saved = yield* updateCookingTask(db, params.date, params.taskId, payload);
+        yield* announce;
+
+        return saved;
+      }).pipe(respond),
+    ),
+);
+
 // Unknown paths and methods under /api keep the household's `{ error }` 404 instead of an empty body.
 const UnknownRoutes = HttpRouter.add(
   "*",
@@ -411,6 +471,7 @@ const { handler } = HttpRouter.toWebHandler(
         CollectionsHandlers,
         ShoppingHandlers,
         MarcusHandlers,
+        CookingHandlers,
       ]),
       Layer.provide([ApiBoundaryLive, RevisionGuardLive, RequireAuthorLive]),
     ),
