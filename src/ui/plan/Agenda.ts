@@ -35,9 +35,9 @@ import {
   Cooking,
   dispatchCooking,
   GetCookingDay,
-  LinkedTimerSchema,
   linkedOf,
   pendingChecks,
+  TimerSnapshot,
   type LinkedTimer,
 } from "../cooking";
 import { Action, type Builder, type State } from "../State";
@@ -77,7 +77,7 @@ const Model = Schema.Struct({
 const press = { taskId: Schema.String, requestId: Schema.String, now: Schema.Number, close: Schema.Boolean };
 
 const Message = UiSchema.TaggedEnum({
-  DayLoaded: { timers: Schema.Array(LinkedTimerSchema) },
+  DayLoaded: { snapshot: TimerSnapshot },
   SelectedTab: { tab: Schema.String },
   ToggledPrep: { open: Schema.Boolean },
   ToggledEarlier: {},
@@ -231,7 +231,7 @@ const Agenda = Html.component({
       restore: false,
       onChange: (result) =>
         AsyncResult.isSuccess(result) && !result.waiting
-          ? Message.DayLoaded({ timers: linkedOf(result.value.day) })
+          ? Message.DayLoaded({ snapshot: linkedOf(result.value.day) })
           : undefined,
     },
   },
@@ -262,7 +262,7 @@ const Agenda = Html.component({
 
       switch (message._tag) {
         case "DayLoaded":
-          return $.send(Cooking, dispatchCooking(CookAction.Synced({ date, timers: message.timers })));
+          return $.send(Cooking, dispatchCooking(CookAction.Synced({ date, snapshot: message.snapshot })));
         case "SelectedTab":
           return $.evolve({ tab: message.tab, earlier: false });
         case "ToggledPrep":

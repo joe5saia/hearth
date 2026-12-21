@@ -222,6 +222,83 @@ try {
         await expect(task).toBeVisible();
       });
 
+      check("a confirmed timer survives leaving the agenda and a failed read, and only its starter rings", async () => {
+        const title = "Bake at 425°F";
+        const day = `**/api/cooking-days/${saturday}`;
+        const task = `${day}/tasks/**`;
+        const other = await browser.newPage({ ...options, timezoneId: "America/New_York" });
+        const header = (target: Playwright.Page) => target.locator(".timer-toggle");
+        let release = () => {};
+        const gate = new Promise<void>((resolve) => { release = resolve; });
+        let writes = 0;
+        let failures = 0;
+        try {
+          await open(page, saturday);
+          await page.route(task, async (route) => {
+            writes++;
+            await gate;
+            await route.continue();
+          });
+          await page.route(day, async (route) => {
+            await route.abort();
+            failures++;
+          });
+          const started = page.waitForResponse(task);
+          await row(title).locator(".agenda-timer").click();
+          await expect(tray).toContainText(title);
+          await agenda.getByRole("button", { name: "Meal plan" }).click();
+          await expect(agenda).toHaveCount(0);
+          await expect(header(page)).toContainText(title);
+          const before = failures;
+          release();
+          assert.equal((await started).status(), 200);
+          await expect.poll(() => failures).toBeGreaterThan(before);
+          const timer = (await fixture.day(saturday))?.tasks.flatMap((t) => t.id === ids.bake && t.kind === "step" && t.timer ? [t.timer] : [])[0];
+          assert(timer);
+          await open(other, saturday);
+          // Enable sound on both devices so a silent observer actually tests ownership.
+          await header(other).click();
+          await other.getByRole("button", { name: "Collapse timers" }).click();
+          await expect(header(other)).toContainText("Next timer due");
+          await shot("confirmed");
+          const countdown = await header(page).textContent();
+          // Advance only this document's wall clock. Observe native Web Audio without replacing playback.
+          const expire = (target: Playwright.Page) => target.evaluateHandle((deadline) => {
+            const tones: number[] = [];
+            const start = OscillatorNode.prototype.start;
+            OscillatorNode.prototype.start = function (...args) {
+              tones.push(this.frequency.value);
+              start.apply(this, args);
+            };
+            Date.now = () => deadline;
+            window.dispatchEvent(new Event("focus"));
+            return tones;
+          }, timer.endsAt);
+          const observer = await expire(other);
+          const starter = await expire(page);
+          await expect(header(other)).toContainText("1 timer finished");
+          await shot("finished");
+          // A later poll must pick up an extension from another device without repeating the start.
+          await fixture.act(saturday, ids.bake, { type: "extendTimer", timerId: timer.id, timerVersion: timer.version, minutes: 5 });
+          await page.unroute(day);
+          await expect.poll(async () => ({
+            countdown, writes, starter: await starter.jsonValue(), observer: await observer.jsonValue(),
+            recovered: await header(page).textContent(),
+          }), { timeout: 11000 }).toEqual({
+            countdown: expect.stringMatching(/Bake at 425°F00:14:\d\d/), writes: 1,
+            starter: [523.25, 659.25], observer: [], recovered: expect.stringContaining("00:05:00"),
+          });
+          await shot("recovered");
+          await fixture.act(saturday, ids.bake, { type: "stopTimer", timerId: timer.id, timerVersion: timer.version + 1 });
+        } finally {
+          release();
+          await other.close();
+          await page.unroute(task);
+          await page.unroute(day);
+          await page.reload({ waitUntil: "networkidle" });
+        }
+      });
+
       check("timers start in one tap, run together, extend without moving the schedule, restore and cancel", async () => {
         await open(page, saturday);
         await row("Bake at 425°F").locator(".agenda-timer").click();

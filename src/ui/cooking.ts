@@ -26,7 +26,7 @@ export class GetCookingDay extends UiHttpApi.QueryService<GetCookingDay>()("Cook
 }) {}
 
 /** A countdown linked to an agenda step, named after the step. */
-export const LinkedTimerSchema = Schema.Struct({
+const LinkedTimerSchema = Schema.Struct({
   id: Schema.String,
   date: DateSchema,
   taskId: Schema.String,
@@ -41,6 +41,9 @@ export const LinkedTimerSchema = Schema.Struct({
 /** A countdown linked to an agenda step, as the header and the agenda show it. */
 export type LinkedTimer = typeof LinkedTimerSchema.Type;
 
+/** An empty list can confirm a stop, so the day's sequence travels with the list, not each timer. */
+export const TimerSnapshot = Schema.Struct({ sequence: Schema.Int, timers: Schema.Array(LinkedTimerSchema) });
+
 const Pending = Schema.Struct({
   requestId: Schema.String,
   date: DateSchema,
@@ -53,7 +56,7 @@ const Pending = Schema.Struct({
 const Model = Schema.Struct({
   /** The day whose linked timers this device follows from any page. */
   date: Schema.NullOr(DateSchema),
-  checked: Schema.Boolean,
+  sequences: Schema.Record(Schema.String, Schema.Int),
   timers: Schema.Array(LinkedTimerSchema),
   /** Changes sent and not yet answered, shown at once and dropped again if the server refuses them. */
   pending: Schema.Array(Pending),
@@ -66,7 +69,7 @@ const Model = Schema.Struct({
 /** What the agenda and the timer header ask of the shared cooking day. */
 export const CookAction = UiSchema.TaggedEnum({
   /** The open agenda passes on the timers it just read, so a timer started elsewhere shows here too. */
-  Synced: { date: DateSchema, timers: Schema.Array(LinkedTimerSchema) },
+  Synced: { date: DateSchema, snapshot: TimerSnapshot },
   Acted: {
     date: DateSchema,
     taskId: Schema.String,
@@ -81,8 +84,9 @@ export const CookAction = UiSchema.TaggedEnum({
 const Message = UiSchema.TaggedEnum({
   Dispatched: { action: CookAction },
   Restored: { date: Schema.NullOr(DateSchema), own: Schema.Array(Schema.String) },
-  DayChanged: { date: Schema.NullOr(DateSchema), timers: Schema.Array(LinkedTimerSchema) },
-  Settled: { requestId: Schema.String, error: Schema.String },
+  DayChanged: { date: Schema.NullOr(DateSchema), snapshot: TimerSnapshot },
+  Saved: { requestId: Schema.String, date: DateSchema, snapshot: TimerSnapshot },
+  Failed: { requestId: Schema.String, error: Schema.String },
   Ticked: { now: Schema.Number },
 });
 
@@ -142,9 +146,9 @@ class UpdateTask extends Command.Service<UpdateTask>()("Cooking/UpdateTask", {
         ).pipe(
           Effect.retry({ times: 2, while: (error) => error._tag === "ApiUnavailable" }),
           Effect.match({
-            onSuccess: () => Message.Settled({ requestId, error: "" }),
+            onSuccess: ({ day }) => Message.Saved({ requestId, date, snapshot: linkedOf(day) }),
             onFailure: (failure) =>
-              Message.Settled({
+              Message.Failed({
                 requestId,
                 error: failureText(
                   failure,
@@ -161,8 +165,9 @@ class UpdateTask extends Command.Service<UpdateTask>()("Cooking/UpdateTask", {
 export const cookingWrites = UpdateTask.layer;
 
 /** Linked timers of a day as the header lists them, named after their step. */
-export const linkedOf = (day: CookingDay | null): LinkedTimer[] =>
-  day
+export const linkedOf = (day: CookingDay | null): typeof TimerSnapshot.Type => ({
+  sequence: day?.sequence ?? 0,
+  timers: day
     ? stepsOf(day).flatMap((step) =>
         step.timer
           ? [
@@ -179,7 +184,8 @@ export const linkedOf = (day: CookingDay | null): LinkedTimer[] =>
             ]
           : [],
       )
-    : [];
+    : [],
+});
 
 type Shared = Pick<typeof Model.Type, "timers" | "pending">;
 
@@ -249,7 +255,9 @@ export const Cooking = Component.define({
       // Follow the remembered day once after a reload, then only while it has timers or unanswered changes.
       args: ({ model }) =>
         model.date !== null &&
-        (!model.checked || model.pending.length > 0 || model.timers.some((t) => t.date === model.date))
+        (model.sequences[model.date] === undefined ||
+          model.pending.length > 0 ||
+          model.timers.some((t) => t.date === model.date))
           ? { date: model.date }
           : undefined,
       dropPrevious: true,
@@ -258,7 +266,7 @@ export const Cooking = Component.define({
         AsyncResult.isSuccess(result) && !result.waiting
           ? Message.DayChanged({
               date: result.value.day?.date ?? null,
-              timers: linkedOf(result.value.day),
+              snapshot: linkedOf(result.value.day),
             })
           : undefined,
     },
@@ -275,35 +283,42 @@ export const Cooking = Component.define({
       restore: false,
       onChange: (result) =>
         AsyncResult.isSuccess(result) && !result.waiting && result.value.day
-          ? Message.DayChanged({ date: result.value.day.date, timers: linkedOf(result.value.day) })
+          ? Message.DayChanged({ date: result.value.day.date, snapshot: linkedOf(result.value.day) })
           : undefined,
     },
   },
   shares: { value: ({ model }) => model, receives: ["Dispatched"] },
 }).make({
   init: ($) =>
-    $.set({ date: null, checked: false, timers: [], pending: [], own: [], error: "", now: Date.now() }).run(
+    $.set({ date: null, sequences: {}, timers: [], pending: [], own: [], error: "", now: Date.now() }).run(
       Restore.make(),
     ),
   update: ($, message) => {
     const model = $.model;
 
-    // One day at a time is followed from other pages: the current one while it has timers, else the newest.
-    const merge = (date: typeof DateSchema.Type, timers: readonly LinkedTimer[]) => {
-      const kept = [...model.timers.filter((t) => t.date !== date), ...timers];
+    // A refetch can see a later change before the queued save delivers its answer. Retire just that
+    // request, using the newest snapshot even when it came from the save and the refetch failed.
+    const merge = (
+      date: typeof DateSchema.Type,
+      { sequence, timers }: typeof TimerSnapshot.Type,
+      pending = model.pending,
+    ) => {
+      const stale = sequence < (model.sequences[date] ?? 0);
+      const kept = stale ? model.timers : [...model.timers.filter((t) => t.date !== date), ...timers];
 
       const followed =
         model.date !== null && kept.some((t) => t.date === model.date) ? model.date : (kept[0]?.date ?? date);
 
       const own = model.own.filter(
-        (id) => kept.some((t) => t.id === id) || model.pending.some((change) => change.requestId === id),
+        (id) => kept.some((t) => t.id === id) || pending.some((change) => change.requestId === id),
       );
 
       const next = $.evolve({
         timers: kept,
         date: followed,
         own,
-        checked: model.checked || followed === date,
+        pending,
+        sequences: stale ? model.sequences : { ...model.sequences, [date]: sequence },
       });
 
       return followed === model.date && own.length === model.own.length
@@ -319,13 +334,19 @@ export const Cooking = Component.define({
       case "DayChanged": {
         const date = message.date ?? model.date;
 
-        return date === null ? model : merge(date, message.timers);
+        return date === null ? model : merge(date, message.snapshot);
       }
 
-      case "Settled":
+      case "Saved":
+        return merge(
+          message.date,
+          message.snapshot,
+          model.pending.filter((change) => change.requestId !== message.requestId),
+        );
+      case "Failed":
         return $.evolve({
           pending: model.pending.filter((change) => change.requestId !== message.requestId),
-          error: message.error || model.error,
+          error: message.error,
         });
       case "Dispatched":
         break;
@@ -337,7 +358,7 @@ export const Cooking = Component.define({
       case "DismissedError":
         return $.evolve({ error: "" });
       case "Synced":
-        return merge(action.date, action.timers);
+        return merge(action.date, action.snapshot);
       case "Acted": {
         const { date, taskId, name, requestId, now } = action;
         const starting = action.action.type === "startTimer";
