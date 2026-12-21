@@ -1,4 +1,4 @@
-import { type GroceryItem, type Household, type ShoppingNeed, type Unit } from "./domain";
+import type { GroceryId, GroceryItem, Meal, Recipe, ShoppingNeed, ShoppingSource, Unit } from "./domain";
 import { matchGrocery } from "./groceries";
 
 // US customary volume; oz is weight, not fluid ounces. Counts combine only with the same unit.
@@ -18,83 +18,95 @@ function conversion(unit: Unit) {
   return conversions[unit] ?? { base: unit, factor: 1 };
 }
 
+type ResolvedRecipe = {
+  source: ShoppingSource;
+  linked: { item: GroceryItem; quantity: number; unit: Unit }[];
+  unlinked: number;
+};
+
+/** Resolve against one catalog snapshot. Only omitted links allow name or alias matching. */
+export function ingredientResolver(groceries: readonly GroceryItem[]) {
+  const byId = new Map(groceries.map((item) => [item.id, item]));
+
+  return ({ title, ingredients }: Recipe, meal: Meal | undefined): ResolvedRecipe => {
+    const linked = ingredients.flatMap(({ groceryItemId, name, quantity, unit }) => {
+      const item =
+        groceryItemId === undefined
+          ? matchGrocery(name, groceries)
+          : groceryItemId === null
+            ? undefined
+            : byId.get(groceryItemId);
+
+      return item ? [{ item, quantity: quantity * (meal?.scale ?? 1), unit }] : [];
+    });
+
+    return {
+      source: meal ? { title, mealId: meal.id, date: meal.date } : { title },
+      linked,
+      unlinked: ingredients.length - linked.length,
+    };
+  };
+}
+
 /**
- * Totals one batch per recipe and each meal's scaled snapshot in compatible package units, otherwise recipe units (US customary first).
+ * Count every scaled line but attribute each grocery only once per selected meal or recipe.
  * Incompatible dimensions stay separate and cannot suggest packages.
  */
-export function ingredientTotals({
-  recipes,
-  groceries,
-  meals = [],
-}: Pick<Household, "recipes" | "groceries"> & Partial<Pick<Household, "meals">>) {
+export function ingredientTotals(chosen: readonly ResolvedRecipe[]) {
   const rows = new Map<
-    string,
+    GroceryId,
     {
-      key: string;
-      name: string;
-      grocery: GroceryItem | undefined;
+      item: GroceryItem;
       amounts: Map<Unit, { quantity: number; unit: Unit }>;
-      recipes: Set<string>;
+      sources: Set<ShoppingSource>;
     }
   >();
 
-  for (const { recipe, scale } of [
-    ...recipes.map((recipe) => ({ recipe, scale: 1 })),
-    ...meals.flatMap((meal) => (meal.recipe ? [{ recipe: meal.recipe, scale: meal.scale }] : [])),
-  ]) {
-    for (const ingredient of recipe.ingredients) {
-      const grocery = ingredient.groceryItemId
-        ? groceries.find((item) => item.id === ingredient.groceryItemId)
-        : ingredient.groceryItemId === undefined
-          ? matchGrocery(ingredient.name, groceries)
-          : undefined;
-
-      const name = grocery?.name ?? ingredient.name.trim();
-
-      const key = JSON.stringify(
-        grocery ? ["grocery", grocery.id] : ["ingredient", name.replace(/\s+/g, " ").toLowerCase()],
-      );
-
-      const row = rows.get(key) ?? {
-        key,
-        name,
-        grocery,
+  // Unplanned recipes establish display units first, even though meal labels appear first.
+  for (const { linked, source } of chosen.toSorted(
+    (a, b) => Number(!!a.source.mealId) - Number(!!b.source.mealId),
+  )) {
+    for (const { item, quantity, unit } of linked) {
+      const row = rows.get(item.id) ?? {
+        item,
         amounts: new Map<Unit, { quantity: number; unit: Unit }>(),
-        recipes: new Set<string>(),
+        sources: new Set<ShoppingSource>(),
       };
 
-      const { base, factor } = conversion(ingredient.unit);
+      const { base, factor } = conversion(unit);
       const amount = row.amounts.get(base);
       // Among recipe units in one dimension, keep the first US customary unit over metric.
       const metric = (unit: Unit) => ["g", "kg", "ml", "l"].includes(unit);
       row.amounts.set(base, {
-        quantity: (amount?.quantity ?? 0) + ingredient.quantity * scale * factor,
-        unit: !amount || (metric(amount.unit) && !metric(ingredient.unit)) ? ingredient.unit : amount.unit,
+        quantity: (amount?.quantity ?? 0) + quantity * factor,
+        unit: !amount || (metric(amount.unit) && !metric(unit)) ? unit : amount.unit,
       });
-      row.recipes.add(recipe.title);
-      rows.set(key, row);
+      row.sources.add(source);
+      rows.set(item.id, row);
     }
   }
 
   return [...rows.values()]
-    .sort((a, b) => a.name.localeCompare(b.name))
-    .map((row) => {
-      const amounts: ShoppingNeed[] = [...row.amounts].map(([base, total]) => {
-        const unit =
-          row.grocery && conversion(row.grocery.unit).base === base ? row.grocery.unit : total.unit;
+    .sort((a, b) => a.item.name.localeCompare(b.item.name))
+    .map(({ item, amounts: totals, sources }) => {
+      const amounts: ShoppingNeed[] = [...totals].map(([base, total]) => {
+        const unit = conversion(item.unit).base === base ? item.unit : total.unit;
 
-        return { name: row.name, quantity: total.quantity / conversion(unit).factor, unit };
+        return { name: item.name, quantity: total.quantity / conversion(unit).factor, unit };
       });
 
       const ratio =
-        row.grocery && amounts.length === 1 && amounts[0].unit === row.grocery.unit
-          ? amounts[0].quantity / row.grocery.quantity
-          : null;
+        amounts.length === 1 && amounts[0].unit === item.unit ? amounts[0].quantity / item.quantity : null;
 
       // Conversion roundoff at an exact package boundary must not suggest an extra package.
       const packages =
         ratio === null ? null : Math.max(1, Math.ceil(ratio - Number.EPSILON * Math.max(1, ratio) * 8));
 
-      return { ...row, amounts, packages };
+      return {
+        item,
+        amounts,
+        packages,
+        sources: [...sources].sort((a, b) => (b.date ?? "").localeCompare(a.date ?? "")),
+      };
     });
 }

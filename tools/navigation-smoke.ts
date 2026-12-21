@@ -956,11 +956,11 @@ try {
           { ...grocery, id: id(), name: "First ambiguous product", aliases: ["Ambiguous ingredient"] },
           { ...grocery, id: id(), name: "Second ambiguous product", aliases: ["Ambiguous ingredient"] },
         ];
+        const chickpeas = { name: automatic.name, quantity: 150, unit: "g" };
         const source = { ...recipe, id: id(), title: "Grocery link meal", ingredients: [
-          { name: automatic.name, quantity: 100, unit: "g" },
-          { name: automatic.name, quantity: 200, unit: "g" },
+          chickpeas, chickpeas,
           { name: deleted.name, quantity: 100, unit: "g", groceryItemId: deleted.id },
-          { name: automatic.name, quantity: 100, unit: "g", groceryItemId: null },
+          { ...chickpeas, groceryItemId: null },
           { name: "Ambiguous ingredient", quantity: 100, unit: "g" },
         ] };
         const unplanned = { ...recipe, id: id(), title: "Unlinked source recipe", ingredients: [{ name: automatic.name, quantity: 100, unit: "g", groceryItemId: null }] };
@@ -972,7 +972,7 @@ try {
           await api("meals", "PUT", planned);
           for (const product of [automatic, ...ambiguous]) await api("groceries", "PUT", product);
           await api(`groceries/${deleted.id}`, "DELETE");
-          await open("#/shopping?view=shopping-recipes");
+          await open(`#/shopping?list=${list.id}&view=shopping-recipes`);
           const row = dialog().locator("label.shopping-recipe-option").filter({ hasText: source.title });
           const preview = dialog().locator(".shopping-recipe-preview");
           await expect(row).toContainText("2 of 5 ingredients linked");
@@ -982,8 +982,19 @@ try {
           await expect(dialog().locator(".shopping-review-item")).toHaveCount(1);
           await expect(dialog().locator(".shopping-review-item")).toContainText("Recipes need 600 g");
           await expect(dialog().getByLabel(`Packages to buy for ${automatic.name}`, { exact: true })).toHaveValue("2");
+          await expect(preview).toContainText("3 unlinked ingredients will be skipped. Open Edit meal");
           await dialog().getByRole("button", { name: "Back", exact: true }).click();
+          await expect(row.getByRole("checkbox")).toBeChecked();
           await shot("meal-grocery-links");
+          await dialog().getByRole("button", { name: "Review items", exact: true }).click();
+          await dialog().getByRole("button", { name: "Add 1 item", exact: true }).click();
+          await expect(dialog()).toHaveCount(0);
+          await page.reload();
+          await expect(page.locator(".purchase-row").filter({ hasText: automatic.name }).locator(".purchase-sources")).toHaveText(source.title);
+          const saved = Schema.decodeUnknownSync(HouseholdSchema)(await (await fetch(`${root}/api/household`)).json());
+          const purchase = listItems(saved).find(entry => entry.groceryId === automatic.id);
+          assert.equal(purchase?.packages, 2);
+          assert.deepEqual(purchase.sources, [{ title: source.title, mealId: planned.id, date: planned.date }]);
 
           // Losing the sole usable product must disable review, without reviving explicit null/deleted links.
           await api(`groceries/${automatic.id}`, "DELETE");

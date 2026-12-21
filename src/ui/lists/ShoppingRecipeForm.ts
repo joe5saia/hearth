@@ -6,17 +6,14 @@ import {
   decideShoppingAddition,
   displayAmount,
   GroceryId,
-  type Ingredient,
   PackageCountSchema,
   samePurchase,
   type ShoppingAddition,
   ShoppingListSchema,
   ShoppingPurchaseSchema,
-  type ShoppingSource,
   weekStart,
 } from "../../domain";
-import { matchGrocery } from "../../groceries";
-import { ingredientTotals } from "../../ingredient-totals";
+import { ingredientResolver, ingredientTotals } from "../../ingredient-totals";
 import { Action, type Builder, currentList, State } from "../State";
 import { listName, textRuns } from "./format";
 
@@ -135,6 +132,7 @@ const Form = Html.component({
     } = h.props;
 
     const plannedIds = new Set(meals.filter((meal) => meal.recipe).map((meal) => meal.recipeId));
+    const resolve = ingredientResolver(groceries);
 
     const options = [
       ...meals.flatMap((meal) =>
@@ -150,7 +148,10 @@ const Form = Html.component({
           recipe,
           date: "",
         })),
-    ].sort((a, b) => b.date.localeCompare(a.date));
+    ]
+      .filter(({ key }) => !reviewing || selected.has(key))
+      .sort((a, b) => b.date.localeCompare(a.date))
+      .map((option) => ({ ...option, ...resolve(option.recipe, option.meal) }));
 
     const weeks = new Map<string, typeof options>();
 
@@ -163,12 +164,7 @@ const Form = Html.component({
     }
 
     const chosen = options.filter((option) => selected.has(option.key));
-
-    const linked = ingredientTotals({
-      recipes: chosen.flatMap(({ recipe, meal }) => (meal ? [] : [recipe])),
-      meals: chosen.flatMap(({ meal }) => (meal ? [meal] : [])),
-      groceries,
-    }).flatMap((row) => (row.grocery ? [{ ...row, item: row.grocery }] : []));
+    const linked = ingredientTotals(chosen);
 
     type Row = (typeof linked)[number];
 
@@ -212,6 +208,7 @@ const Form = Html.component({
     ].map((row) => ({
       id: row.item.id,
       packages: Number(countFor(row)),
+      sources: row.sources,
       expectedPurchase: approval(row.item.id),
     }));
 
@@ -219,22 +216,8 @@ const Form = Html.component({
       toAdd.flatMap(({ id, packages }) => (Schema.is(PackageCountSchema)(packages) ? [] : [id])),
     );
 
-    const linkedId = (ingredient: Ingredient) =>
-      ingredient.groceryItemId === undefined
-        ? matchGrocery(ingredient.name, groceries)?.id
-        : ingredient.groceryItemId;
-
-    const isLinked = (ingredient: Ingredient) => {
-      const id = linkedId(ingredient);
-
-      return groceries.some((grocery) => grocery.id === id);
-    };
-
-    const unlinked = chosen
-      .flatMap(({ recipe }) => recipe.ingredients)
-      .filter((item) => !isLinked(item)).length;
-
-    const needsLinking = chosen.filter(({ recipe }) => recipe.ingredients.some((item) => !isLinked(item)));
+    const needsLinking = chosen.filter((option) => option.unlinked > 0);
+    const unlinked = needsLinking.reduce((sum, option) => sum + option.unlinked, 0);
 
     const linkingHelp = needsLinking.some(({ meal }) => meal)
       ? needsLinking.some(({ meal }) => !meal)
@@ -261,24 +244,17 @@ const Form = Html.component({
 
       if (!reviewing) return Message.ChangedStep({ reviewing: true });
 
-      const sourcesFor = (id: GroceryId): ShoppingSource[] =>
-        chosen
-          .filter(({ recipe }) => recipe.ingredients.some((ingredient) => linkedId(ingredient) === id))
-          .map(({ recipe, meal }) =>
-            meal ? { title: recipe.title, mealId: meal.id, date: meal.date } : { title: recipe.title },
-          );
-
       // Only explicitly selected conflicts are reset. Matching rows gain sources without changing counts.
       const additions: ShoppingAddition[] = [
-        ...toAdd.map(({ id, packages, expectedPurchase }) => ({
+        ...toAdd.map(({ id, packages, sources, expectedPurchase }) => ({
           groceryId: id,
           packages,
-          sources: sourcesFor(id),
+          sources,
           checked: 0 as const,
           replace: !!expectedPurchase,
           expectedPurchase,
         })),
-        ...same.map(({ item }) => ({ groceryId: item.id, sources: sourcesFor(item.id) })),
+        ...same.map(({ item, sources }) => ({ groceryId: item.id, sources })),
       ];
 
       return Message.Submitted({ action: Action.AddedFromMeals({ list, additions }) });
@@ -422,7 +398,7 @@ const Form = Html.component({
                                 : "Not yet planned",
                             ),
                           ),
-                        weekRecipes.map(({ key, recipe, meal }) =>
+                        weekRecipes.map(({ key, recipe, meal, linked }) =>
                           h.label
                             .key(key)
                             .class("shopping-recipe-option")
@@ -446,7 +422,7 @@ const Form = Html.component({
                                   ),
                                 textRuns(
                                   h.span.class("muted small"),
-                                  recipe.ingredients.filter(isLinked).length,
+                                  linked.length,
                                   " of ",
                                   recipe.ingredients.length,
                                   " ",
