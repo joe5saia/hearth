@@ -1,4 +1,4 @@
-import { DateTime, Option, Schema } from "effect";
+import { DateTime, Hash, Option, Schema } from "effect";
 import {
   addDays,
   DateSchema,
@@ -6,7 +6,9 @@ import {
   NameSchema,
   nonblank,
   quantity,
+  recipeLimits,
   type CalendarDate,
+  type SavedMealSchema,
 } from "./domain.ts";
 
 /** Minutes after local midnight on the cooking date, in the kitchen's time zone. */
@@ -55,14 +57,14 @@ const taskText = {
   }),
   mealId: IdSchema,
   title: NameSchema,
-  detail: Schema.String.check(Schema.isMaxLength(4000)).annotate({
+  detail: Schema.String.check(Schema.isMaxLength(recipeLimits.instructionLength)).annotate({
     description: "What to do, with the quantities already scaled for this meal.",
   }),
-  steps: Schema.Array(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 })))
+  steps: Schema.Array(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: recipeLimits.instructions })))
     .check(Schema.isMaxLength(20))
     .annotate({ description: "1-based positions of the meal recipe's instructions this task covers." }),
   quantities: Schema.Array(Schema.String.check(nonblank, Schema.isMaxLength(200)))
-    .check(Schema.isMaxLength(40))
+    .check(Schema.isMaxLength(recipeLimits.ingredients))
     .annotate({ description: "Scaled amounts this task uses, one per line, such as '2 cups corn'." }),
 };
 
@@ -113,12 +115,14 @@ export const StepTaskDraftSchema = Schema.Struct({
 /** A task as an agent or the setup screen drafts it, before Hearth schedules it. */
 export const CookingTaskDraftSchema = Schema.Union([PrepTaskDraftSchema, StepTaskDraftSchema]);
 
+const dayLimits = { groups: 12, dishes: 30, tasks: 300 } as const;
+
 /** A whole cooking day to validate and schedule. */
 export const CookingDayDraftSchema = Schema.Struct({
   timeZone: TimeZoneSchema,
-  groups: Schema.Array(CookingGroupSchema).check(Schema.isBetweenLength(1, 12)),
-  dishes: Schema.Array(CookingDishDraftSchema).check(Schema.isBetweenLength(1, 30)),
-  tasks: Schema.Array(CookingTaskDraftSchema).check(Schema.isMaxLength(300)),
+  groups: Schema.Array(CookingGroupSchema).check(Schema.isBetweenLength(1, dayLimits.groups)),
+  dishes: Schema.Array(CookingDishDraftSchema).check(Schema.isBetweenLength(1, dayLimits.dishes)),
+  tasks: Schema.Array(CookingTaskDraftSchema).check(Schema.isMaxLength(dayLimits.tasks)),
 });
 
 /** Encoded cooking day draft. */
@@ -772,6 +776,15 @@ export function planDay(draft: CookingDayDraft, day: CookingDay | undefined): Pl
         },
   );
 
+  // Apply sends the whole scheduled task list in one D1 binding, limited to 2 MB.
+  if (new TextEncoder().encode(JSON.stringify(planned)).length > 2_000_000)
+    return {
+      ok: false,
+      problems: [
+        "The steps are too large to save together. Choose fewer dishes or shorten the instructions.",
+      ],
+    };
+
   return {
     ok: true,
     groups: draft.groups,
@@ -1052,25 +1065,9 @@ export function progressProblems(day: CookingDay, draft: CookingDayDraft): strin
 /** Default serving targets for the planner's meal slots. */
 export const slotTargets = { Breakfast: 510, Lunch: 750, Dinner: 1110 } as const;
 
-type PlannedMeal = {
-  readonly id: string;
-  readonly revision: string;
-  readonly slot: keyof typeof slotTargets;
-  readonly scale: number;
-  readonly note: string;
-  readonly recipe?:
-    | {
-        readonly title: string;
-        readonly instructions: readonly string[];
-        readonly ingredients: readonly {
-          readonly name: string;
-          readonly quantity: number;
-          readonly unit: string;
-        }[];
-      }
-    | null
-    | undefined;
-};
+type PlannedMeal = typeof SavedMealSchema.Type;
+
+type Checklist = CookingDayDraft | { readonly error: string };
 
 /** A dish's name on the agenda: its recipe title, or the first line of a note-only meal. */
 export const dishTitle = (meal: Pick<PlannedMeal, "recipe" | "note">) =>
@@ -1101,77 +1098,128 @@ export function draftOf(day: CookingDay): CookingDayDraft {
  * meal's own recipe, in order, with the meal's scaled ingredients on the first step. A note-only meal is
  * listed without steps, and a meal already in the draft is left alone.
  */
-export function withMeals(
-  draft: CookingDayDraft,
+function withMeals(
+  base: CookingDayDraft,
   meals: readonly PlannedMeal[],
-  serveAt: Readonly<Record<string, number>> = {},
-): CookingDayDraft {
-  const added = meals.filter((meal) => !draft.dishes.some((dish) => dish.mealId === meal.id));
-  const groupId = (meal: PlannedMeal) => meal.slot.toLowerCase();
+  serveAt: Readonly<Record<string, number>>,
+  day?: CookingDay,
+): Checklist {
+  if (!meals.length) return { error: "Choose at least one dish for the cooking agenda." };
 
-  return {
-    timeZone: draft.timeZone,
-    groups: [
-      ...draft.groups,
-      ...(["Breakfast", "Lunch", "Dinner"] as const).flatMap((slot) =>
-        added.some((meal) => meal.slot === slot) &&
-        !draft.groups.some((group) => group.id === slot.toLowerCase())
-          ? [{ id: slot.toLowerCase(), label: slot, serveAt: serveAt[slot] ?? slotTargets[slot] }]
-          : [],
-      ),
-    ].toSorted((a, b) => a.serveAt - b.serveAt),
-    dishes: [
-      ...draft.dishes,
-      ...added.map((meal) => ({
+  if (meals.length > dayLimits.dishes)
+    return {
+      error: `An agenda can hold up to ${dayLimits.dishes} dishes. Choose fewer dishes for this day.`,
+    };
+
+  const dishes = [...base.dishes];
+  const tasks = [...base.tasks];
+  // Reserve even removed tasks: a new dish must never inherit an old task's progress.
+  const used = new Set(day?.tasks.map((task) => task.id));
+
+  for (const meal of meals) {
+    if (dishes.some((dish) => dish.mealId === meal.id)) continue;
+    const { recipe } = meal;
+    dishes.push({
+      mealId: meal.id,
+      revision: meal.revision,
+      title: dishTitle(meal),
+      groupId: meal.slot.toLowerCase(),
+    });
+
+    if (!recipe && meal.recipeId !== null)
+      return { error: "A planned recipe is missing. Refresh the meal plan before updating the agenda." };
+
+    if (!recipe) continue;
+
+    if (tasks.length + recipe.instructions.length > dayLimits.tasks)
+      return {
+        error: `An agenda can hold up to ${dayLimits.tasks} steps. Choose fewer dishes for this day.`,
+      };
+
+    let previous: string | undefined;
+
+    for (const [index, text] of recipe.instructions.entries()) {
+      const preferred = `${meal.id}:${index + 1}`;
+      let id = preferred;
+
+      if (!Schema.is(IdSchema)(id) || used.has(id)) {
+        const short = `step-${Hash.string(preferred)}`;
+        id = short;
+
+        for (let n = 2; used.has(id); n++) id = `${short}-${n}`;
+      }
+
+      used.add(id);
+      tasks.push({
+        kind: "step",
+        id,
         mealId: meal.id,
-        revision: meal.revision,
-        title: dishTitle(meal),
-        groupId: groupId(meal),
-      })),
-    ],
-    tasks: [
-      ...draft.tasks,
-      ...added.flatMap((meal) =>
-        (meal.recipe?.instructions ?? []).map((text, index) => ({
-          kind: "step" as const,
-          id: `${meal.id}:${index + 1}`,
-          mealId: meal.id,
-          title: stepTitle(text),
-          detail: text.slice(0, 4000),
-          steps: [index + 1],
-          quantities:
-            index === 0
-              ? (meal.recipe?.ingredients ?? [])
-                  .slice(0, 40)
-                  .map((item) =>
-                    `${quantity(item.quantity * meal.scale)} ${item.unit === "each" ? "" : `${item.unit} `}${item.name}`.slice(
-                      0,
-                      200,
-                    ),
-                  )
-              : [],
-          minutes: null,
-          after: index ? [`${meal.id}:${index}`] : [],
-          attention: "hands-on" as const,
-        })),
-      ),
-    ],
+        title: stepTitle(text),
+        detail: text,
+        steps: [index + 1],
+        quantities:
+          index === 0
+            ? recipe.ingredients.map(
+                (item) =>
+                  `${quantity(item.quantity * meal.scale)} ${item.unit === "each" ? "" : `${item.unit} `}${item.name}`,
+              )
+            : [],
+        minutes: null,
+        after: previous ? [previous] : [],
+        attention: "hands-on",
+      });
+      previous = id;
+    }
+  }
+
+  const groups = base.groups.filter((group) => dishes.some((dish) => dish.groupId === group.id));
+
+  for (const slot of ["Breakfast", "Lunch", "Dinner"] as const) {
+    const id = slot.toLowerCase();
+
+    if (dishes.some((dish) => dish.groupId === id) && !groups.some((group) => group.id === id))
+      groups.push({ id, label: slot, serveAt: serveAt[slot] ?? slotTargets[slot] });
+  }
+
+  const draft = {
+    timeZone: base.timeZone,
+    dishes,
+    tasks,
+    groups: groups.sort((a, b) => a.serveAt - b.serveAt),
   };
+
+  if (draft.groups.length > dayLimits.groups)
+    return {
+      error: `An agenda can hold up to ${dayLimits.groups} serving times. Combine dishes at one serving time.`,
+    };
+
+  if (!Schema.is(CookingDayDraftSchema)(draft))
+    return { error: "Check the kitchen time zone and serving times before starting the agenda." };
+
+  return draft;
 }
 
-/** The basic agenda for the chosen meals of a day, before any agent has drafted a schedule. */
-export const basicDraft = (
+/** The chosen meals' complete checklist or the reason it cannot be saved as one agenda. */
+export function basicDraft(
   timeZone: string,
   meals: readonly PlannedMeal[],
   serveAt: Readonly<Record<string, number>> = {},
-) => withMeals({ timeZone, groups: [], dishes: [], tasks: [] }, meals, serveAt);
+): Checklist {
+  const draft = withMeals({ timeZone, groups: [], dishes: [], tasks: [] }, meals, serveAt);
+
+  if ("error" in draft) return draft;
+  const plan = planDay(draft, undefined);
+
+  return plan.ok ? draft : { error: plan.problems.join(" ") };
+}
 
 /**
  * Brings a saved day in line with the meal plan: an edited meal keeps its steps at the meal's new revision, a
  * meal no longer planned that day loses its steps, and a newly planned meal gets a basic checklist. Null when
- * nothing planned would remain.
+ * nothing planned would remain, or an error when the new agenda cannot be saved intact.
  */
-export function reconcileDraft(day: CookingDay, meals: readonly PlannedMeal[]): CookingDayDraft | null {
+export function reconcileDraft(day: CookingDay, meals: readonly PlannedMeal[]): Checklist | null {
+  if (!meals.length) return null;
   const base = draftOf(day);
 
   const dishes = base.dishes.flatMap((dish) => {
@@ -1183,48 +1231,51 @@ export function reconcileDraft(day: CookingDay, meals: readonly PlannedMeal[]): 
   const kept = base.tasks.filter((task) => dishes.some((dish) => dish.mealId === task.mealId));
   const ids = new Set(kept.map((task) => task.id));
 
-  const build = (unpin: ReadonlySet<string>) => {
-    const draft = withMeals(
-      {
-        timeZone: base.timeZone,
-        groups: base.groups,
-        dishes,
-        tasks: kept.map((task) =>
-          task.kind === "prep"
-            ? { ...task, neededBy: task.neededBy != null && ids.has(task.neededBy) ? task.neededBy : null }
-            : {
-                ...task,
-                after: task.after.filter((id) => ids.has(id)),
-                startAt: unpin.has(task.id) ? null : (task.startAt ?? null),
-              },
-        ),
-      },
-      meals,
-    );
+  const draft = withMeals(
+    {
+      timeZone: base.timeZone,
+      groups: base.groups,
+      dishes,
+      tasks: kept.map((task) =>
+        task.kind === "prep"
+          ? { ...task, neededBy: task.neededBy != null && ids.has(task.neededBy) ? task.neededBy : null }
+          : { ...task, after: task.after.filter((id) => ids.has(id)) },
+      ),
+    },
+    meals,
+    {},
+    day,
+  );
 
-    return {
-      ...draft,
-      groups: draft.groups.filter((group) => draft.dishes.some((d) => d.groupId === group.id)),
-    };
-  };
+  if ("error" in draft) return draft;
+  const held = progressProblems(day, draft);
 
-  const draft = build(new Set());
-
-  if (!draft.dishes.length) return null;
+  if (held.length) return { error: held.join(" ") };
 
   if (planDay(draft, day).ok) return draft;
 
   // A timer can hold a step in place while its meal moves earlier. Let it float if its old start no
   // longer fits. If the saved starts still contradict each other, place the open steps afresh.
-  const floating = build(
+  const unpin = (targets: ReadonlySet<string>) => ({
+    ...draft,
+    tasks: draft.tasks.map((task) =>
+      task.kind === "step" && targets.has(task.id) ? { ...task, startAt: null } : task,
+    ),
+  });
+
+  const floating = unpin(
     new Set(
       stepsOf(day)
-        .filter((step) => !step.done && step.timer !== null)
+        .filter((step) => !step.done && step.timer)
         .map((step) => step.id),
     ),
   );
 
-  return planDay(floating, day).ok ? floating : build(ids);
+  if (planDay(floating, day).ok) return floating;
+  const fresh = unpin(ids);
+  const plan = planDay(fresh, day);
+
+  return plan.ok ? fresh : { error: plan.problems.join(" ") };
 }
 
 /** A short row title from recipe prose: its first sentence, trimmed to fit one line. */

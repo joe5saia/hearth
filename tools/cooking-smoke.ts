@@ -731,6 +731,75 @@ try {
         await expect(dialog()).toBeVisible();
       });
 
+      const checklistMeals = new Set<string>();
+      const planChecklist = async (date: string, id: string, title: string, count: number, instructions: string[]) => {
+        const recipeId = fixture.recipeId("gougeres");
+        const recipe = {
+          id: recipeId, title, description: "", minutes: 10, servings: 2, category: "", photo: "", source: "",
+          ingredients: Array.from({ length: count }, (_, i) => ({ name: `herb ${i + 1}`, quantity: 1.5, unit: "tsp" })),
+          instructions,
+        };
+        await fixture.call("meals", "PUT", { id, recipeId, recipe, date, slot: "Dinner", scale: 2, note: "", expectedRevision: null });
+        checklistMeals.add(id);
+      };
+
+      check("private checklists keep 40/41 ingredients, 4000/4001 characters and long IDs at setup and update", async () => {
+        const date = addDays(sunday, 3);
+        const prefix = fixture.mealId("private").padEnd(98, "x");
+        const sizes = [[40, 4000], [41, 4001]];
+        for (const stage of ["setup", "update"]) {
+          for (const [count, length] of sizes) {
+            const title = `${stage} soup ${count}`;
+            const instruction = `${title}. `.padEnd(length - 11, "Stir gently. ") + "until done.";
+            await planChecklist(date, `${prefix}${checklistMeals.size}x`, `Private ${title}`, count, [instruction, "Serve."]);
+          }
+          await open(page, date);
+          await agenda.getByRole("button", { name: stage === "setup" ? "Start cooking agenda" : "Update agenda" }).click();
+          await expect(progress()).toContainText(stage === "setup" ? "0 of 4 done" : "1 of 8 done");
+          await open(page, date);
+          for (const [count, length] of sizes) {
+            const title = `${stage} soup ${count}`;
+            await row(title).locator(".agenda-task").click();
+            const detail = await dialog().locator(".agenda-step-detail").innerText();
+            assert.equal(detail.length, length);
+            assert(detail.endsWith("until done."));
+            const lines = await dialog().locator(".agenda-quantities li").allInnerTexts();
+            assert.equal(lines.length, count);
+            assert.equal(lines.at(-1), `3 tsp herb ${count}`);
+            await dialog().getByRole("button", { name: "Back to agenda" }).click();
+          }
+          if (stage === "setup") {
+            await row("setup soup 40").getByRole("button", { name: "Complete setup soup 40" }).click();
+            await saved();
+          }
+        }
+        assert.deepEqual((await fixture.day(date))?.tasks.filter((task) => task.done).map((task) => task.title), ["setup soup 40"]);
+      });
+
+      check("an oversized checklist explains the limit before setup and update without writing", async () => {
+        const date = addDays(sunday, 4);
+        for (const title of ["Stock", "Soup", "Bread", "Salad"]) {
+          const steps = Array.from({ length: title === "Salad" ? 1 : 100 }, (_, i) => `${title} step ${i + 1}.`);
+          await planChecklist(date, fixture.mealId(title), title, 1, steps);
+        }
+        await open(page, date);
+        const start = agenda.getByRole("button", { name: "Start cooking agenda" });
+        const beforeSetup = wrote;
+        await start.click();
+        await expect(agenda.getByRole("alert")).toContainText("300 steps");
+        assert.equal(wrote, beforeSetup);
+        assert.equal(await fixture.day(date), null);
+        await agenda.getByRole("checkbox", { name: "Salad" }).uncheck();
+        await start.click();
+        await expect(progress()).toContainText("0 of 300 done");
+        const revision = (await fixture.day(date))?.revision;
+        const beforeUpdate = wrote;
+        await agenda.getByRole("button", { name: "Update agenda" }).click();
+        await expect(agenda.getByRole("alert")).toContainText("300 steps");
+        assert.equal(wrote, beforeUpdate);
+        assert.equal((await fixture.day(date))?.revision, revision);
+      });
+
       check("an untimed step is listed above the timed step that waits on it, and is up next", async () => {
         const date = addDays(sunday, 2);
         const mealId = fixture.mealId("mixed");
@@ -776,7 +845,7 @@ try {
 
       // Cooking changes nothing else: the same meals at the same revisions, and the same shopping state.
       const after = await fixture.household();
-      const own = (id: string) => [fixture.mealId("setup"), fixture.mealId("note"), fixture.mealId("mixed")].includes(id);
+      const own = (id: string) => checklistMeals.has(id) || [fixture.mealId("setup"), fixture.mealId("note"), fixture.mealId("mixed")].includes(id);
       assert.deepEqual(after.meals.filter((meal) => !own(meal.id)), before.meals, "Meals are untouched");
       assert.deepEqual([after.shoppingLists, after.shoppingItems, after.groceries], [before.shoppingLists, before.shoppingItems, before.groceries], "Shopping is untouched");
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, "No page overflow");

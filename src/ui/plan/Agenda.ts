@@ -392,7 +392,9 @@ const Agenda = Html.component({
                   model.serveAt,
                 );
 
-          if (!draft || !draft.dishes.length) return model;
+          if (!draft) return model;
+
+          if ("error" in draft) return $.evolve({ error: draft.error });
           const expectedRevision = day?.revision ?? null;
           const sent = request(message.requestId, JSON.stringify([expectedRevision, draft]));
 
@@ -782,7 +784,7 @@ const Agenda = Html.component({
                       ),
                   ),
                 ),
-                reconcileDraft(saved, planned)
+                planned.length > 0
                   ? h.button
                       .class("secondary small-button")
                       .disabled(model.saving)

@@ -11,7 +11,14 @@ import { CallToolResultSchema, JSONRPCResponseSchema, OAuthTokensSchema } from "
 import { HouseholdSchema } from "../src/domain";
 import { recipeMcp } from "../src/mcp";
 import { CookingDayStateSchema } from "../src/household-api";
-import { clock, draftOf, reconcileDraft, stepsOf, type CookingDay } from "../src/cooking-contract";
+import {
+  basicDraft,
+  clock,
+  draftOf,
+  reconcileDraft,
+  stepsOf,
+  type CookingDay,
+} from "../src/cooking-contract";
 import server from "../src/server";
 import type { WebsiteEnv } from "../alchemy.run";
 
@@ -2328,6 +2335,167 @@ it("holds a moved step to what it waits on through an untimed step, and counts a
   });
 
   expect(clockTimes(earlier)).toMatchObject({ boil: 1080, add: 1095 });
+});
+
+async function privateSoup(id: string, count: number, instructions: string[]) {
+  const recipe = {
+    id,
+    title: "Private soup",
+    description: "",
+    minutes: 10,
+    servings: 2,
+    category: "",
+    photo: "",
+    source: "",
+    ingredients: Array.from({ length: count }, (_, i) => ({
+      name: `herb ${i + 1}`,
+      quantity: 1.5,
+      unit: "tsp",
+    })),
+    instructions,
+  };
+
+  const response = await site("joe", "PUT", "/api/meals", {
+    id,
+    recipeId: null,
+    recipe,
+    date: sunday,
+    slot: "Dinner",
+    scale: 2,
+    note: "",
+    expectedRevision: null,
+  });
+
+  expect(response.status).toBe(200);
+}
+
+it.each(["setup", "reconciliation"])("keeps private meal steps complete at %s", async (stage) => {
+  const existing = stage === "reconciliation" ? await setUpSalmon() : null;
+  const day = existing && (await act("joe", sunday, "boil", { type: "complete" }));
+
+  const sizes = [
+    [40, 4000],
+    [41, 4001],
+    [100, 10000],
+  ];
+
+  for (const [count, length] of sizes)
+    await privateSoup(`soup-${count}`, count, [
+      "Stir. ".padEnd(length - 11, "x") + "until done.",
+      "Serve hot.",
+    ]);
+
+  const meals = (await household()).meals;
+  const draft = day ? reconcileDraft(day, meals) : basicDraft("UTC", meals);
+
+  if (!draft || "error" in draft) throw new Error(draft?.error ?? "Missing draft");
+  await agenda("joe", "PUT", sunday, {
+    requestId: randomUUID(),
+    expectedRevision: day?.revision ?? null,
+    draft,
+  });
+  const saved = await agenda("shannon", "GET", sunday);
+
+  for (const [count, length] of sizes) {
+    const [first, last] = stepsOf(saved).filter((task) => task.mealId === `soup-${count}`);
+    expect(first.id).toBe(`soup-${count}:1`);
+    expect(last.after).toEqual([first.id]);
+    expect.soft(first.quantities).toHaveLength(count);
+    expect.soft(first.quantities.at(-1)).toBe(`3 tsp herb ${count}`);
+    expect.soft(first.detail.length).toBe(length);
+    expect.soft(first.detail.endsWith("until done.")).toBe(true);
+  }
+
+  if (day) expect(saved.tasks.filter((task) => task.done)).toEqual(day.tasks.filter((task) => task.done));
+});
+
+it.each(["setup", "reconciliation"])("keeps long meal IDs distinct and linked at %s", async (stage) => {
+  const day = stage === "reconciliation" ? await setUpSalmon() : null;
+  const ids = ["a", "b"].map((suffix) => "x".repeat(99) + suffix);
+
+  for (const id of ids) await privateSoup(id, 1, ["Cook.", "Rest."]);
+  const meals = (await household()).meals;
+  const build = () => (day ? reconcileDraft(day, meals) : basicDraft("UTC", meals));
+  const draft = build();
+
+  if (!draft || "error" in draft) throw new Error(draft?.error ?? "Missing draft");
+  expect(build()).toEqual(draft);
+  expect.soft(Math.max(...draft.tasks.map((task) => task.id.length))).toBeLessThanOrEqual(100);
+
+  const saved = await agenda("joe", "PUT", sunday, {
+    requestId: randomUUID(),
+    expectedRevision: day?.revision ?? null,
+    draft,
+  });
+
+  const [first, next] = stepsOf(saved).filter((task) => task.mealId === ids[0]);
+  expect(next.after).toEqual([first.id]);
+  const checked = await act("joe", sunday, first.id, { type: "complete" });
+  expect(checked.tasks.filter((task) => task.done).map((task) => task.mealId)).toEqual([ids[0]]);
+  expect(reconcileDraft(checked, meals)).toEqual(draftOf(checked));
+});
+
+it("reports a checklist too large for the day before setup or reconciliation", async () => {
+  for (const id of ["one", "two", "three"])
+    await privateSoup(
+      id,
+      1,
+      Array.from({ length: 100 }, () => "Stir."),
+    );
+  const full = basicDraft("UTC", (await household()).meals);
+
+  if ("error" in full) throw new Error(full.error);
+
+  const saved = await agenda("joe", "PUT", sunday, {
+    requestId: randomUUID(),
+    expectedRevision: null,
+    draft: full,
+  });
+
+  expect(saved.tasks).toHaveLength(300);
+  await privateSoup("extra", 1, ["Serve."]);
+  const meals = (await household()).meals;
+
+  for (const draft of [basicDraft("UTC", meals), reconcileDraft(saved, meals)])
+    expect.soft(draft && "error" in draft ? draft.error : "no problem").toContain("300 steps");
+  expect((await agenda("joe", "GET", sunday)).revision).toBe(saved.revision);
+});
+
+it("reserves scheduled task IDs when a new dish would reuse one", async () => {
+  const day = await setUpSalmon();
+  const draft = draftOf(day);
+  await agenda("joe", "PUT", sunday, {
+    requestId: randomUUID(),
+    expectedRevision: day.revision,
+    draft: {
+      ...draft,
+      tasks: draft.tasks.map((task) => (task.id === "measure-rice" ? { ...task, id: "soup:1" } : task)),
+    },
+  });
+  const checked = await act("joe", sunday, "soup:1", { type: "complete" });
+  await privateSoup("soup", 1, ["Simmer.", "Serve."]);
+  const update = reconcileDraft(checked, (await household()).meals);
+
+  if (!update || "error" in update) throw new Error(update?.error ?? "Missing draft");
+
+  const saved = await agenda("shannon", "PUT", sunday, {
+    requestId: randomUUID(),
+    expectedRevision: checked.revision,
+    draft: update,
+  });
+
+  const [simmer, serve] = stepsOf(saved).filter((step) => step.mealId === "soup");
+  expect(serve.after).toEqual([simmer.id]);
+  expect(saved.tasks.filter((task) => task.done)).toEqual(checked.tasks.filter((task) => task.done));
+});
+
+it("counts the combined bytes of individually valid private recipes before building an agenda", async () => {
+  const steps = Array.from({ length: 100 }, () => "é".repeat(5400));
+  await privateSoup("one", 1, steps);
+  await privateSoup("two", 1, steps);
+  const draft = basicDraft("UTC", (await household()).meals);
+  expect("error" in draft ? draft.error : "no problem").toContain("too large to save together");
+  expect(await eventTypes()).toEqual([]);
 });
 
 it("updates the agenda from the meal plan after dinner moved earlier under a step that holds a timer", async () => {

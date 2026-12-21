@@ -116,6 +116,9 @@ export const IngredientSchema = Schema.Struct({
   }),
 });
 
+/** A basic cooking step must fit the whole instruction and every scaled ingredient line. */
+export const recipeLimits = { ingredients: 100, instructions: 100, instructionLength: 10_000 } as const;
+
 /** Shared recipe fields; category is a collection name, not its identifier. */
 export const RecipeFields = Schema.Struct({
   title: NameSchema,
@@ -131,7 +134,7 @@ export const RecipeFields = Schema.Struct({
   photo: PhotoSchema,
   source: SourceSchema,
   ingredients: Schema.Array(IngredientSchema).check(
-    Schema.isBetweenLength(1, 100),
+    Schema.isBetweenLength(1, recipeLimits.ingredients),
     Schema.makeFilter(
       (ingredients) =>
         ingredients.every((item) => item.section === undefined) ||
@@ -139,9 +142,9 @@ export const RecipeFields = Schema.Struct({
       { expected: "a section on every ingredient or on none" },
     ),
   ),
-  instructions: Schema.Array(Schema.String.check(nonblank, Schema.isMaxLength(10000))).check(
-    Schema.isBetweenLength(1, 100),
-  ),
+  instructions: Schema.Array(
+    Schema.String.check(nonblank, Schema.isMaxLength(recipeLimits.instructionLength)),
+  ).check(Schema.isBetweenLength(1, recipeLimits.instructions)),
 });
 
 // Content may be imported, embedded in a meal, or supplied by an older client. Only a saved
