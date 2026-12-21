@@ -23,7 +23,15 @@ import {
   type CookingEventType,
 } from "./cooking-contract";
 import { DateSchema, type CalendarDate } from "./domain";
-import { Conflict, database, decodeStored, NotFound, StoredDataError, ValidationError } from "./storage";
+import {
+  Conflict,
+  commit,
+  database,
+  decodeStored,
+  NotFound,
+  StoredDataError,
+  ValidationError,
+} from "./storage";
 
 const DayRow = Schema.Struct({
   id: Schema.String,
@@ -280,54 +288,58 @@ const reused = () =>
       "That requestId was already used for a different cooking change, so nothing was changed. Give each new change its own requestId, and resend an ID only to repeat the same change.",
   });
 
-/**
- * The saved day and the meals it draws on. With `request`, also whether that write already applied; the same
- * request ID on a different change is refused, never answered as if it had applied.
- */
+const daySql = `SELECT id,date,time_zone AS timeZone,revision,seq AS sequence,groups,dishes
+           FROM cooking_days WHERE date=?`;
+
+// A countdown that ran out and was dismissed leaves its deadline on the step: that time was spent.
+const tasksSql = `SELECT t.plan, t.done_at AS doneAt, (SELECT MAX(x.ends_at) FROM cooking_timers x
+             WHERE x.day_id=t.day_id AND x.task_id=t.id AND x.status='dismissed') AS timedOutAt
+           FROM cooking_tasks t JOIN cooking_days d ON d.id=t.day_id
+           WHERE d.date=? ORDER BY t.position`;
+
+const timersSql = `SELECT t.id, t.task_id AS taskId, t.version, t.started_at AS startedAt, t.ends_at AS endsAt, t.status
+           FROM cooking_timers t JOIN cooking_days d ON d.id=t.day_id
+           WHERE d.date=? AND t.status IN ('running','ended')`;
+
+const mealsSql = `SELECT id,date,revision FROM meals WHERE date=? OR id IN (
+             SELECT json_extract(j.value,'$.mealId') FROM cooking_days d, json_each(d.dishes) j WHERE d.date=?)`;
+
+const seenSql = `SELECT request_key AS requestKey FROM cooking_events WHERE request_id=?
+           UNION ALL SELECT request_key FROM cooking_settled_requests WHERE request_id=?`;
+
+/** Reads one day, optionally settling a write in the same snapshot as its event and outbox. */
 const read = Effect.fn("cooking.read")(function* (
   db: D1Database,
   date: CalendarDate,
   request?: Sent,
   asOfTime?: number,
+  writes?: D1PreparedStatement[],
 ) {
-  const [dayRows, taskRows, timerRows, mealRows, seen] = yield* database(() =>
-    db.batch([
-      db
-        .prepare(
-          `SELECT id,date,time_zone AS timeZone,revision,seq AS sequence,groups,dishes
-           FROM cooking_days WHERE date=?`,
-        )
-        .bind(date),
-      db
-        .prepare(
-          // A countdown that ran out and was dismissed leaves its deadline on the step: that time was spent.
-          `SELECT t.plan, t.done_at AS doneAt, (SELECT MAX(x.ends_at) FROM cooking_timers x
-             WHERE x.day_id=t.day_id AND x.task_id=t.id AND x.status='dismissed') AS timedOutAt
-           FROM cooking_tasks t JOIN cooking_days d ON d.id=t.day_id
-           WHERE d.date=? ORDER BY t.position`,
-        )
-        .bind(date),
-      db
-        .prepare(
-          `SELECT t.id, t.task_id AS taskId, t.version, t.started_at AS startedAt, t.ends_at AS endsAt, t.status
-           FROM cooking_timers t JOIN cooking_days d ON d.id=t.day_id
-           WHERE d.date=? AND t.status IN ('running','ended')`,
-        )
-        .bind(date),
-      db
-        .prepare(
-          `SELECT id,date,revision FROM meals WHERE date=?1 OR id IN (
-             SELECT json_extract(j.value,'$.mealId') FROM cooking_days d, json_each(d.dishes) j WHERE d.date=?1)`,
-        )
-        .bind(date),
-      db
-        .prepare(
-          `SELECT request_key AS requestKey FROM cooking_events WHERE request_id=?1
-           UNION ALL SELECT request_key FROM cooking_settled_requests WHERE request_id=?1`,
-        )
-        .bind(request?.id ?? null),
-    ]),
-  );
+  const reads = [
+    db.prepare(daySql).bind(date),
+    db.prepare(tasksSql).bind(date),
+    db.prepare(timersSql).bind(date),
+    db.prepare(mealsSql).bind(date, date),
+    db.prepare(seenSql).bind(request?.id ?? null, request?.id ?? null),
+  ];
+
+  const [dayRows, taskRows, timerRows, mealRows, seen] =
+    writes && request
+      ? (yield* commit(
+          db,
+          writes,
+          {
+            when: `EXISTS (SELECT 1 FROM (${seenSql}) WHERE requestKey=?)`,
+            data: `json_object(
+          'row',(SELECT json_object('id',id,'date',date,'timeZone',timeZone,'revision',revision,'sequence',sequence,'groups',groups,'dishes',dishes) FROM (${daySql})),
+          'tasks',(SELECT json_group_array(json_object('plan',plan,'doneAt',doneAt,'timedOutAt',timedOutAt)) FROM (${tasksSql})),
+          'timers',(SELECT json_group_array(json_object('id',id,'taskId',taskId,'version',version,'startedAt',startedAt,'endsAt',endsAt,'status',status)) FROM (${timersSql})),
+          'meals',(SELECT json_group_array(json_object('id',id,'date',date,'revision',revision)) FROM (${mealsSql})))`,
+            bindings: [date, date, date, date, date, request.id, request.id, request.key],
+          },
+          reads,
+        )).slice(writes.length)
+      : yield* database(() => db.batch(reads));
 
   const row = yield* decodeDayRow(dayRows.results[0] ?? null);
   const meals = yield* decodeMealRows(mealRows.results);
@@ -341,7 +353,21 @@ const read = Effect.fn("cooking.read")(function* (
   const timers = yield* decodeTimerRows(timerRows.results);
   const tasks = yield* decodeTaskRows(taskRows.results);
 
-  const day = yield* decodeDay({
+  const day = yield* assembleDay(row, meals, timers, tasks);
+  const agenda = resolveDay(asOfTime === undefined || replayed ? day : asOf(day, asOfTime));
+
+  if (!agenda.ok) return yield* new StoredDataError({ cause: agenda.problems });
+
+  return { agenda, meals, replayed };
+});
+
+const assembleDay = (
+  row: typeof DayRow.Type,
+  meals: Effect.Success<ReturnType<typeof decodeMealRows>>,
+  timers: Effect.Success<ReturnType<typeof decodeTimerRows>>,
+  tasks: Effect.Success<ReturnType<typeof decodeTaskRows>>,
+) =>
+  decodeDay({
     ...row,
     dishes: row.dishes.map((dish) => {
       const meal = meals.find((item) => item.id === dish.mealId);
@@ -371,11 +397,17 @@ const read = Effect.fn("cooking.read")(function* (
     })),
   });
 
-  const agenda = resolveDay(asOfTime === undefined || replayed ? day : asOf(day, asOfTime));
+/** A replay uses the committed tasks, timer deadlines and meal versions, never today's state. */
+export const replayCooking = Effect.fn("cooking.replay")(function* (
+  data: Readonly<Record<string, Schema.Json>>,
+) {
+  if (data.day) return { day: yield* decodeDay(data.day) };
+  const row = yield* decodeStored(DayRow)(data.row);
+  const meals = yield* decodeMealRows(data.meals);
+  const timers = yield* decodeTimerRows(data.timers);
+  const tasks = yield* decodeTaskRows(data.tasks);
 
-  if (!agenda.ok) return yield* new StoredDataError({ cause: agenda.problems });
-
-  return { agenda, meals, replayed };
+  return { day: yield* assembleDay(row, meals, timers, tasks) };
 });
 
 /**
@@ -519,8 +551,13 @@ export const proposeCookingDay = Effect.fn("cooking.propose")(function* (
   };
 });
 
-const settled = Effect.fn("cooking.settled")(function* (db: D1Database, date: CalendarDate, request: Sent) {
-  const after = yield* read(db, date, request);
+const settled = Effect.fn("cooking.settled")(function* (
+  db: D1Database,
+  date: CalendarDate,
+  request: Sent,
+  writes: D1PreparedStatement[],
+) {
+  const after = yield* read(db, date, request, undefined, writes);
 
   return after.replayed ? after.agenda?.day : undefined;
 });
@@ -576,59 +613,55 @@ export const applyCookingDay = Effect.fn("cooking.apply")(function* (
   const eventId = `evt_${token()}`;
   const dishes = JSON.stringify(plan.dishes);
 
-  yield* database(() =>
-    db.batch([
-      // A new day starts as a shell this batch either fills or, if its guard fails, removes again below.
-      ...(day
-        ? []
-        : [
-            db
-              .prepare(
-                `INSERT INTO cooking_days(id,date,time_zone,groups,dishes,revision)
+  const saved = yield* settled(db, date, request, [
+    // A new day starts as a shell this batch either fills or, if its guard fails, removes again below.
+    ...(day
+      ? []
+      : [
+          db
+            .prepare(
+              `INSERT INTO cooking_days(id,date,time_zone,groups,dishes,revision)
                  SELECT ?,?,?,'[]','[]','' WHERE NOT EXISTS (SELECT 1 FROM cooking_days WHERE date=?)`,
-              )
-              .bind(dayId, date, draft.timeZone, date),
-          ]),
-      ...changeStatements(
-        db,
-        {
-          dayId,
-          eventId,
-          request,
-          type: "schedule.changed",
-          occurredAt: now,
-          day: { time_zone: draft.timeZone, groups: JSON.stringify(plan.groups), dishes },
-        },
-        {
-          // Removing a task deletes its timers with it, so a live countdown must still have its step.
-          sql: `d.revision=? AND NOT EXISTS (SELECT 1 FROM json_each(?) j WHERE NOT EXISTS (
+            )
+            .bind(dayId, date, draft.timeZone, date),
+        ]),
+    ...changeStatements(
+      db,
+      {
+        dayId,
+        eventId,
+        request,
+        type: "schedule.changed",
+        occurredAt: now,
+        day: { time_zone: draft.timeZone, groups: JSON.stringify(plan.groups), dishes },
+      },
+      {
+        // Removing a task deletes its timers with it, so a live countdown must still have its step.
+        sql: `d.revision=? AND NOT EXISTS (SELECT 1 FROM json_each(?) j WHERE NOT EXISTS (
                   SELECT 1 FROM meals m WHERE m.id=json_extract(j.value,'$.mealId')
                     AND m.revision=json_extract(j.value,'$.revision') AND m.date=d.date))
                 AND NOT EXISTS (SELECT 1 FROM cooking_timers t WHERE t.day_id=d.id
                   AND t.status IN ('running','ended') AND t.task_id NOT IN (SELECT value FROM json_each(?)))`,
-          binds: [input.expectedRevision ?? "", dishes, stepIds],
-        },
-        (freshSql, id) => [
-          db
-            .prepare(
-              `DELETE FROM cooking_tasks WHERE day_id=? AND id NOT IN (SELECT value FROM json_each(?))
+        binds: [input.expectedRevision ?? "", dishes, stepIds],
+      },
+      (freshSql, id) => [
+        db
+          .prepare(
+            `DELETE FROM cooking_tasks WHERE day_id=? AND id NOT IN (SELECT value FROM json_each(?))
                AND ${freshSql}`,
-            )
-            .bind(dayId, JSON.stringify(plan.tasks.map((task) => task.id)), id),
-          db
-            .prepare(
-              `INSERT INTO cooking_tasks(day_id,id,position,plan)
+          )
+          .bind(dayId, JSON.stringify(plan.tasks.map((task) => task.id)), id),
+        db
+          .prepare(
+            `INSERT INTO cooking_tasks(day_id,id,position,plan)
                SELECT ?, json_extract(j.value,'$.id'), j.key, j.value FROM json_each(?) j WHERE ${freshSql}
                ON CONFLICT(day_id,id) DO UPDATE SET position=excluded.position, plan=excluded.plan`,
-            )
-            .bind(dayId, JSON.stringify(plan.tasks), id),
-        ],
-      ),
-      db.prepare("DELETE FROM cooking_days WHERE id=? AND seq=0").bind(dayId),
-    ]),
-  );
-
-  const saved = yield* settled(db, date, request);
+          )
+          .bind(dayId, JSON.stringify(plan.tasks), id),
+      ],
+    ),
+    db.prepare("DELETE FROM cooking_days WHERE id=? AND seq=0").bind(dayId),
+  ]);
 
   return saved ? { day: saved } : yield* changedAgenda();
 });
@@ -674,9 +707,12 @@ export const adjustCookingDay = Effect.fn("cooking.adjust")(function* (
 
   if (!adjusted.ok) return yield* refuse([...adjusted.problems, "Nothing was changed."]);
 
-  yield* database(() => db.batch(adjustStatements(db, day, adjusted.day, adjusted.changed, request, now)));
-
-  const saved = yield* settled(db, date, request);
+  const saved = yield* settled(
+    db,
+    date,
+    request,
+    adjustStatements(db, day, adjusted.day, adjusted.changed, request, now),
+  );
 
   return saved ? { day: saved } : yield* changedAgenda();
 });
@@ -903,10 +939,7 @@ export const updateCookingTask = Effect.fn("cooking.updateTask")(function* (
       }
     }
 
-    const batch = statements;
-    yield* database(() => db.batch([...batch]));
-
-    const saved = yield* settled(db, date, request);
+    const saved = yield* settled(db, date, request, [...statements]);
 
     if (saved) return { day: saved };
   }

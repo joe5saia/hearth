@@ -1,4 +1,5 @@
 import { Option, Schema } from "effect";
+import type { Outcome } from "./storage";
 
 /** Household tools that never change data; calls to them need no idempotency key and leave no record. */
 export const readOnlyTools = new Set([
@@ -45,17 +46,26 @@ export async function ticketMessage(db: D1Database, messageId: string): Promise<
 }
 
 const decodeToolCall = Schema.decodeUnknownOption(
-  Schema.Struct({
-    jsonrpc: Schema.Literal("2.0"),
-    id: Schema.Union([Schema.String, Schema.Number]),
-    method: Schema.Literal("tools/call"),
-    params: Schema.Struct({ name: Schema.String, arguments: Schema.optional(Schema.Json) }),
-  }),
+  Schema.fromJsonString(
+    Schema.Struct({
+      jsonrpc: Schema.Literal("2.0"),
+      id: Schema.Union([Schema.String, Schema.Number]),
+      method: Schema.Literal("tools/call"),
+      params: Schema.Struct({ name: Schema.String, arguments: Schema.optional(Schema.Json) }),
+    }),
+  ),
 );
 
 // Checked with Schema.is, never decoded: the stored replay keeps every field of the tool result.
 const isToolResponse = Schema.is(
-  Schema.Struct({ result: Schema.optional(Schema.Struct({ isError: Schema.optional(Schema.Boolean) })) }),
+  Schema.Struct({
+    result: Schema.optional(
+      Schema.Struct({
+        isError: Schema.optional(Schema.Boolean),
+        structuredContent: Schema.optional(Schema.Json),
+      }),
+    ),
+  }),
 );
 
 // A malformed stored claim throws, as a corrupt idempotency row cannot be replayed safely.
@@ -63,8 +73,15 @@ const decodeClaim = Schema.decodeUnknownSync(
   Schema.Struct({ request_hash: Schema.String, result: Schema.NullOr(Schema.String) }),
 );
 
-// A claim with no stored result after this long belongs to a call that crashed; a retry may run again.
-const abandonedClaimMs = 60_000;
+const Receipt = Schema.Struct({ receipt: Schema.String, data: Schema.Record(Schema.String, Schema.Json) });
+
+/** A committed action's identity and the values needed to reconstruct its response. */
+export type Receipt = typeof Receipt.Type;
+
+/** A replay supplies only the committed evidence, never permission to execute the mutation again. */
+export type Action =
+  | { readonly publish: (outcome: Outcome) => D1PreparedStatement[] }
+  | { readonly replay: typeof Receipt.Type };
 
 const weekMs = 7 * 86_400_000;
 
@@ -81,14 +98,10 @@ export async function actOnce(
   db: D1Database,
   principal: string,
   message: TicketMessage,
-  serve: (request: Request) => Promise<Response>,
+  serve: (request: Request, action?: Action) => Promise<Response>,
 ) {
-  const parsed = decodeToolCall(
-    await request
-      .clone()
-      .json()
-      .catch(() => null),
-  );
+  const body = await request.clone().text();
+  const parsed = decodeToolCall(body);
 
   if (Option.isNone(parsed) || readOnlyTools.has(parsed.value.params.name)) return serve(request);
   const call = parsed.value;
@@ -105,81 +118,139 @@ export async function actOnce(
   const hash = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
   const now = Date.now();
 
-  const [, claimed] = await db.batch([
-    db
-      .prepare(
-        `DELETE FROM mcp_idempotency WHERE created_at < ?3
-           OR (principal=?1 AND key=?2 AND result IS NULL AND created_at < ?4)`,
-      )
-      .bind(principal, key, now - weekMs, now - abandonedClaimMs),
-    db
-      .prepare("INSERT OR IGNORE INTO mcp_idempotency(principal,key,request_hash,created_at) VALUES(?,?,?,?)")
-      .bind(principal, key, hash, now),
+  const lookup = db
+    .prepare("SELECT request_hash,result FROM mcp_idempotency WHERE principal=? AND key=?")
+    .bind(principal, key);
+
+  const [, existing] = await db.batch([
+    db.prepare("DELETE FROM mcp_idempotency WHERE created_at < ?").bind(now - weekMs),
+    lookup,
   ]);
 
-  if (!claimed.meta.changes) {
-    const stored = decodeClaim(
-      await db
-        .prepare("SELECT request_hash,result FROM mcp_idempotency WHERE principal=? AND key=?")
-        .bind(principal, key)
-        .first(),
-    );
-
+  const replay = (stored: ReturnType<typeof decodeClaim>, request: Request) => {
     if (stored.request_hash !== hash)
       return refuse("This Idempotency-Key was already used for a different change.", 422);
 
+    // A pending claim from an older Worker may already have changed the household.
     if (stored.result === null)
       return refuse("This change is still running. Retry with the same key shortly.", 409);
 
+    const result: unknown = JSON.parse(stored.result);
+
+    if (Schema.is(Receipt)(result)) return serve(request, { replay: result });
+
+    // Legacy claims and validation failures hold the complete tool envelope.
     return Response.json(
-      { jsonrpc: "2.0", id: call.id, result: JSON.parse(stored.result) },
+      { jsonrpc: "2.0", id: call.id, result },
       { headers: { "Cache-Control": "no-store" } },
     );
+  };
+
+  if (existing.results.length) return replay(decodeClaim(existing.results[0]), request);
+
+  const receipt = crypto.randomUUID();
+  const args = JSON.stringify(call.params.arguments ?? null);
+  const parts: D1PreparedStatement[] = [];
+
+  // Each recipe can fit D1 independently while the combined audit exceeds its 2 MB row limit.
+  // A UTF-16 code unit costs at most three UTF-8 bytes. Keep surrogate pairs together.
+  if (new TextEncoder().encode(args).length > 1_900_000) {
+    for (let start = 0; start < args.length;) {
+      let end = Math.min(start + 600_000, args.length);
+
+      if (/[\uD800-\uDBFF]/.test(args[end - 1])) end--;
+      parts.push(
+        db
+          .prepare(`INSERT INTO marcus_action_arguments(receipt,position,part)
+        SELECT receipt,?,? FROM marcus_actions WHERE receipt=?`)
+          .bind(parts.length, args.slice(start, end), receipt),
+      );
+      start = end;
+    }
   }
 
-  const release = () =>
-    db
-      .prepare("DELETE FROM mcp_idempotency WHERE principal=? AND key=? AND result IS NULL")
-      .bind(principal, key)
-      .run();
+  let attempted = false;
 
-  let response: Response;
+  // A plain INSERT is the fence: a concurrent winner rolls back this entire batch, including
+  // statements preceding the claim. No pending key is visible between transactions.
+  const publish = ({
+    when = "changes()>0",
+    data = `json_object('ok',json('true'))`,
+    bindings = [],
+    snapshots,
+  }: Outcome) => {
+    attempted = true;
 
-  try {
-    response = await serve(request);
-  } catch (error) {
-    await release();
-    throw error;
-  }
-
-  const body = await response.text();
-  const outcome: unknown = response.ok ? JSON.parse(body) : null;
-
-  // Only a tool result is replayable; transport and protocol failures leave the key free to retry.
-  if (!isToolResponse(outcome) || !outcome.result) await release();
-  else
-    await db.batch([
+    return [
       db
-        .prepare("UPDATE mcp_idempotency SET result=? WHERE principal=? AND key=?")
-        .bind(JSON.stringify(outcome.result), principal, key),
-      ...(outcome.result.isError
-        ? []
-        : [
-            db
-              .prepare(
-                `INSERT INTO marcus_actions(ticket_id,message_id,author_id,author_name,tool,arguments)
-                 VALUES(?,?,?,?,?,?)`,
-              )
-              .bind(
-                message.ticketId,
-                message.messageId,
-                message.authorId,
-                message.authorName,
-                call.params.name,
-                JSON.stringify(call.params.arguments ?? null),
-              ),
-          ]),
-    ]);
+        .prepare(`INSERT INTO mcp_idempotency(principal,key,request_hash,created_at,result)
+        SELECT ?,?,?,?,json_object('receipt',?,'data',json(${data})) WHERE ${when}`)
+        .bind(principal, key, hash, now, receipt, ...bindings),
+      db
+        .prepare(`INSERT INTO marcus_actions(ticket_id,message_id,author_id,author_name,tool,arguments,receipt)
+        SELECT ?,?,?,?,?,?,? WHERE changes()=1`)
+        .bind(
+          message.ticketId,
+          message.messageId,
+          message.authorId,
+          message.authorName,
+          call.params.name,
+          parts.length ? JSON.stringify({ argumentParts: parts.length }) : args,
+          receipt,
+        ),
+      ...parts,
+      ...(snapshots?.(receipt) ?? []),
+    ];
+  };
 
-  return new Response(body, response);
+  const response = await serve(request, { publish });
+
+  if (!response.ok) return response;
+  const outcome: unknown = await response.clone().json();
+
+  if (!isToolResponse(outcome) || !outcome.result) return response;
+
+  if (attempted && !outcome.result.isError) return response;
+
+  // No transaction ran for invalid input and successful no-ops. Preserve their first answer too.
+  if (!attempted) {
+    if (outcome.result.isError) {
+      const claimed = await db
+        .prepare(`INSERT OR IGNORE INTO mcp_idempotency(principal,key,request_hash,created_at,result)
+        VALUES(?,?,?,?,?)`)
+        .bind(principal, key, hash, now, JSON.stringify(outcome.result))
+        .run();
+
+      if (claimed.meta.changes) return response;
+    } else {
+      try {
+        await db.batch(
+          publish({ when: "1", data: "?", bindings: [JSON.stringify(outcome.result.structuredContent)] }),
+        );
+
+        return response;
+      } catch (error) {
+        if (!(await lookup.first())) throw error;
+      }
+    }
+  }
+
+  // A rejected D1 call may be a lost acknowledgement or a competing claim. Never cache a
+  // storage failure over a committed result, and never rerun a write to resolve ambiguity.
+  const winner = await lookup.first();
+
+  if (!winner) return response;
+  const claim = decodeClaim(winner);
+
+  // This request already tried delivering its own feedback. Only an explicit retry may
+  // resume an unconfirmed delivery, using the same intake ID and signed envelope.
+  if (call.params.name === "feedback" && claim.result !== null) {
+    const saved: unknown = JSON.parse(claim.result);
+
+    if (Schema.is(Receipt)(saved) && saved.receipt === receipt) return response;
+  }
+
+  const retry = new Request(request.url, { method: request.method, headers: request.headers, body });
+
+  return replay(claim, retry);
 }

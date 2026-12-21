@@ -1,5 +1,13 @@
 import { Effect, Schema } from "effect";
-import { Conflict, MissingReference, ValidationError, database, decodeStored, staleWrite } from "./storage";
+import {
+  Conflict,
+  MissingReference,
+  ValidationError,
+  commit,
+  database,
+  decodeStored,
+  staleWrite,
+} from "./storage";
 import {
   GroceryItemSchema,
   SavedGrocerySchema,
@@ -93,11 +101,15 @@ export const saveGrocery = Effect.fn("groceries.saveGrocery")(function* (
 ) {
   const grocery = yield* validGrocery(item);
 
-  const [write, rows] = yield* database(() =>
-    db.batch([
-      groceryStatement(db, grocery, revision),
-      db.prepare("SELECT * FROM groceries WHERE id=?").bind(grocery.id),
-    ]),
+  const [write, rows] = yield* commit(
+    db,
+    [groceryStatement(db, grocery, revision)],
+    {
+      data: `(SELECT json_object('grocery',json_object('id',id,'revision',revision,'name',name,'url',url,
+      'aisle',aisle,'quantity',quantity,'unit',unit,'aliases',json(aliases))) FROM groceries WHERE id=?)`,
+      bindings: [grocery.id],
+    },
+    [db.prepare("SELECT * FROM groceries WHERE id=?").bind(grocery.id)],
   );
 
   if (!write.meta.changes) return yield* staleWrite();
@@ -214,9 +226,9 @@ export const deleteGrocery = Effect.fn("groceries.deleteGrocery")(function* (
   revision: string | null,
 ) {
   // Database triggers unlink ingredients; the list-item foreign key removes its list rows.
-  const result = yield* database(() =>
-    db.prepare("DELETE FROM groceries WHERE id=? AND revision=?").bind(id, revision).run(),
-  );
+  const [result] = yield* commit(db, [
+    db.prepare("DELETE FROM groceries WHERE id=? AND revision=?").bind(id, revision),
+  ]);
 
   if (!result.meta.changes) return yield* staleWrite();
 

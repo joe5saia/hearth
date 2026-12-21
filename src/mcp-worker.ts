@@ -16,7 +16,7 @@ import {
   pruneCookingSubscriptions,
   SUPPORT_MESSAGE,
 } from "./events";
-import { actOnce, ticketMessage } from "./marcus-actions";
+import { actOnce, ticketMessage, type Action } from "./marcus-actions";
 import { consentPage } from "./mcp-consent";
 import {
   background,
@@ -299,8 +299,9 @@ export default {
             const delivered = () => void observation.run(background(ctx, deliverEvents(env)), tracer);
             const events = { principal, env, delivered };
 
-            const serve = (request: Request) =>
+            const serve = (request: Request, action?: Action) =>
               recipeMcp(env.DB, env.AI, observation, tracer, ctx, env, {
+                action,
                 household: auth.scope.includes("recipes") || message !== undefined,
                 ...(support && { support: events }),
                 // The grant's own scope, not a ticket message, opens a day's changes to its webhook.

@@ -1,5 +1,6 @@
 import server from "../../src/server";
 import { recipeMcp } from "../../src/mcp";
+import { actOnce, type Action } from "../../src/marcus-actions";
 import type { WebsiteEnv } from "../../alchemy.run";
 
 /**
@@ -53,9 +54,26 @@ export default {
 
     try {
       // OAuth is covered separately; this fixture exercises the actual MCP transport and tools.
-      return await (new URL(request.url).pathname === "/mcp"
-        ? recipeMcp(env.DB, ai, undefined, undefined, background).fetch(incoming)
-        : server.fetch(incoming, { ...env, AI: ai }, background));
+      if (new URL(request.url).pathname !== "/mcp")
+        return await server.fetch(incoming, { ...env, AI: ai }, background);
+
+      const serve = (req: Request, action?: Action) =>
+        recipeMcp(env.DB, ai, undefined, undefined, background, {}, { household: true, action }).fetch(req);
+
+      if (!request.headers.has("Idempotency-Key")) return await serve(incoming);
+
+      return await actOnce(
+        incoming,
+        env.DB,
+        "support",
+        {
+          ticketId: "matching",
+          messageId: "message",
+          authorId: "member",
+          authorName: "Member",
+        },
+        serve,
+      );
     } catch (error) {
       if (controller?.signal.aborted) return new Response(null, { status: 499 });
       throw error;

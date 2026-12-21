@@ -1,4 +1,4 @@
-import { Effect, Option, Schema } from "effect";
+import { Context, Effect, Option, Schema } from "effect";
 import { record } from "./observability";
 
 /** Caller input failed validation; message is safe for public responses. */
@@ -63,9 +63,9 @@ export const deleteVersion = Effect.fn("storage.deleteVersion")(function* (
   id: string,
   revision: string | null,
 ) {
-  const result = yield* database(() =>
-    db.prepare(`DELETE FROM ${table} WHERE id=? AND revision=?`).bind(id, revision).run(),
-  );
+  const [result] = yield* commit(db, [
+    db.prepare(`DELETE FROM ${table} WHERE id=? AND revision=?`).bind(id, revision),
+  ]);
 
   if (!result.meta.changes) return yield* staleWrite();
 
@@ -144,6 +144,35 @@ const DatabaseResult = Schema.Struct({
     total_attempts: Schema.optional(Schema.Number),
     timings: Schema.optional(Schema.Struct({ sql_duration_ms: Schema.Number })),
   }),
+});
+
+/** SQL evidence for a successful write. By default the preceding statement must have changed a row. */
+export type Outcome = {
+  readonly when?: string;
+  readonly data?: string;
+  readonly bindings?: readonly (string | number)[];
+  readonly snapshots?: (receipt: string) => D1PreparedStatement[];
+};
+
+/** Only ticket-authorized calls attach a durable receipt to the household transaction. */
+export const Publication = Context.Reference<((outcome: Outcome) => D1PreparedStatement[]) | undefined>(
+  "hearth/Publication",
+  { defaultValue: () => undefined },
+);
+
+/** Publish immediately after the guarded statement, before any other writes can replace changes(). */
+export const commit = Effect.fn("storage.commit")(function* (
+  db: D1Database,
+  writes: D1PreparedStatement[],
+  outcome: Outcome = {},
+  following: D1PreparedStatement[] = [],
+) {
+  const publish = yield* Publication;
+  const receipt = publish?.(outcome) ?? [];
+  const results = yield* database(() => db.batch([...writes, ...receipt, ...following]));
+  results.splice(writes.length, receipt.length);
+
+  return results;
 });
 
 /** Builds a decoder for stored values; a mismatch fails with StoredDataError, kept apart from database I/O failures. */

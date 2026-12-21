@@ -9,6 +9,8 @@ import { exportJWK, generateKeyPair, SignJWT, type JSONWebKeySet } from "jose";
 import { Schema } from "effect";
 import { CallToolResultSchema, JSONRPCResponseSchema, OAuthTokensSchema } from "@modelcontextprotocol/core";
 import { TicketDetailSchema, TicketSummarySchema } from "../src/tickets-contract";
+import { actOnce, ticketMessage } from "../src/marcus-actions";
+import { recipeMcp } from "../src/mcp";
 
 // Hearth's website and MCP Workers on one disposable D1, with a receiver standing in for Marcus's hooks listener.
 
@@ -135,6 +137,8 @@ beforeEach(async () => {
             MCP_ORIGIN: mcpOrigin,
             ACCESS_AUD: "mcp-test",
             SUPPORT_CLIENT_ID: marcusClient,
+            FEEDBACK_WEBHOOK_URL: hookUrl,
+            FEEDBACK_SIGNING_KEY: "disposable-marcus-feedback-key",
             ...events,
           },
           outboundService: outbound,
@@ -509,6 +513,341 @@ it("retries failed deliveries and replays from the cursor after a resubscribe", 
   expect(JSON.parse(deliveries[2].body).data.ticketId).toBe(ticketId);
 });
 
+const soup = {
+  title: "Lentil soup",
+  servings: 4,
+  minutes: 40,
+  category: "Vegetarian",
+  ingredients: [{ name: "Lentils", quantity: 1, unit: "cup" }],
+  instructions: ["Simmer until soft."],
+};
+
+it.each(["audit rejected", "response lost"])("replays one Marcus commit after %s", async (failure) => {
+  const db = await worker.getD1Database("DB", "mcp");
+  const ticketId = randomUUID();
+  const messageId = randomUUID();
+  await site("shannon", "/api/marcus/tickets", { ticketId, messageId, text: "Add soup" });
+  const message = await ticketMessage(db, messageId);
+
+  if (!message) throw new Error("Missing ticket message");
+
+  const counts = () =>
+    db
+      .prepare(`SELECT (SELECT count(*) FROM recipes) recipes,
+    (SELECT count(*) FROM marcus_actions) audits,
+    (SELECT count(*) FROM mcp_idempotency WHERE result IS NOT NULL) receipts`)
+      .first();
+
+  let loseResponse = failure === "response lost";
+
+  const create = (id: number, title = soup.title) => {
+    const request = new Request(`${mcpOrigin}/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+        "MCP-Protocol-Version": "2026-07-28",
+        "Mcp-Method": "tools/call",
+        "Mcp-Name": "create_recipes",
+        "Idempotency-Key": "soup",
+        "Hearth-Ticket-Message": messageId,
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id,
+        method: "tools/call",
+        params: {
+          name: "create_recipes",
+          arguments: { recipes: [{ ...soup, title }] },
+          _meta: {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo": { name: "marcus", version: "1" },
+            "io.modelcontextprotocol/clientCapabilities": {},
+          },
+        },
+      }),
+    });
+
+    return actOnce(request, db, "support", message, async (req, action) => {
+      const response = await recipeMcp(
+        db,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        {},
+        { household: true, action },
+      ).fetch(req);
+
+      if (loseResponse) {
+        loseResponse = false;
+        throw new Error("response lost");
+      }
+
+      return response;
+    });
+  };
+
+  if (failure === "audit rejected") {
+    await db
+      .prepare(
+        "CREATE TRIGGER reject_audit BEFORE INSERT ON marcus_actions BEGIN SELECT RAISE(ABORT,'reject audit'); END",
+      )
+      .run();
+    const failed = await create(1).catch(() => null);
+
+    if (failed?.ok) expect(await failed.json()).toMatchObject({ result: { isError: true } });
+    await db.prepare("DROP TRIGGER reject_audit").run();
+  } else await expect(create(1)).rejects.toThrow("response lost");
+  const interrupted = await counts();
+  await db.prepare("UPDATE mcp_idempotency SET created_at=created_at-61000").run();
+  const retry = await (await create(2)).json();
+  const row = await db.prepare("SELECT id,title,revision FROM recipes LIMIT 1").first();
+  await db.prepare("UPDATE recipes SET title='Later'").run();
+  const replay = await (await create(3)).json();
+  expect((await create(4, "Other")).status).toBe(422);
+  const one = { recipes: 1, audits: 1, receipts: 1 };
+  expect({ interrupted, final: await counts() }).toEqual({
+    interrupted: failure === "response lost" ? one : { recipes: 0, audits: 0, receipts: 0 },
+    final: one,
+  });
+  expect(retry).toMatchObject({ id: 2, result: { structuredContent: { recipes: [row] } } });
+  expect(replay).toEqual({ ...JSONRPCResponseSchema.parse(retry), id: 3 });
+});
+
+it("keeps an attributed recipe batch larger than a D1 row replayable", async () => {
+  const { token } = await login(marcusClient, ["support"]);
+
+  if (!token) throw new Error("No support token");
+  const db = await worker.getD1Database("DB", "mcp");
+  const messageId = randomUUID();
+  await site("joe", "/api/marcus/tickets", { ticketId: randomUUID(), messageId, text: "Save both" });
+
+  const recipes = ["Beans", "Peas"].map((title) => ({
+    ...soup,
+    title,
+    instructions: Array.from({ length: 80 }, () => "é".repeat(8000)),
+  }));
+
+  const run = () =>
+    tool(
+      token,
+      "create_recipes",
+      { recipes },
+      {
+        "Hearth-Ticket-Message": messageId,
+        "Idempotency-Key": "large",
+      },
+    );
+
+  const first = await run();
+  expect(first.isError).not.toBe(true);
+  expect(first.structuredContent).toMatchObject({ recipes });
+  await db.prepare("DELETE FROM recipes").run();
+  expect(await run()).toEqual(first);
+  expect(await db.prepare("SELECT count(*) FROM marcus_actions").first("count(*)")).toBe(1);
+  const parts = await db.prepare("SELECT part FROM marcus_action_arguments ORDER BY position").all();
+  expect(parts.results.map(({ part }) => part).join("")).toEqual(JSON.stringify({ recipes }));
+}, 30000);
+
+it("delivers feedback only after commit and resumes with the same envelope", async () => {
+  const { token } = await login(marcusClient, ["support"]);
+
+  if (!token) throw new Error("No support token");
+  const db = await worker.getD1Database("DB", "mcp");
+  const messageId = randomUUID();
+  await site("joe", "/api/marcus/tickets", { ticketId: randomUUID(), messageId, text: "Report issue" });
+
+  const send = () =>
+    tool(
+      token,
+      "feedback",
+      { request: "Wrong quantity" },
+      {
+        "Hearth-Ticket-Message": messageId,
+        "Idempotency-Key": "report",
+      },
+    );
+
+  await db
+    .prepare(
+      "CREATE TRIGGER reject_audit BEFORE INSERT ON marcus_actions BEGIN SELECT RAISE(ABORT,'reject audit'); END",
+    )
+    .run();
+  expect((await send()).isError).toBe(true);
+  expect(deliveries).toHaveLength(0);
+  expect(await db.prepare("SELECT id FROM feedback").first()).toBeNull();
+  await db.prepare("DROP TRIGGER reject_audit").run();
+  hookStatus = 503;
+  expect((await send()).isError).toBe(true);
+  expect(deliveries).toHaveLength(1);
+  const id = deliveries[0].headers["idempotency-key"];
+  expect(await db.prepare("SELECT id,queued FROM feedback").first()).toEqual({ id, queued: 0 });
+  hookStatus = 200;
+  const accepted = await send();
+  expect(accepted.structuredContent).toEqual({ id, status: "queued" });
+  expect(await send()).toEqual(accepted);
+  expect(deliveries).toHaveLength(2);
+  expect(deliveries[1].body).toBe(deliveries[0].body);
+  expect(deliveries[1].headers["idempotency-key"]).toBe(id);
+  expect(await db.prepare("SELECT count(*) FROM marcus_actions").first("count(*)")).toBe(1);
+});
+
+it("replays a ticket's plan, cooking progress and shop after later edits and deletions", async () => {
+  const { token } = await login(marcusClient, ["support"]);
+
+  if (!token) throw new Error("No support token");
+  const db = await worker.getD1Database("DB", "mcp");
+  const messageId = randomUUID();
+  const ticketId = randomUUID();
+  await site("shannon", "/api/marcus/tickets", { ticketId, messageId, text: "Plan lentil soup" });
+  const replays: (() => Promise<void>)[] = [];
+
+  const write = async (name: string, args: Json) => {
+    const headers = { "Hearth-Ticket-Message": messageId, "Idempotency-Key": randomUUID() };
+    const run = () => tool(token, name, args, headers);
+    const first = await run();
+    expect(first.isError, `${name}: ${JSON.stringify(first.content)}`).not.toBe(true);
+    replays.push(async () => expect(await run(), name).toEqual(first));
+
+    return Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Json))(first.structuredContent);
+  };
+
+  const version = Schema.Struct({ id: Schema.String, revision: Schema.String });
+  const saved = Schema.decodeUnknownSync(version);
+
+  const remove = (name: string, { id, revision }: typeof version.Type) =>
+    write(name, { id, expectedRevision: revision });
+
+  const date = "2033-06-11";
+
+  const collection = saved(
+    (await write("save_collection", { name: "Soups", expectedRevision: null }))?.collection,
+  );
+
+  const grocery = saved(
+    (
+      await write("save_grocery", {
+        name: "Lentils",
+        url: "",
+        aisle: "Dry",
+        quantity: 1,
+        unit: "cup",
+        aliases: [],
+        expectedRevision: null,
+      })
+    )?.grocery,
+  );
+
+  const recipes = Schema.decodeUnknownSync(Schema.Array(version));
+
+  const [a, b] = recipes(
+    (await write("create_recipes", { recipes: [soup, { ...soup, title: "Split pea" }] }))?.recipes,
+  );
+
+  const [updatedB, updatedA] = recipes(
+    (
+      await write("update_recipes", {
+        updates: [b, a].map(({ id, revision }) => ({
+          id,
+          expectedRevision: revision,
+          changes: { category: "Soups" },
+        })),
+      })
+    )?.recipes,
+  );
+
+  expect([updatedB.id, updatedA.id]).toEqual([b.id, a.id]);
+
+  const meal = saved(
+    (
+      await write("save_meal", {
+        date,
+        slot: "Dinner",
+        scale: 1,
+        recipeId: a.id,
+        note: "",
+        expectedRevision: null,
+      })
+    )?.meal,
+  );
+
+  await write("apply_cooking_day", {
+    date,
+    requestId: randomUUID(),
+    expectedRevision: null,
+    draft: {
+      timeZone: "UTC",
+      groups: [{ id: "dinner", label: "Dinner", serveAt: 1110 }],
+      dishes: [{ mealId: meal.id, revision: meal.revision, title: "Soup", groupId: "dinner" }],
+      tasks: [
+        {
+          kind: "step",
+          id: "simmer",
+          mealId: meal.id,
+          title: "Simmer",
+          detail: "Until soft.",
+          steps: [1],
+          quantities: [],
+          minutes: 40,
+          after: [],
+          attention: "hands-on",
+        },
+      ],
+    },
+  });
+
+  for (const type of ["complete", "complete", "uncheck"])
+    await write("update_cooking_task", { date, taskId: "simmer", requestId: randomUUID(), action: { type } });
+  const list = saved((await write("create_shopping_list", { date }))?.list);
+
+  const renamed = saved(
+    (
+      await write("update_shopping_list", {
+        id: list.id,
+        expectedRevision: list.revision,
+        label: "Market",
+        date,
+      })
+    )?.list,
+  );
+
+  const target = { listId: list.id, groceryId: grocery.id };
+  const removal = { listId: list.id, groceryIds: [grocery.id] };
+  expect(await write("remove_shopping_items", removal)).toEqual({ removed: 0 });
+  await write("add_shopping_items", { listId: list.id, items: [{ groceryId: grocery.id, packages: 2 }] });
+  await write("set_shopping_item", { ...target, checked: true });
+  expect(
+    await write("add_shopping_items", { listId: list.id, items: [{ groceryId: grocery.id }] }),
+  ).toMatchObject({ conflicts: [{ checked: true, packages: 2 }] });
+  const order = await db.prepare("SELECT revision FROM shopping_order").first<string>("revision");
+  await write("set_shopping_order", { expectedRevision: order, aisles: ["Dry"], items: [] });
+  expect(await write("remove_shopping_items", removal)).toEqual({ removed: 1 });
+  await remove("delete_shopping_list", renamed);
+  await remove("delete_recipe", updatedB);
+  await remove("delete_recipe", updatedA);
+  await remove("delete_collection", collection);
+  await remove("delete_grocery", grocery);
+  await write("support_update", {
+    ticketId,
+    updateId: randomUUID(),
+    statusSeq: 1,
+    status: "done",
+    text: "Done",
+  });
+
+  for (const replay of replays) await replay();
+  expect(
+    await db
+      .prepare(`SELECT count(*) FROM marcus_actions a JOIN mcp_idempotency i
+    ON a.receipt=json_extract(i.result,'$.receipt') WHERE a.message_id=? AND a.author_id='shannon-sub'`)
+      .bind(messageId)
+      .first("count(*)"),
+  ).toBe(replays.length);
+  expect(await db.prepare("SELECT count(*) FROM cooking_events").first("count(*)")).toBe(3);
+  expect(await db.prepare("SELECT count(*) FROM recipes").first("count(*)")).toBe(0);
+}, 30000);
+
 it("runs each of Marcus's changes once per Idempotency-Key and records whom it acted for", async () => {
   const { token } = await login(marcusClient, ["support"]);
 
@@ -517,14 +856,7 @@ it("runs each of Marcus's changes once per Idempotency-Key and records whom it a
   const messageId = randomUUID();
   await site("shannon", "/api/marcus/tickets", { ticketId, messageId, text: "Add a lentil soup recipe" });
 
-  const recipe = {
-    title: "Lentil soup",
-    servings: 4,
-    minutes: 40,
-    category: "Vegetarian",
-    ingredients: [{ name: "Lentils", quantity: 1, unit: "cup" }],
-    instructions: ["Simmer until soft."],
-  };
+  const recipe = soup;
 
   const create = (key: string | undefined, args: Json) =>
     rpc(
@@ -541,8 +873,13 @@ it("runs each of Marcus's changes once per Idempotency-Key and records whom it a
   ).not.toBe(true);
 
   // A replayed call returns the first result and creates nothing more.
-  const first = await create("task-1", { recipes: [recipe] });
+  const [first, concurrent] = await Promise.all([
+    create("task-1", { recipes: [recipe] }),
+    create("task-1", { recipes: [recipe] }),
+  ]);
+
   const replay = await create("task-1", { recipes: [recipe] });
+  expect(concurrent).toEqual(first);
   expect(first.status).toBe(200);
   expect(replay.status).toBe(200);
   const firstResult = JSONRPCResponseSchema.parse(JSON.parse(first.body));

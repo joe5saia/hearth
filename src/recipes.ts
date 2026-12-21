@@ -16,7 +16,9 @@ import {
   Conflict,
   MissingReference,
   NotFound,
+  Publication,
   ValidationError,
+  commit,
   database,
   decodeStored,
   staleWrite,
@@ -177,13 +179,55 @@ const decodeRecipe = (recipe: RecipeDraft, message: string) =>
     Effect.mapError(() => new ValidationError({ message })),
   );
 
+const snapshots = (db: D1Database, receipt: string) =>
+  db.prepare("SELECT recipe FROM marcus_action_recipes WHERE receipt=? ORDER BY position").bind(receipt);
+
+const decodeSnapshots = decodeStored(
+  Schema.Array(Schema.Struct({ recipe: Schema.fromJsonString(SavedRecipeSchema) })),
+);
+
 // RETURNING runs before the revision triggers. Select after every write, still inside the batch.
-function savedRecipes(db: D1Database, ids: readonly RecipeId[]) {
-  return db
-    .prepare(`SELECT recipes.* FROM json_each(?) requested
-      JOIN recipes ON recipes.id=requested.value ORDER BY requested.key`)
-    .bind(JSON.stringify(ids));
-}
+const saveBatch = Effect.fn("recipes.saveBatch")(function* (
+  db: D1Database,
+  ids: readonly RecipeId[],
+  writes: D1PreparedStatement[],
+  assets: D1PreparedStatement[],
+) {
+  const requested = JSON.stringify(ids);
+  const source = `FROM json_each(?) requested JOIN recipes ON recipes.id=requested.value`;
+  const publish = yield* Publication;
+
+  // For a ticket, answer directly from the ordered audit rows, just as on replay.
+  const result = publish
+    ? publish({
+        snapshots: (receipt) => [
+          ...assets,
+          db
+            .prepare(`INSERT INTO marcus_action_recipes(receipt,position,recipe)
+      SELECT ?,requested.key,json_object('id',recipes.id,'revision',revision,'title',title,
+        'description',description,'servings',servings,'minutes',minutes,'category',category,
+        'photo',photo,'source',source,'ingredients',json(ingredients),'instructions',json(instructions))
+      ${source} WHERE EXISTS (SELECT 1 FROM marcus_actions WHERE receipt=?)`)
+            .bind(receipt, requested, receipt),
+          snapshots(db, receipt),
+        ],
+      })
+    : [...assets, db.prepare(`SELECT recipes.* ${source} ORDER BY requested.key`).bind(requested)];
+
+  const batch = yield* database(() => db.batch([...writes, ...result]));
+
+  if (!batch[0].meta.changes) return yield* staleWrite();
+  const rows = batch[batch.length - 1].results;
+
+  return publish ? (yield* decodeSnapshots(rows)).map(({ recipe }) => recipe) : yield* decodeRecipes(rows);
+});
+
+/** Replays the batch even if the household subsequently edited or deleted every recipe. */
+export const replayRecipes = Effect.fn("recipes.replay")(function* (db: D1Database, receipt: string) {
+  const rows = yield* database(() => snapshots(db, receipt).all());
+
+  return (yield* decodeSnapshots(rows.results)).map(({ recipe }) => recipe);
+});
 
 /** Validates and links all recipes before atomically creating them with fresh IDs. */
 export const createRecipes = Effect.fn("recipes.createRecipes")(function* (
@@ -221,15 +265,11 @@ export const createRecipes = Effect.fn("recipes.createRecipes")(function* (
     }),
   );
 
-  const writes = prepared.flatMap(({ recipe, statements }) => [
-    recipeStatement(db, recipe, null),
-    ...statements,
-  ]);
-
   const ids = recipes.map((recipe) => recipe.id);
-  const results = yield* database(() => db.batch([...writes, savedRecipes(db, ids)]));
+  const writes = prepared.map(({ recipe }) => recipeStatement(db, recipe, null));
+  const assets = prepared.flatMap(({ statements }) => statements);
 
-  return { recipes: yield* decodeRecipes(results[writes.length].results) };
+  return { recipes: yield* saveBatch(db, ids, writes, assets) };
 });
 
 type RecipePatch = {
@@ -308,10 +348,8 @@ export const updateRecipes = Effect.fn("recipes.updateRecipes")(function* (
   // A single UPDATE avoids later batch statements observing earlier token rotations.
   const columns = Struct.keys(RecipeFields.fields);
 
-  const results = yield* database(() =>
-    db.batch([
-      db
-        .prepare(`
+  const write = db
+    .prepare(`
       WITH patches(value) AS MATERIALIZED (VALUES ${prepared.map(() => "(?)").join(",")}),
       guard AS MATERIALIZED (SELECT NOT EXISTS (
         SELECT 1 FROM patches LEFT JOIN recipes ON recipes.id=json_extract(value,'$.id')
@@ -327,18 +365,14 @@ export const updateRecipes = Effect.fn("recipes.updateRecipes")(function* (
         .join(",")}
       FROM patches WHERE (SELECT valid FROM guard) AND recipes.id=json_extract(value,'$.id')
     `)
-        .bind(
-          // D1 limits each string to 2 MB; keep individually validated patches in separate bindings.
-          ...prepared.map(({ patch }) => JSON.stringify(patch)),
-        ),
-      ...prepared.flatMap(({ statements }) => statements),
-      savedRecipes(db, ids),
-    ]),
-  );
+    .bind(
+      // D1 limits each string to 2 MB; keep individually validated patches in separate bindings.
+      ...prepared.map(({ patch }) => JSON.stringify(patch)),
+    );
 
-  if (!results[0].meta.changes) return yield* staleWrite();
+  const assets = prepared.flatMap(({ statements }) => statements);
 
-  return { recipes: yield* decodeRecipes(results[results.length - 1].results), missingIds: [] };
+  return { recipes: yield* saveBatch(db, ids, [write], assets), missingIds: [] };
 });
 
 /**
@@ -400,9 +434,9 @@ export const deleteRecipe = Effect.fn("recipes.deleteRecipe")(function* (
   id: RecipeId,
   revision: string | null,
 ) {
-  const result = yield* database(() =>
-    db.prepare("DELETE FROM recipes WHERE id=? AND revision=?").bind(id, revision).run(),
-  );
+  const [result] = yield* commit(db, [
+    db.prepare("DELETE FROM recipes WHERE id=? AND revision=?").bind(id, revision),
+  ]);
 
   if (!result.meta.changes)
     return yield* new Conflict({

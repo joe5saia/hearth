@@ -191,7 +191,7 @@ async function send(path: string, method = "GET", body?: JsonBody, background = 
 
 const state = async () => Schema.decodeUnknownSync(HouseholdSchema)(await (await send("household")).json());
 
-function mcpRequest(name: string, args: JsonBody, cancel = false, background = false) {
+function mcpRequest(name: string, args: JsonBody, cancel = false, background = false, key?: string) {
   const headers = new Headers({
     "Content-Type": "application/json",
     Accept: "application/json, text/event-stream",
@@ -203,6 +203,8 @@ function mcpRequest(name: string, args: JsonBody, cancel = false, background = f
   if (cancel) headers.set("X-Test-Cancel", "true");
 
   if (background) headers.set("X-Test-Background", "true");
+
+  if (key) headers.set("Idempotency-Key", key);
 
   return worker.dispatchFetch("http://localhost/mcp", {
     method: "POST",
@@ -1215,6 +1217,26 @@ it("keeps suggestions when the history pass fails, retries it, and guards sugges
   };
 
   expect(await match()).toMatchObject({ matched: 0, conflicts: 1 });
+  expect((await state()).recipes[0].ingredients).toEqual(recipe.ingredients);
+});
+
+it("replays Marcus's committed matching conflicts without rerunning inference", async () => {
+  const db = await worker.getD1Database("DB");
+  await db
+    .prepare(`INSERT INTO marcus_tickets(id,title,opened_by,opened_by_name)
+    VALUES('matching','Match groceries','member','Member')`)
+    .run();
+  beforeSelect = async () => {
+    await db.prepare("UPDATE recipes SET title='Changed' WHERE id=?").bind(recipe.id).run();
+  };
+
+  const run = async () => (await mcpRequest("match_groceries", {}, false, false, "match")).json();
+  const first = await run();
+  expect(first).toMatchObject({ result: { structuredContent: { report: { matched: 0, conflicts: 1 } } } });
+  const attempts = calls;
+  expect(attempts).toBeGreaterThan(0);
+  expect(await run()).toEqual(first);
+  expect(calls).toBe(attempts);
   expect((await state()).recipes[0].ingredients).toEqual(recipe.ingredients);
 });
 

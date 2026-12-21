@@ -1,6 +1,6 @@
 import { Effect, Schema } from "effect";
-import { RecipeSchema, type Recipe } from "./domain";
-import { database, decodeStored, StoredDataError } from "./storage";
+import { MatchReportSchema, RecipeSchema, type Recipe } from "./domain";
+import { database, decodeStored, Publication, StoredDataError } from "./storage";
 import { background, record } from "./observability";
 import { decodeRecipes } from "./recipes";
 import { decodeGroceries } from "./groceries";
@@ -37,7 +37,12 @@ export const matchNewRecipes = (
   recipeIds: readonly string[],
 ) =>
   // matchGroceries records its failures; they must never turn a successful save into an error.
-  ai && recipeIds.length ? background(ctx, matchGroceries(db, ai, undefined, recipeIds)) : Effect.void;
+  ai && recipeIds.length
+    ? background(
+        ctx,
+        matchGroceries(db, ai, undefined, recipeIds).pipe(Effect.provideService(Publication, undefined)),
+      )
+    : Effect.void;
 
 /**
  * Matches a snapshot and persists only recipes whose context and grocery revision remain unchanged.
@@ -52,6 +57,7 @@ export const matchGroceries = Effect.fn("matching.run")(function* (
   draft?: Recipe,
 ) {
   const started = performance.now();
+  const publish = yield* Publication;
   const runId = crypto.randomUUID();
   let matchedRecipe: Recipe | undefined;
   console.info(
@@ -84,7 +90,7 @@ export const matchGroceries = Effect.fn("matching.run")(function* (
 
   let stage = "snapshot";
 
-  const report = yield* Effect.gen(function* () {
+  const counts = yield* Effect.gen(function* () {
     const snapshot = yield* database(() =>
       db.batch([
         db.prepare("SELECT * FROM recipes"),
@@ -150,28 +156,61 @@ export const matchGroceries = Effect.fn("matching.run")(function* (
       }),
     );
 
-    if (!changed.length) return result.report;
+    if (!changed.length && !publish) return result.report;
 
-    const writes = yield* database(() =>
-      db.batch(
-        changed.map(({ recipe, before }) =>
+    const statements = changed.map(({ recipe, before }) =>
+      db
+        .prepare(
+          "UPDATE recipes SET ingredients=? WHERE id=? AND ingredients=? AND title=? AND description=? AND category=? AND instructions=? AND (SELECT version FROM grocery_revision WHERE id=1)=?",
+        )
+        .bind(
+          JSON.stringify(recipe.ingredients),
+          recipe.id,
+          before.ingredients,
+          before.title,
+          before.description,
+          before.category,
+          before.instructions,
+          revision,
+        ),
+    );
+
+    if (publish) {
+      // Freeze timing at submission; each guarded miss adjusts the report in the same batch.
+      result.report.totalMs = performance.now() - started;
+
+      const batch = publish({
+        when: "1",
+        data: "?",
+        bindings: [JSON.stringify({ ok: true, report: result.report })],
+        snapshots: (receipt) => [
+          ...statements.flatMap((statement, i) => [
+            statement,
+            db
+              .prepare(`UPDATE mcp_idempotency SET result=json_set(result,
+            '$.data.report.matched',json_extract(result,'$.data.report.matched')-?,
+            '$.data.report.conflicts',json_extract(result,'$.data.report.conflicts')+?)
+            WHERE changes()=0 AND json_extract(result,'$.receipt')=?`)
+              .bind(changed[i].links, changed[i].edits, receipt),
+          ]),
           db
             .prepare(
-              "UPDATE recipes SET ingredients=? WHERE id=? AND ingredients=? AND title=? AND description=? AND category=? AND instructions=? AND (SELECT version FROM grocery_revision WHERE id=1)=?",
+              `SELECT json_extract(result,'$.data.report') AS report FROM mcp_idempotency WHERE json_extract(result,'$.receipt')=?`,
             )
-            .bind(
-              JSON.stringify(recipe.ingredients),
-              recipe.id,
-              before.ingredients,
-              before.title,
-              before.description,
-              before.category,
-              before.instructions,
-              revision,
-            ),
-        ),
-      ),
-    );
+            .bind(receipt),
+        ],
+      });
+
+      const saved = yield* database(() => db.batch(batch));
+
+      const row = yield* decodeStored(Schema.Struct({ report: Schema.fromJsonString(MatchReportSchema) }))(
+        saved[saved.length - 1].results[0],
+      );
+
+      return row.report;
+    }
+
+    const writes = yield* database(() => db.batch(statements));
 
     for (const [index, saved] of writes.entries()) {
       if (!saved.meta.changes) {
@@ -201,7 +240,7 @@ export const matchGroceries = Effect.fn("matching.run")(function* (
     ),
   );
 
-  report.totalMs = performance.now() - started;
+  const report = publish ? counts : { ...counts, totalMs: performance.now() - started };
   yield* record("matching_completed", {
     ...report,
     outcome: report.failed || report.conflicts ? "partial" : "complete",

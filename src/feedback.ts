@@ -2,7 +2,7 @@ import { Effect, Option, Schema } from "effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
 import { privateHttp, record } from "./observability";
 import { readBounded } from "./request-body";
-import { database, decodeStored } from "./storage";
+import { commit, database, decodeStored } from "./storage";
 import { FeedbackInputSchema, FeedbackSchema, feedbackURL, type Feedback } from "./feedback-contract";
 
 /** Server-only delivery bindings; absent credentials leave drafts recoverable instead of faking acceptance. */
@@ -93,11 +93,19 @@ export const deliverFeedback = Effect.fn("feedback.deliver")(
     // Persist once: retries retain the original receipt, identity and exact signed bytes.
     const envelope = JSON.stringify(yield* Schema.decodeUnknownEffect(FeedbackSchema)(ticket));
     // Atomic quota plus insert. Reusing an ID must never replace the original ask.
-    yield* database(() =>
-      env.DB.prepare(`INSERT OR IGNORE INTO feedback(id,body,envelope,createdAt)
-      SELECT ?,?,?,? WHERE (SELECT COUNT(*) FROM feedback WHERE createdAt > ?) < 10`)
-        .bind(id, body, envelope, Date.now(), Date.now() - 600000)
-        .run(),
+    yield* commit(
+      env.DB,
+      [
+        env.DB.prepare(`INSERT OR IGNORE INTO feedback(id,body,envelope,createdAt)
+      SELECT ?,?,?,? WHERE (SELECT COUNT(*) FROM feedback WHERE createdAt > ?) < 10`).bind(
+          id,
+          body,
+          envelope,
+          Date.now(),
+          Date.now() - 600000,
+        ),
+      ],
+      { data: "json_object('id',?)", bindings: [id] },
     );
 
     const row = yield* database(() =>

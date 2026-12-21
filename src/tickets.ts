@@ -1,5 +1,5 @@
 import { Effect, Schema } from "effect";
-import { database, decodeStored, NotFound, Conflict } from "./storage";
+import { commit, database, decodeStored, NotFound, Conflict } from "./storage";
 import {
   TicketStatusSchema,
   TicketResourceSchema,
@@ -277,8 +277,9 @@ export const supportUpdate = Effect.fn("tickets.supportUpdate")(function* (
 
   if (!ticket) return yield* new NotFound({ message: `No ticket ${update.ticketId} exists.` });
 
-  yield* database(() =>
-    db.batch([
+  yield* commit(
+    db,
+    [
       ...(update.text === undefined
         ? []
         : [
@@ -294,7 +295,8 @@ export const supportUpdate = Effect.fn("tickets.supportUpdate")(function* (
              WHERE id=? AND status_seq < ?`,
         )
         .bind(update.status, update.statusLine ?? "", update.statusSeq, update.ticketId, update.statusSeq),
-    ]),
+    ],
+    { when: "1" },
   );
 
   return { ok: true as const };

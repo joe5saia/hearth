@@ -38,6 +38,7 @@ import {
 import { mcpSchema } from "./mcp-schema";
 import {
   createRecipes,
+  replayRecipes,
   getRecipes,
   updateRecipes,
   deleteRecipe,
@@ -57,6 +58,7 @@ import {
   getShoppingListItems,
   listShoppingLists,
   addShoppingItems,
+  shoppingReceipt,
   setShoppingItem,
   removeShoppingItems,
   setShoppingOrder,
@@ -65,7 +67,8 @@ import {
 import { matchGroceries, matchNewRecipes, type AiUnavailable } from "./matching-run";
 import { deliverFeedback, FeedbackUnavailable, type FeedbackEnv } from "./feedback";
 import { AgentFeedbackInputSchema } from "./feedback-contract";
-import { ValidationError, type HouseholdError } from "./storage";
+import { Publication, ValidationError, decodeStored, type HouseholdError } from "./storage";
+import type { Action, Receipt } from "./marcus-actions";
 import { failureStatus, storageUnavailable, toPublicFailure } from "./household-api";
 import { supportMessages, supportUpdate } from "./tickets";
 import { TicketPersonSchema, TicketResourceSchema, TicketTextSchema } from "./tickets-contract";
@@ -73,6 +76,7 @@ import { attachEvents, forbidEvents, type EventsEnv } from "./events";
 import {
   adjustCookingDay,
   applyCookingDay,
+  replayCooking,
   describeCookingDay,
   proposeCookingDay,
   updateCookingTask,
@@ -89,6 +93,8 @@ import {
 
 /** Which tool sets a request's grant reaches. */
 export type McpAccess = {
+  /** Ticket attribution or a previously published result, never both. */
+  action?: Action | undefined;
   /** Household tools: a `recipes` grant, or a `support` grant acting through a ticket message. */
   household: boolean;
   /** Ticket-plane tools and Events, for the `support` grant only. */
@@ -242,10 +248,25 @@ export function recipeMcp(
   feedback: Omit<FeedbackEnv, "DB"> & { TELEMETRY_ENVIRONMENT?: string; TELEMETRY_VERSION?: string } = {},
   access: McpAccess = { household: true },
 ) {
+  const replay = Effect.fn("mcp.replay")(function* (name: string, { receipt, data }: Receipt) {
+    if (name === "apply_cooking_day" || name === "update_cooking_task") return yield* replayCooking(data);
+
+    if (name === "match_groceries") return yield* decodeStored(matchingOutput)(data);
+
+    if (name === "create_recipes" || name === "update_recipes") {
+      const recipes = yield* replayRecipes(db, receipt);
+
+      return name === "create_recipes" ? { recipes } : { recipes, missingIds: [] };
+    }
+
+    return data;
+  });
+
   function result<T extends Record<string, unknown>>(
     name: string,
     context: ServerContext,
     operation: Effect.Effect<T, HouseholdError | AiUnavailable | FeedbackUnavailable>,
+    restore?: (receipt: Receipt) => Effect.Effect<T, HouseholdError | FeedbackUnavailable>,
   ) {
     const failure = (text: string) => ({
       isError: true as const,
@@ -256,7 +277,19 @@ export function recipeMcp(
 
     const started = performance.now();
 
-    const program = operation.pipe(
+    const program = Effect.gen(function* () {
+      const action = access.action;
+
+      if (!action) return yield* operation;
+
+      if ("replay" in action) {
+        if (restore) return yield* restore(action.replay);
+
+        return yield* replay(name, action.replay);
+      }
+
+      return yield* Effect.provideService(operation, Publication, action.publish);
+    }).pipe(
       Effect.withSpan(`mcp.${name}`),
       // Map successes before recovering errors so failures never acquire structuredContent.
       Effect.map((data) => ({
@@ -975,31 +1008,36 @@ export function recipeMcp(
               openWorldHint: false,
             },
           },
-          ({ listId, items }, context) =>
-            result(
+          ({ listId, items }, context) => {
+            const additions = items.map(({ checked, expectedPurchase, ...item }) => ({
+              ...item,
+              checked: checked === undefined ? undefined : checked ? (1 as const) : (0 as const),
+              expectedPurchase: expectedPurchase && {
+                ...expectedPurchase,
+                checked: expectedPurchase.checked ? (1 as const) : (0 as const),
+              },
+            }));
+
+            const present = (outcome: Effect.Success<ReturnType<typeof shoppingReceipt>>) => ({
+              ...outcome,
+              conflicts: outcome.conflicts.map((conflict) => ({
+                ...conflict,
+                checked: conflict.checked === 1,
+              })),
+            });
+
+            return result(
               "add_shopping_items",
               context,
-              addShoppingItems(
-                db,
-                listId,
-                items.map(({ checked, expectedPurchase, ...item }) => ({
-                  ...item,
-                  checked: checked === undefined ? undefined : checked ? 1 : 0,
-                  expectedPurchase: expectedPurchase && {
-                    ...expectedPurchase,
-                    checked: expectedPurchase.checked ? 1 : 0,
-                  },
-                })),
-              ).pipe(
-                Effect.map((outcome) => ({
-                  ...outcome,
-                  conflicts: outcome.conflicts.map((conflict) => ({
-                    ...conflict,
-                    checked: conflict.checked === 1,
-                  })),
-                })),
-              ),
-            ),
+              addShoppingItems(db, listId, additions).pipe(Effect.map(present)),
+              ({ data }) =>
+                Effect.gen(function* () {
+                  const rows = yield* decodeStored(Schema.Array(Schema.Json))(data.before);
+
+                  return present(yield* shoppingReceipt(additions, rows));
+                }),
+            );
+          },
         );
 
         server.registerTool(
@@ -1201,49 +1239,52 @@ export function recipeMcp(
               openWorldHint: true,
             },
           },
-          ({ request }, context) =>
-            result(
-              "feedback",
-              context,
-              Effect.gen(function* () {
-                const ticket = { schemaVersion: 2, source: "mcp", id: crypto.randomUUID(), request } as const;
+          ({ request }, context) => {
+            const deliver = Effect.fn("mcp.feedbackDelivery")(function* (id: string) {
+              const ticket = { schemaVersion: 2, source: "mcp", id, request } as const;
 
-                const outcome = yield* deliverFeedback(
-                  { ...feedback, DB: db },
-                  ticket.id,
-                  JSON.stringify(ticket),
-                  {
-                    ...ticket,
-                    delivery: {
-                      receivedAt: new Date().toISOString(),
-                      environment: feedback.TELEMETRY_ENVIRONMENT ?? "local",
-                      build: feedback.TELEMETRY_VERSION ?? "unversioned",
-                      // OAuth grants carry no verified Access email/name for the envelope.
-                      identity: null,
-                      correlation: {
-                        operationId: observation?.operationId ?? crypto.randomUUID(),
-                        requestId: observation?.requestId ?? crypto.randomUUID(),
-                        traceId: observation?.traceId ?? crypto.randomUUID().replaceAll("-", ""),
-                      },
+              const outcome = yield* deliverFeedback(
+                { ...feedback, DB: db },
+                ticket.id,
+                JSON.stringify(ticket),
+                {
+                  ...ticket,
+                  delivery: {
+                    receivedAt: new Date().toISOString(),
+                    environment: feedback.TELEMETRY_ENVIRONMENT ?? "local",
+                    build: feedback.TELEMETRY_VERSION ?? "unversioned",
+                    // OAuth grants carry no verified Access email/name for the envelope.
+                    identity: null,
+                    correlation: {
+                      operationId: observation?.operationId ?? crypto.randomUUID(),
+                      requestId: observation?.requestId ?? crypto.randomUUID(),
+                      traceId: observation?.traceId ?? crypto.randomUUID().replaceAll("-", ""),
                     },
                   },
-                );
+                },
+              );
 
-                if (outcome === "queued") return { id: ticket.id, status: outcome };
+              if (outcome === "queued") return { id: ticket.id, status: outcome };
 
-                return yield* new FeedbackUnavailable({
-                  outcome,
-                  message: {
-                    unconnected: "Feedback intake isn’t connected yet. Nothing was sent; try again later.",
-                    busy: "Several tickets just came in. Nothing was sent; try again in ten minutes.",
-                    conflict: "Feedback could not be filed. Nothing was sent; try again.",
-                    rejected: "Amp didn’t accept this ticket. It was not queued; try again later.",
-                    uncertain:
-                      "Delivery couldn’t be confirmed and the ticket may already be queued. Don’t resend unless the user asks.",
-                  }[outcome],
-                });
-              }),
-            ),
+              return yield* new FeedbackUnavailable({
+                outcome,
+                message: {
+                  unconnected: "Feedback intake isn’t connected yet. Nothing was sent; try again later.",
+                  busy: "Several tickets just came in. Nothing was sent; try again in ten minutes.",
+                  conflict: "Feedback could not be filed. Nothing was sent; try again.",
+                  rejected: "Amp didn’t accept this ticket. It was not queued; try again later.",
+                  uncertain:
+                    "Delivery couldn’t be confirmed and the ticket may already be queued. Don’t resend unless the user asks.",
+                }[outcome],
+              });
+            });
+
+            // The local receipt names the immutable envelope. Delivery is separate and always
+            // uses the same intake idempotency key, even after losing the acknowledgement.
+            return result("feedback", context, deliver(crypto.randomUUID()), ({ data }) =>
+              decodeStored(AgentFeedbackInputSchema.fields.id)(data.id).pipe(Effect.flatMap(deliver)),
+            );
+          },
         );
 
         server.registerTool(
