@@ -1,5 +1,5 @@
 import { Effect, Schema } from "effect";
-import { MatchReportSchema, RecipeSchema, type Recipe } from "./domain";
+import { MatchReportSchema, RecipeId, type Recipe } from "./domain";
 import { database, decodeStored, Publication, StoredDataError } from "./storage";
 import { background, record } from "./observability";
 import { decodeRecipes } from "./recipes";
@@ -11,13 +11,15 @@ import {
   selectionModel,
 } from "./ingredient-matching";
 
-const RecipeStorageRow = Schema.Struct({
-  ...RecipeSchema.fields,
+const StoredRecipeContext = Schema.Struct({
+  id: RecipeId,
   ingredients: Schema.String,
   instructions: Schema.String,
 });
 
-const decodeRecipeRows = decodeStored(Schema.Array(RecipeStorageRow));
+const decodeStoredContexts = decodeStored(Schema.Array(StoredRecipeContext));
+
+const decodeMatchedIds = decodeStored(Schema.Array(Schema.Struct({ id: RecipeId })));
 
 const decodeGroceryRevision = decodeStored(Schema.Struct({ version: Schema.Number }));
 
@@ -104,9 +106,7 @@ export const matchGroceries = Effect.fn("matching.run")(function* (
     if (!recipes || !products || !revisions)
       return yield* new StoredDataError({ cause: new Error("Incomplete matching snapshot") });
 
-    // Keep the stored JSON strings intact: optimistic persistence compares their exact bytes.
-    const rows = yield* decodeRecipeRows(recipes.results);
-    const originals = yield* decodeRecipes(rows);
+    const originals = yield* decodeRecipes(recipes.results);
     const groceries = yield* decodeGroceries(products.results);
     const revision = (yield* decodeGroceryRevision(revisions.results[0])).version;
 
@@ -132,19 +132,40 @@ export const matchGroceries = Effect.fn("matching.run")(function* (
 
     stage = "persistence";
 
-    const changed = result.recipes.flatMap((recipe, index) => {
-      const links = recipe.ingredients.filter(
-        (ingredient, position) =>
-          ingredient.groceryItemId !== originals[index].ingredients[position].groceryItemId,
-      ).length;
+    // The write guard compares the exact JSON bytes from the snapshot, not re-encoded arrays.
+    const rows = yield* decodeStoredContexts(recipes.results);
+    const storedById = new Map(rows.map((row) => [row.id, row]));
+    const proposedById = new Map(result.recipes.map((recipe) => [recipe.id, recipe]));
 
-      const edits = recipe.ingredients.filter(
-        (ingredient, position) =>
-          JSON.stringify(ingredient) !== JSON.stringify(originals[index].ingredients[position]),
-      ).length;
+    const changed: {
+      original: (typeof originals)[number];
+      proposed: (typeof result.recipes)[number];
+      stored: typeof StoredRecipeContext.Type;
+      links: number;
+      edits: number;
+    }[] = [];
 
-      return edits ? [{ recipe, before: rows[index], links, edits }] : [];
-    });
+    for (const original of originals) {
+      const stored = storedById.get(original.id);
+      const proposed = proposedById.get(original.id);
+
+      if (!stored || !proposed)
+        return yield* new StoredDataError({ cause: new Error("Incomplete recipe match") });
+
+      // Matching only changes links and suggestions. Positions distinguish repeated lines within a recipe.
+      let links = 0;
+      let edits = 0;
+
+      for (const [position, ingredient] of proposed.ingredients.entries()) {
+        const before = original.ingredients[position];
+
+        if (ingredient.groceryItemId !== before.groceryItemId) links++;
+
+        if (JSON.stringify(ingredient) !== JSON.stringify(before)) edits++;
+      }
+
+      if (edits) changed.push({ original, proposed, stored, links, edits });
+    }
 
     console.info(
       JSON.stringify({
@@ -158,22 +179,24 @@ export const matchGroceries = Effect.fn("matching.run")(function* (
 
     if (!changed.length && !publish) return result.report;
 
-    const statements = changed.map(({ recipe, before }) =>
+    const update = ({ original, proposed, stored }: (typeof changed)[number]) =>
       db
         .prepare(
-          "UPDATE recipes SET ingredients=? WHERE id=? AND ingredients=? AND title=? AND description=? AND category=? AND instructions=? AND (SELECT version FROM grocery_revision WHERE id=1)=?",
+          `UPDATE recipes SET ingredients=?
+           WHERE id=? AND ingredients=? AND title=? AND description=? AND category=? AND instructions=?
+             AND (SELECT version FROM grocery_revision WHERE id=1)=?
+           RETURNING id`,
         )
         .bind(
-          JSON.stringify(recipe.ingredients),
-          recipe.id,
-          before.ingredients,
-          before.title,
-          before.description,
-          before.category,
-          before.instructions,
+          JSON.stringify(proposed.ingredients),
+          original.id,
+          stored.ingredients,
+          original.title,
+          original.description,
+          original.category,
+          stored.instructions,
           revision,
-        ),
-    );
+        );
 
     if (publish) {
       // Freeze timing at submission; each guarded miss adjusts the report in the same batch.
@@ -184,14 +207,14 @@ export const matchGroceries = Effect.fn("matching.run")(function* (
         data: "?",
         bindings: [JSON.stringify({ ok: true, report: result.report })],
         snapshots: (receipt) => [
-          ...statements.flatMap((statement, i) => [
-            statement,
+          ...changed.flatMap((change) => [
+            update(change),
             db
               .prepare(`UPDATE mcp_idempotency SET result=json_set(result,
             '$.data.report.matched',json_extract(result,'$.data.report.matched')-?,
             '$.data.report.conflicts',json_extract(result,'$.data.report.conflicts')+?)
             WHERE changes()=0 AND json_extract(result,'$.receipt')=?`)
-              .bind(changed[i].links, changed[i].edits, receipt),
+              .bind(change.links, change.edits, receipt),
           ]),
           db
             .prepare(
@@ -210,11 +233,13 @@ export const matchGroceries = Effect.fn("matching.run")(function* (
       return row.report;
     }
 
-    const writes = yield* database(() => db.batch(statements));
+    const writes = yield* database(() => db.batch(changed.map(update)));
 
-    for (const [index, saved] of writes.entries()) {
-      if (!saved.meta.changes) {
-        const { links, edits } = changed[index];
+    const saved = yield* decodeMatchedIds(writes.flatMap((write) => write.results));
+    const savedIds = new Set(saved.map(({ id }) => id));
+
+    for (const { original, links, edits } of changed) {
+      if (!savedIds.has(original.id)) {
         result.report.matched -= links;
         result.report.conflicts += edits;
       }

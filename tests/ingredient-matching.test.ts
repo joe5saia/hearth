@@ -1220,25 +1220,74 @@ it("keeps suggestions when the history pass fails, retries it, and guards sugges
   expect((await state()).recipes[0].ingredients).toEqual(recipe.ingredients);
 });
 
-it("replays Marcus's committed matching conflicts without rerunning inference", async () => {
+async function matchWithReplay(key: string) {
   const db = await worker.getD1Database("DB");
   await db
     .prepare(`INSERT INTO marcus_tickets(id,title,opened_by,opened_by_name)
-    VALUES('matching','Match groceries','member','Member')`)
+    VALUES('matching','Match groceries','member','Member') ON CONFLICT(id) DO NOTHING`)
     .run();
-  beforeSelect = async () => {
-    await db.prepare("UPDATE recipes SET title='Changed' WHERE id=?").bind(recipe.id).run();
-  };
 
-  const run = async () => (await mcpRequest("match_groceries", {}, false, false, "match")).json();
+  const run = async () => (await mcpRequest("match_groceries", {}, false, false, key)).json();
   const first = await run();
-  expect(first).toMatchObject({ result: { structuredContent: { report: { matched: 0, conflicts: 1 } } } });
   const attempts = calls;
   expect(attempts).toBeGreaterThan(0);
   expect(await run()).toEqual(first);
   expect(calls).toBe(attempts);
+
+  return Schema.decodeUnknownSync(
+    Schema.Struct({
+      result: Schema.Struct({ structuredContent: Schema.Struct({ report: MatchReportSchema }) }),
+    }),
+  )(first).result.structuredContent.report;
+}
+
+it("replays Marcus's committed matching conflicts without rerunning inference", async () => {
+  const db = await worker.getD1Database("DB");
+  beforeSelect = async () => {
+    await db.prepare("UPDATE recipes SET title='Changed' WHERE id=?").bind(recipe.id).run();
+  };
+
+  expect(await matchWithReplay("match")).toMatchObject({ matched: 0, conflicts: 1 });
   expect((await state()).recipes[0].ingredients).toEqual(recipe.ingredients);
 });
+
+it.each(["http", "marcus"])(
+  "keeps repeated matches and conflicts with their recipe when one recipe changes (%s)",
+  async (transport) => {
+    const [automatic, excluded, linked] = recipe.ingredients;
+    const stale = { ...recipe, ingredients: [automatic, excluded, automatic, linked] };
+
+    const current = {
+      ...recipe,
+      id: "another",
+      title: "Another salad",
+      ingredients: [linked, automatic, automatic, excluded, automatic],
+    };
+
+    expect((await send("recipes", "PUT", stale)).status).toBe(200);
+    expect((await send("recipes", "PUT", current)).status).toBe(200);
+    const db = await worker.getD1Database("DB");
+    beforeSelect = async () => {
+      beforeSelect = undefined;
+      await db.prepare("UPDATE recipes SET title='Changed salad' WHERE id=?").bind(stale.id).run();
+    };
+
+    const report = transport === "http" ? await match() : await matchWithReplay("mixed");
+    expect(report).toMatchObject({ attempted: 5, matched: 3, conflicts: 2, failed: 0 });
+    const { recipes } = await state();
+    const changed = recipes.find(({ id }) => id === stale.id);
+    expect(changed?.title).toBe("Changed salad");
+    expect(changed?.ingredients).toEqual(stale.ingredients);
+    const white = { ...automatic, groceryItemId: "white" };
+    expect(recipes.find(({ id }) => id === current.id)?.ingredients).toEqual([
+      linked,
+      white,
+      white,
+      excluded,
+      white,
+    ]);
+  },
+);
 
 it("skips stale selections when another writer changes recipe instructions", async () => {
   const db = await worker.getD1Database("DB");
