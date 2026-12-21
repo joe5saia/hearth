@@ -4,7 +4,7 @@ import { Html, HtmlCommand } from "effect/ui/html";
 import { Dismissal } from "effect/ui/kit";
 import { icon } from "../../icons";
 import type { Builder, State } from "../State";
-import { activeTimers, CookAction, Cooking, dispatchCooking } from "../cooking";
+import { CookAction, Cooking, dispatchCooking } from "../cooking";
 import { dispatchTimer, TimerAction, Timers } from "./provider";
 
 export { timerLayer, Timers } from "./provider";
@@ -95,7 +95,7 @@ const Panel = Html.component({
     // A timer linked to an agenda step is shared, so its extension or stop goes to the cooking day.
     const linked =
       action._tag === "Extended" || action._tag === "Dismissed"
-        ? activeTimers($.reads.cooking).find((timer) => timer.id === action.id)
+        ? $.reads.cooking.timers.find((timer) => timer.id === action.id)
         : undefined;
 
     const step =
@@ -131,7 +131,7 @@ const Panel = Html.component({
       h.reads.timers;
 
     // Kitchen timers from this browser, and the shared countdowns of the cooking agenda.
-    const timers = [...h.reads.timers.timers, ...activeTimers(h.reads.cooking)];
+    const timers = [...h.reads.timers.timers, ...h.reads.cooking.timers];
 
     const { recipeName, interactive } = h.props;
     const sorted = [...timers].sort((a, b) => a.endsAt - b.endsAt);

@@ -46,22 +46,33 @@ export const TimerSnapshot = Schema.Struct({ sequence: Schema.Int, timers: Schem
 
 const Pending = Schema.Struct({
   requestId: Schema.String,
-  date: DateSchema,
   taskId: Schema.String,
   name: Schema.String,
   action: CookingActionSchema,
   at: Schema.Number,
 });
 
-const Model = Schema.Struct({
-  /** The day whose linked timers this device follows from any page. */
-  date: Schema.NullOr(DateSchema),
-  sequences: Schema.Record(Schema.String, Schema.Int),
-  timers: Schema.Array(LinkedTimerSchema),
-  /** Changes sent and not yet answered, shown at once and dropped again if the server refuses them. */
-  pending: Schema.Array(Pending),
-  /** Timers this device started; only these chime here. */
+// An empty owner list still follows another cook's timer, silently.
+const Followed = Schema.Struct({
+  date: DateSchema,
   own: Schema.Array(Schema.String),
+});
+
+const Stored = Schema.Struct({ days: Schema.Array(Followed) });
+
+const sameOwners = Schema.toEquivalence(Followed.fields.own);
+
+const Day = Schema.Struct({
+  ...Followed.fields,
+  /** Null until the first successful read, distinct from a confirmed empty day. */
+  confirmed: Schema.NullOr(TimerSnapshot),
+  pending: Schema.Array(Pending),
+});
+
+type Day = typeof Day.Type;
+
+const Model = Schema.Struct({
+  days: Schema.Array(Day),
   error: Schema.String,
   now: Schema.Number,
 });
@@ -83,39 +94,54 @@ export const CookAction = UiSchema.TaggedEnum({
 
 const Message = UiSchema.TaggedEnum({
   Dispatched: { action: CookAction },
-  Restored: { date: Schema.NullOr(DateSchema), own: Schema.Array(Schema.String) },
-  DayChanged: { date: Schema.NullOr(DateSchema), snapshot: TimerSnapshot },
+  Restored: Stored.fields,
+  DaysChanged: { changes: Schema.Array(Schema.Struct({ date: DateSchema, snapshot: TimerSnapshot })) },
   Saved: { requestId: Schema.String, date: DateSchema, snapshot: TimerSnapshot },
-  Failed: { requestId: Schema.String, error: Schema.String },
+  Failed: { requestId: Schema.String, date: DateSchema, error: Schema.String },
   Ticked: { now: Schema.Number },
 });
 
-const Stored = Schema.Struct({ date: Schema.NullOr(DateSchema), own: Schema.Array(Schema.String) });
+const Legacy = Schema.Struct({ date: Schema.NullOr(DateSchema), own: Followed.fields.own });
 
-const decodeStored = Schema.decodeOption(Schema.fromJsonString(Stored));
+const decodeStored = Schema.decodeOption(Schema.fromJsonString(Schema.Union([Stored, Legacy])));
+
+function readOwners(): (typeof Stored.Type)["days"] {
+  const stored = Option.getOrUndefined(decodeStored(localStorage.getItem(storageKey) ?? ""));
+
+  if (!stored) return [];
+
+  if ("days" in stored) return stored.days;
+
+  return stored.date === null ? [] : [{ date: stored.date, own: stored.own }];
+}
 
 const Restore = Command.make("Cooking/Restore", {}, () =>
   Effect.sync(() => {
-    let stored: typeof Stored.Type = { date: null, own: [] };
-
     try {
-      stored = Option.getOrElse(decodeStored(localStorage.getItem(storageKey) ?? ""), () => stored);
+      return Message.Restored({ days: readOwners() });
     } catch {
       // Blocked storage only costs the chime after a reload; the agenda itself is saved on the server.
+      return Message.Restored({ days: [] });
     }
-
-    return Message.Restored(stored);
   }),
 );
 
-const Remember = Command.make("Cooking/Remember", { args: Stored.fields }, (stored) =>
-  Effect.sync(() => {
-    try {
-      localStorage.setItem(storageKey, JSON.stringify(stored));
-    } catch {
-      // See Restore.
-    }
-  }),
+const Remember = Command.make(
+  "Cooking/Remember",
+  { args: { ...Stored.fields, removed: Schema.Array(DateSchema) } },
+  ({ days, removed }) =>
+    Effect.sync(() => {
+      try {
+        // Another tab may have started a timer on a different date since this page loaded.
+        const untouched = readOwners().filter(
+          ({ date }) => !removed.includes(date) && !days.some((d) => d.date === date),
+        );
+
+        localStorage.setItem(storageKey, JSON.stringify({ days: [...untouched, ...days] }));
+      } catch {
+        // See Restore.
+      }
+    }),
 );
 
 /**
@@ -134,7 +160,7 @@ class UpdateTask extends Command.Service<UpdateTask>()("Cooking/UpdateTask", {
   success: Message,
   mode: "queue",
   group: ["date"],
-  invalidates: () => [GetCookingDay],
+  invalidates: ({ date }) => [GetCookingDay.entry({ date })],
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
@@ -149,6 +175,7 @@ class UpdateTask extends Command.Service<UpdateTask>()("Cooking/UpdateTask", {
             onSuccess: ({ day }) => Message.Saved({ requestId, date, snapshot: linkedOf(day) }),
             onFailure: (failure) =>
               Message.Failed({
+                date,
                 requestId,
                 error: failureText(
                   failure,
@@ -187,20 +214,17 @@ export const linkedOf = (day: CookingDay | null): typeof TimerSnapshot.Type => (
     : [],
 });
 
-type Shared = Pick<typeof Model.Type, "timers" | "pending">;
-
-/** Saved timers with unanswered starts, extensions and stops applied, earliest deadline first. */
-export function activeTimers({ timers, pending }: Shared): LinkedTimer[] {
-  let list = [...timers];
+function timersOf({ date, confirmed, pending }: Day): LinkedTimer[] {
+  let list = [...(confirmed?.timers ?? [])];
 
   for (const change of pending) {
     const { action } = change;
 
     if (action.type === "startTimer") {
-      if (action.minutes && !list.some((t) => t.date === change.date && t.taskId === change.taskId))
+      if (action.minutes && !list.some((t) => t.taskId === change.taskId))
         list.push({
           id: change.requestId,
-          date: change.date,
+          date,
           taskId: change.taskId,
           name: change.name,
           version: 1,
@@ -224,18 +248,49 @@ export function activeTimers({ timers, pending }: Shared): LinkedTimer[] {
       list = list.filter((t) => !(t.id === action.timerId && t.version === action.timerVersion));
   }
 
-  return list.toSorted((a, b) => a.endsAt - b.endsAt);
+  return list;
 }
 
+/** Shared countdowns include pending edits, earliest deadline first. */
+export const activeTimers = ({ days }: Pick<typeof Model.Type, "days">) =>
+  days.flatMap(timersOf).sort((a, b) => a.endsAt - b.endsAt);
+
 /** Checks and undos still on their way, by task. */
-export const pendingChecks = ({ pending }: Pick<Shared, "pending">, date: string) =>
+export const pendingChecks = ({ days }: Pick<typeof Model.Type, "days">, date: string) =>
   new Map(
-    pending.flatMap((change) =>
-      change.date === date && (change.action.type === "complete" || change.action.type === "uncheck")
-        ? [[change.taskId, change.action.type === "complete"] as const]
-        : [],
-    ),
+    days
+      .find((day) => day.date === date)
+      ?.pending.flatMap((change) =>
+        change.action.type === "complete" || change.action.type === "uncheck"
+          ? [[change.taskId, change.action.type === "complete"] as const]
+          : [],
+      ),
   );
+
+const following = (day: Day) =>
+  day.confirmed === null || day.confirmed.timers.length > 0 || day.own.length > 0;
+
+function changeDay(days: readonly Day[], date: Day["date"], change: (day: Day) => Day) {
+  const current = days.find((day) => day.date === date);
+  const next = change(current ?? { date, confirmed: null, own: [], pending: [] });
+
+  return current ? days.map((day) => (day === current ? next : day)) : [...days, next];
+}
+
+// Late answers settle only their own request. A newer read can already include another cook's stop.
+function settle(day: Day, snapshot?: typeof TimerSnapshot.Type, requestId?: string): Day {
+  const confirmed =
+    snapshot && snapshot.sequence >= (day.confirmed?.sequence ?? 0) ? snapshot : day.confirmed;
+
+  const pending = day.pending.filter((change) => change.requestId !== requestId);
+
+  const own = day.own.filter(
+    (id) =>
+      confirmed?.timers.some((timer) => timer.id === id) || pending.some((change) => change.requestId === id),
+  );
+
+  return { date: day.date, confirmed, pending, own };
+}
 
 const tick = () => Message.Ticked({ now: Date.now() });
 
@@ -250,104 +305,76 @@ export const Cooking = Component.define({
   message: Message,
   restore: false,
   queries: {
-    day: {
-      query: GetCookingDay,
-      // Follow the remembered day once after a reload, then only while it has timers or unanswered changes.
+    days: {
+      queryMany: GetCookingDay,
       args: ({ model }) =>
-        model.date !== null &&
-        (model.sequences[model.date] === undefined ||
-          model.pending.length > 0 ||
-          model.timers.some((t) => t.date === model.date))
-          ? { date: model.date }
-          : undefined,
-      dropPrevious: true,
+        model.days.filter((day) => following(day) || day.pending.length > 0).map(({ date }) => ({ date })),
       restore: false,
-      onChange: (result) =>
-        AsyncResult.isSuccess(result) && !result.waiting
-          ? Message.DayChanged({
-              date: result.value.day?.date ?? null,
-              snapshot: linkedOf(result.value.day),
-            })
-          : undefined,
-    },
-    // A timer left running on another date is followed as well, so the header never acts on a stale copy of
-    // it: one date at a time, the next once that date's timers are gone.
-    other: {
-      query: GetCookingDay,
-      args: ({ model }) => {
-        const date = model.timers.find((t) => t.date !== model.date)?.date;
+      onChange: (_, results) => {
+        const changes = results.flatMap(({ args, result }) =>
+          AsyncResult.isSuccess(result) && !result.waiting
+            ? [{ date: args.date, snapshot: linkedOf(result.value.day) }]
+            : [],
+        );
 
-        return date === undefined ? undefined : { date };
+        return changes.length ? Message.DaysChanged({ changes }) : undefined;
       },
-      dropPrevious: true,
-      restore: false,
-      onChange: (result) =>
-        AsyncResult.isSuccess(result) && !result.waiting && result.value.day
-          ? Message.DayChanged({ date: result.value.day.date, snapshot: linkedOf(result.value.day) })
-          : undefined,
     },
   },
-  shares: { value: ({ model }) => model, receives: ["Dispatched"] },
+  shares: { value: ({ model }) => ({ ...model, timers: activeTimers(model) }), receives: ["Dispatched"] },
 }).make({
-  init: ($) =>
-    $.set({ date: null, sequences: {}, timers: [], pending: [], own: [], error: "", now: Date.now() }).run(
-      Restore.make(),
-    ),
+  init: ($) => $.set({ days: [], error: "", now: Date.now() }).run(Restore.make()),
   update: ($, message) => {
     const model = $.model;
 
-    // A refetch can see a later change before the queued save delivers its answer. Retire just that
-    // request, using the newest snapshot even when it came from the save and the refetch failed.
-    const merge = (
-      date: typeof DateSchema.Type,
-      { sequence, timers }: typeof TimerSnapshot.Type,
-      pending = model.pending,
-    ) => {
-      const stale = sequence < (model.sequences[date] ?? 0);
-      const kept = stale ? model.timers : [...model.timers.filter((t) => t.date !== date), ...timers];
+    const update = (days: readonly Day[], error = model.error, now = model.now) => {
+      const next = $.evolve({ days, error, now });
+      const changed: (typeof Followed.Type)[] = [];
+      const removed: Day["date"][] = [];
 
-      const followed =
-        model.date !== null && kept.some((t) => t.date === model.date) ? model.date : (kept[0]?.date ?? date);
+      for (const day of days) {
+        const before = model.days.find((d) => d.date === day.date);
 
-      const own = model.own.filter(
-        (id) => kept.some((t) => t.id === id) || pending.some((change) => change.requestId === id),
-      );
+        if (before === day) continue;
 
-      const next = $.evolve({
-        timers: kept,
-        date: followed,
-        own,
-        pending,
-        sequences: stale ? model.sequences : { ...model.sequences, [date]: sequence },
-      });
+        if (following(day)) {
+          if (!before || !following(before) || !sameOwners(before.own, day.own))
+            changed.push({ date: day.date, own: day.own });
+        } else if (before && following(before)) removed.push(day.date);
+      }
 
-      return followed === model.date && own.length === model.own.length
-        ? next
-        : next.run(Remember.make({ date: followed, own }).pipe(Command.asNoop));
+      return changed.length || removed.length
+        ? next.run(Remember.make({ days: changed, removed }).pipe(Command.asNoop))
+        : next;
     };
 
     switch (message._tag) {
       case "Ticked":
         return $.evolve({ now: message.now });
       case "Restored":
-        return $.evolve({ date: model.date ?? message.date, own: [...message.own, ...model.own] });
-      case "DayChanged": {
-        const date = message.date ?? model.date;
-
-        return date === null ? model : merge(date, message.snapshot);
-      }
-
+        return $.evolve({
+          days: message.days.reduce<readonly Day[]>(
+            (days, { date, own }) =>
+              changeDay(days, date, (day) => ({ ...day, own: [...new Set([...day.own, ...own])] })),
+            model.days,
+          ),
+        });
+      case "DaysChanged":
+        return update(
+          message.changes.reduce<readonly Day[]>(
+            (days, { date, snapshot }) => changeDay(days, date, (day) => settle(day, snapshot)),
+            model.days,
+          ),
+        );
       case "Saved":
-        return merge(
-          message.date,
-          message.snapshot,
-          model.pending.filter((change) => change.requestId !== message.requestId),
+        return update(
+          changeDay(model.days, message.date, (day) => settle(day, message.snapshot, message.requestId)),
         );
       case "Failed":
-        return $.evolve({
-          pending: model.pending.filter((change) => change.requestId !== message.requestId),
-          error: message.error,
-        });
+        return update(
+          changeDay(model.days, message.date, (day) => settle(day, undefined, message.requestId)),
+          message.error,
+        );
       case "Dispatched":
         break;
     }
@@ -358,32 +385,30 @@ export const Cooking = Component.define({
       case "DismissedError":
         return $.evolve({ error: "" });
       case "Synced":
-        return merge(action.date, action.snapshot);
+        return update(changeDay(model.days, action.date, (day) => settle(day, action.snapshot)));
       case "Acted": {
         const { date, taskId, name, requestId, now } = action;
-        const starting = action.action.type === "startTimer";
-        const own = starting ? [...model.own, requestId] : model.own;
-        const followed = model.timers.some((t) => t.date === model.date) ? model.date : date;
 
-        const step = $.evolve({
-          now,
-          error: "",
-          date: followed,
-          own,
-          pending: [...model.pending, { requestId, date, taskId, name, action: action.action, at: now }],
-        }).run(
+        const days = changeDay(model.days, date, (day) => ({
+          ...day,
+          own: action.action.type === "startTimer" ? [...day.own, requestId] : day.own,
+          pending: [...day.pending, { requestId, taskId, name, action: action.action, at: now }],
+        }));
+
+        return update(days, "", now).run(
           UpdateTask.make({ date, taskId, requestId, action: action.action }).pipe(
             Command.afterRefetch(poll),
           ),
         );
-
-        return starting ? step.run(Remember.make({ date: followed, own }).pipe(Command.asNoop)) : step;
       }
     }
   },
   subscriptions: ({ model }) => {
     const timers = activeTimers(model);
-    const due = timers.filter((t) => model.own.includes(t.id) && t.endsAt <= model.now).length;
+
+    const due = timers.filter(
+      (t) => t.endsAt <= model.now && model.days.some((day) => day.date === t.date && day.own.includes(t.id)),
+    ).length;
 
     return [
       timers.length > 0 && Subscription.make("clock", Stream.tick(1000).pipe(Stream.map(tick))),

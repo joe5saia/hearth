@@ -92,6 +92,19 @@ try {
       const tray = page.locator(".agenda-tray");
       const seconds = (text: string) => { const [m, s] = text.split(":").map(Number); return m * 60 + s; };
       const left = async (name: string) => seconds(await tray.locator("span", { hasText: name }).locator("b").innerText());
+      const timerOn = async (date: string, id: string) => (await fixture.day(date))?.tasks.flatMap((task) => (task.kind === "step" && task.id === id && task.timer ? [task.timer] : []))[0];
+      // Advance only this document's wall clock. Observe native Web Audio without replacing playback.
+      const expire = (target: Playwright.Page, endsAt: number) => target.evaluateHandle((deadline) => {
+        const tones: number[] = [];
+        const start = OscillatorNode.prototype.start;
+        OscillatorNode.prototype.start = function (...args) {
+          tones.push(this.frequency.value);
+          start.apply(this, args);
+        };
+        Date.now = () => deadline;
+        window.dispatchEvent(new Event("focus"));
+        return tones;
+      }, endsAt);
 
       check("the date and Cook this day open the agenda, and Back returns to the plan", async () => {
         await page.goto(link(saturday, false), { waitUntil: "networkidle" });
@@ -262,20 +275,8 @@ try {
           await expect(header(other)).toContainText("Next timer due");
           await shot("confirmed");
           const countdown = await header(page).textContent();
-          // Advance only this document's wall clock. Observe native Web Audio without replacing playback.
-          const expire = (target: Playwright.Page) => target.evaluateHandle((deadline) => {
-            const tones: number[] = [];
-            const start = OscillatorNode.prototype.start;
-            OscillatorNode.prototype.start = function (...args) {
-              tones.push(this.frequency.value);
-              start.apply(this, args);
-            };
-            Date.now = () => deadline;
-            window.dispatchEvent(new Event("focus"));
-            return tones;
-          }, timer.endsAt);
-          const observer = await expire(other);
-          const starter = await expire(page);
+          const observer = await expire(other, timer.endsAt);
+          const starter = await expire(page, timer.endsAt);
           await expect(header(other)).toContainText("1 timer finished");
           await shot("finished");
           // A later poll must pick up an extension from another device without repeating the start.
@@ -353,7 +354,6 @@ try {
       });
 
       check("the header follows timers on two dates and drops one that another device stopped", async () => {
-        const timerOn = async (date: string, id: string) => (await fixture.day(date))?.tasks.flatMap((task) => (task.kind === "step" && task.id === id && task.timer ? [task.timer] : []))[0];
         const stop = async (date: string, id: string) => {
           const timer = await timerOn(date, id);
           assert(timer, `A timer on ${id}`);
@@ -379,6 +379,77 @@ try {
         await expect(cards).toContainText("Lower the oven to 350°F");
         await stop(saturday, ids.lowerOven);
         await expect(header.locator(".timer-card")).toHaveCount(0, { timeout: 15000 });
+      });
+
+      check("Shopping restores both timer dates independently and keeps the remaining starter's chime", async () => {
+        const first = "Bake at 425°F";
+        const second = "Cover and cook on low";
+        await open(page, saturday);
+        await agenda.getByRole("button", { name: /Show \d+ earlier steps/ }).click();
+        await row(first).locator(".agenda-timer").click();
+        await expect(tray).toContainText(first);
+        await saved();
+        await page.goto(link(sunday));
+        await row(second).locator(".agenda-timer").click();
+        await expect(tray).toContainText(second);
+        await saved();
+        await page.goto(`${root}/?device=${device}#/shopping`);
+        await expect(agenda).toHaveCount(0);
+        const cards = page.locator(".timer-card h3");
+        await expect(cards).toHaveText([second, first]);
+        const a = await timerOn(saturday, ids.bake);
+        const b = await timerOn(sunday, ids.cover);
+        assert(a && b && a.status === "running" && b.status === "running");
+        await page.reload({ waitUntil: "networkidle" });
+        const restored = await cards.allTextContents();
+        console.log("  API running: 2; Shopping reload:", restored);
+        for (const [blocked, visible] of [[saturday, second], [sunday, first]]) {
+          const path = `**/api/cooking-days/${blocked}`;
+          let failed = 0;
+          await page.route(path, async (route) => { failed++; await route.abort(); });
+          await page.reload({ waitUntil: "networkidle" });
+          const during = await cards.allTextContents();
+          await page.unroute(path);
+          console.log(`  ${blocked} unavailable (${failed} failed reads):`, during);
+          assert(failed > 0);
+          assert.deepEqual(during, [visible]);
+          await expect(cards).toHaveText([second, first], { timeout: 15000 });
+        }
+        assert.deepEqual(restored, [second, first]);
+        await page.locator(".timer-toggle").click();
+        await expect(page.locator(".timer-toggle")).toContainText("Next timer due");
+        await expect.poll(async () => (await page.locator(".timer-panel.is-open").boundingBox())?.x).toBe(0);
+        await shot("two-dates");
+        await page.getByRole("button", { name: `Cancel ${first}` }).click();
+        await saved();
+        assert.equal(await timerOn(saturday, ids.bake), undefined);
+        assert.deepEqual(await timerOn(sunday, ids.cover), b);
+        await page.reload({ waitUntil: "networkidle" });
+        await expect(cards).toHaveText([second]);
+        await page.locator(".timer-toggle").click();
+        await expect(page.locator(".timer-toggle")).toContainText("Next timer due");
+        const tones = await expire(page, b.endsAt);
+        await expect.poll(() => tones.jsonValue()).toEqual([523.25, 659.25]);
+        console.log("  after stop and reload:", await cards.allTextContents(), "tones:", await tones.jsonValue());
+        await fixture.act(sunday, ids.cover, { type: "stopTimer", timerId: b.id, timerVersion: b.version });
+        await page.reload({ waitUntil: "networkidle" });
+        await expect(cards).toHaveCount(0);
+      });
+
+      check("legacy single-day storage restores a starter on Shopping", async () => {
+        await fixture.act(saturday, ids.bake, { type: "startTimer", minutes: 15 });
+        const timer = await timerOn(saturday, ids.bake);
+        assert(timer);
+        await page.goto(`${root}/?device=${device}#/shopping`, { waitUntil: "networkidle" });
+        await page.evaluate((stored) => localStorage.setItem("hearth-cooking-day-v1", JSON.stringify(stored)), { date: saturday, own: [timer.id] });
+        await page.reload({ waitUntil: "networkidle" });
+        await expect(page.locator(".timer-card h3")).toHaveText(["Bake at 425°F"]);
+        await page.locator(".timer-toggle").click();
+        await expect(page.locator(".timer-toggle")).toContainText("Next timer due");
+        const tones = await expire(page, timer.endsAt);
+        await expect.poll(() => tones.jsonValue()).toEqual([523.25, 659.25]);
+        await fixture.act(saturday, ids.bake, { type: "stopTimer", timerId: timer.id, timerVersion: timer.version });
+        await page.reload({ waitUntil: "networkidle" });
       });
 
       check("unfinished prep comes forward once when its step is next, and meal tabs focus one meal", async () => {
