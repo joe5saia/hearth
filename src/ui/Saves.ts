@@ -180,13 +180,8 @@ export function save(m: Next, commands: Commands, action: typeof Change.Type) {
 
     if (!change) return;
   } else {
-    let extraListId: string | undefined;
-
-    if (action._tag === "SubmittedGrocery" && m.modal?.kind === "grocery" && m.modal.addToList) {
-      extraListId = currentList(m)?.id;
-
-      if (!extraListId) return;
-    }
+    const extraListId =
+      action._tag === "SubmittedGrocery" && m.modal?.kind === "grocery" ? m.modal.addToList : undefined;
 
     change = { action, extraListId };
   }

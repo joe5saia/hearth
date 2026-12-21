@@ -2,18 +2,16 @@ import { decideShoppingAddition, type Household, type ShoppingListItem } from ".
 import type { ShoppingAdditionResultSchema } from "../household-api";
 import type { ShoppingEdit } from "./State";
 
-type ShoppingState = Pick<Household, "shoppingOrder" | "shoppingItems">;
-
 // Keeps the oldest 50, like the server's merge.
 const mergeSources = (a: ShoppingListItem["sources"], b: ShoppingListItem["sources"]) =>
   [...new Map([...a, ...b].map((source) => [JSON.stringify(source), source])).values()].slice(0, 50);
 
 /** Mirrors the server's list writes so optimistic rows match what the refresh will return. */
 export function applyShoppingEdit(
-  state: ShoppingState,
+  state: Household,
   edit: typeof ShoppingEdit.Type,
   receipt?: typeof ShoppingAdditionResultSchema.Type,
-): ShoppingState {
+): Household {
   if (edit.kind === "order") return { ...state, shoppingOrder: edit.order };
   const now = new Date().toISOString();
   const onList = (entry: ShoppingListItem) => entry.listId === edit.listId;

@@ -36,6 +36,7 @@ const Message = UiSchema.TaggedEnum({
 export const Extras = Html.component({
   name: "ShoppingExtras",
   props: Schema.Struct({
+    listId: ShoppingListItemSchema.fields.listId,
     extra: Schema.String,
     groceries: Schema.Array(GroceryItemSchema),
     entries: Schema.Array(ShoppingListItemSchema),
@@ -87,7 +88,7 @@ export const Extras = Html.component({
     const create = () =>
       Message.Dispatched({
         action: Action.Opened({
-          modal: { kind: "grocery", item: newGrocery(extra.trim()), addToList: true },
+          modal: { kind: "grocery", item: newGrocery(extra.trim()), addToList: h.props.listId },
         }),
       });
 

@@ -6,6 +6,7 @@ import {
   ExpectedRevisionSchema,
   GroceryId,
   GroceryInputSchema,
+  SavedGrocerySchema,
   HouseholdSchema,
   MatchReportSchema,
   MealSchema,
@@ -42,10 +43,16 @@ import type { HouseholdError } from "./storage";
 // Every failure keeps Hearth's `{ error }` body. The text is safe to show to a household member.
 const failure = { error: Schema.String };
 
-/** 400: the request was malformed or failed validation; nothing was written. */
-export class BadRequestFailure extends Schema.Class<BadRequestFailure>("hearth/BadRequestFailure")(failure, {
-  httpApiStatus: 400,
-}) {}
+/** 400: no write, except when quick-add reports the grocery it saved without list membership. */
+export class BadRequestFailure extends Schema.Class<BadRequestFailure>("hearth/BadRequestFailure")(
+  {
+    ...failure,
+    catalogOnly: Schema.optionalKey(SavedGrocerySchema),
+  },
+  {
+    httpApiStatus: 400,
+  },
+) {}
 
 /** 403: the caller may not make this change. */
 export class ForbiddenFailure extends Schema.Class<ForbiddenFailure>("hearth/ForbiddenFailure")(failure, {

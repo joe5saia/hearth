@@ -105,7 +105,7 @@ export const saveGrocery = Effect.fn("groceries.saveGrocery")(function* (
   return { grocery: yield* decodeGrocery(rows.results[0]) };
 });
 
-/** Upserts a catalog item and puts it on one list atomically, unchecking it and keeping any saved package count. */
+/** A missing list refuses the draft at preflight. A list removed later leaves the catalog save intact. */
 export const saveGroceryToList = Effect.fn("groceries.saveGroceryToList")(function* (
   db: D1Database,
   item: GroceryItem,
@@ -142,14 +142,10 @@ export const saveGroceryToList = Effect.fn("groceries.saveGroceryToList")(functi
 
   if (!write.meta.changes) return yield* staleWrite();
 
-  // The list can be deleted between the check above and this batch; the grocery is still saved.
-  if (!entry.results.length)
-    return yield* new MissingReference({
-      message:
-        "The grocery was saved, but that shopping list no longer exists. Refresh to see the current lists.",
-    });
-
-  return { grocery: yield* decodeGrocery(rows.results[0]) };
+  return {
+    outcome: entry.results.length ? ("listed" as const) : ("catalogOnly" as const),
+    grocery: yield* decodeGrocery(rows.results[0]),
+  };
 });
 
 /** A catalog insert must explicitly supply null; an edit must identify the observed version. */

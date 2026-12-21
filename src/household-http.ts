@@ -323,7 +323,24 @@ const GroceriesHandlers = HttpApiBuilder.group(HouseholdApi, "groceries", (handl
     .handle("saveGroceryToList", ({ payload }) => {
       const { listId, ...grocery } = Struct.omit(payload, ["expectedRevision"]);
 
-      return guarded((db, revision) => saveGroceryToList(db, grocery, listId, revision));
+      return Effect.gen(function* () {
+        const { db } = yield* bindings;
+        const saved = yield* respond(saveGroceryToList(db, grocery, listId, yield* ExpectedRevision));
+
+        if (saved.outcome === "catalogOnly") {
+          yield* record("api_failure", { reason: "MissingReference", outcome: "error" });
+
+          return yield* Effect.fail(
+            new BadRequestFailure({
+              error:
+                "The grocery was saved, but that shopping list no longer exists. Refresh to see the current lists.",
+              catalogOnly: saved.grocery,
+            }),
+          );
+        }
+
+        return ok;
+      });
     })
     .handle("renameAisle", ({ payload }) =>
       Effect.flatMap(bindings, ({ db }) => renameAisle(db, payload)).pipe(respond, Effect.as(ok)),

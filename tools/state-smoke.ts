@@ -85,6 +85,30 @@ try {
       await run(); count++; console.log(`PASS ${profile}: ${name}`);
     };
     try {
+      await check("quick-add never switches lists when the opened list disappears", async () => {
+        const target = crypto.randomUUID(), name = `Tomato ${target.slice(0, 8)}`;
+        await write("shopping-lists", "PUT", { id: target, date: "2026-11-01", label: "Top up", expectedRevision: null });
+        try {
+          await open(b, `#/shopping?list=${target}`);
+          await b.getByLabel("New household item").fill(name);
+          await b.getByLabel("Add household item").click();
+          await expect(b.getByLabel("Store product name")).toHaveValue(name);
+          const list = (await household()).shoppingLists.find(item => item.id === target);
+          assert(list);
+          await write(`shopping-lists/${target}`, "DELETE", { expectedRevision: list.revision });
+          await resume(b);
+          await submit(b, "Save grocery item", "shopping-items", 400);
+          await expect(b.getByRole("alert").first()).toContainText("nothing was saved");
+          await expect(b.getByLabel("Store product name")).toHaveValue(name);
+          assert(!(await household()).groceries.some(item => item.name === name));
+        } finally {
+          const current = await household();
+          const list = current.shoppingLists.find(item => item.id === target);
+          if (list) await write(`shopping-lists/${target}`, "DELETE", { expectedRevision: list.revision });
+          for (const item of current.groceries.filter(item => item.name === name))
+            await write(`groceries/${item.id}`, "DELETE", { expectedRevision: item.revision });
+        }
+      });
       await check("mixed receipt survives a failed refresh and Retry only reads", async () => {
         const path = `shopping-lists/${ids.list}/items`;
         const beans = crypto.randomUUID(), oil = crypto.randomUUID(), dinner = crypto.randomUUID();

@@ -3291,7 +3291,53 @@ describe("real Worker with disposable SQLite D1", () => {
       { ...meal, recipe: sampleRecipes[0], revision: expect.any(String) },
     ]);
   });
-  it("quick-adds a minimal grocery to one list atomically and keeps saved package counts on retry", async () => {
+  it("reports a catalog-only quick-add when the list disappears after preflight", async () => {
+    const db = await worker.getD1Database("DB");
+    const item = { id: "tomato", name: "Tomato", url: "", aisle: "", quantity: 1, unit: "each", aliases: [] };
+    const path = "http://localhost/api/shopping-items";
+
+    const init = {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...item, listId: "trip", expectedRevision: null }),
+    };
+
+    const rows = async () => (await db.prepare("SELECT id,revision FROM groceries").all()).results;
+    await db.prepare("INSERT INTO shopping_lists(id,date,label) VALUES('other','2026-11-01','')").run();
+    const refused = await worker.dispatchFetch(path, init);
+    expect(refused.status).toBe(400);
+    expect(await refused.json()).toEqual({ error: expect.stringContaining("nothing was saved") });
+    expect(await rows()).toEqual([]);
+    await db.prepare("INSERT INTO shopping_lists(id,date,label) VALUES('trip','2026-11-01','')").run();
+
+    const racingDb: D1Database = {
+      exec: db.exec.bind(db),
+      dump: db.dump.bind(db),
+      withSession: db.withSession.bind(db),
+      prepare: db.prepare.bind(db),
+      async batch<T>(statements: D1PreparedStatement[]) {
+        await db.prepare("DELETE FROM shopping_lists WHERE id='trip'").run();
+
+        return db.batch<T>(statements);
+      },
+    };
+
+    // SAFETY: The local handler uses real D1 and needs no deployment-only bindings.
+    const env = { DB: racingDb, LOCAL_DEV: "true" } as WebsiteEnv;
+    const response = await server.fetch(new Request(path, init), env);
+    const saved = await rows();
+    expect(saved).toEqual([{ id: item.id, revision: expect.any(String) }]);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({
+      error: expect.stringContaining("grocery was saved"),
+      catalogOnly: { ...item, ...saved[0] },
+    });
+    expect((await worker.dispatchFetch(path, init)).status).toBe(400);
+    expect(await rows()).toEqual(saved);
+    expect((await db.prepare("SELECT * FROM shopping_list_items").all()).results).toEqual([]);
+  });
+
+  it("quick-adds a minimal grocery to one list and keeps saved package counts on retry", async () => {
     const coffee = {
       id: "coffee",
       name: "  Coffee ",

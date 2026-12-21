@@ -12,9 +12,10 @@ import {
   MealSchema,
   RecipeId,
   RecipeSchema,
+  SavedGrocerySchema,
   ShoppingListInputSchema,
 } from "../domain";
-import { ShoppingAdditionResultSchema } from "../household-api";
+import { BadRequestFailure, ShoppingAdditionResultSchema } from "../household-api";
 import { applyShoppingEdit } from "./Optimistic";
 import { Action, LocationState, OperationId, ShoppingEdit, type State } from "./State";
 import { listName } from "./lists/format";
@@ -95,6 +96,7 @@ const receipt = Schema.Struct({
   error: Schema.String,
   report: Schema.optional(MatchReportSchema),
   additions: Schema.optional(ShoppingAdditionResultSchema),
+  catalogOnly: Schema.optionalKey(Schema.Struct({ grocery: SavedGrocerySchema, listId: Schema.String })),
 });
 
 /** A receipt stays with its job only while a fresh household is still due. */
@@ -152,14 +154,24 @@ export function householdView(
 
   if (!snapshot) return emptyHousehold;
   const { data, through } = snapshot;
-  let shopping: Pick<typeof data, "shoppingOrder" | "shoppingItems"> = data;
+  let view = data;
 
   for (const { job, receipt } of pending) {
-    if (job.sequence > through && "edit" in job)
-      shopping = applyShoppingEdit(shopping, job.edit, receipt?.additions);
+    if (job.sequence <= through) continue;
+
+    if ("edit" in job) view = applyShoppingEdit(view, job.edit, receipt?.additions);
+    else if (receipt?.catalogOnly) {
+      const { grocery, listId } = receipt.catalogOnly;
+      view = {
+        ...view,
+        groceries: [...view.groceries.filter((item) => item.id !== grocery.id), grocery],
+        shoppingLists: view.shoppingLists.filter((list) => list.id !== listId),
+        shoppingItems: view.shoppingItems.filter((item) => item.listId !== listId),
+      };
+    }
   }
 
-  return shopping === data ? data : { ...data, ...shopping };
+  return view;
 }
 
 /** The words shown when the household can't be read. */
@@ -351,17 +363,32 @@ function requestFor(job: typeof Job.Type) {
       };
     case "SubmittedGrocery":
       return extraListId
-        ? request(
-            "shopping-items",
-            (h) =>
+        ? {
+            path: "shopping-items",
+            close: true,
+            toast: `Added ${a.item.name}`,
+            call: (h: Client) =>
               Effect.flatMap(grocery(fields(a.item)), (item) =>
-                h.groceries.saveGroceryToList({
-                  payload: { ...item, listId: extraListId, expectedRevision: a.item.revision },
-                }),
+                h.groceries
+                  .saveGroceryToList({
+                    payload: { ...item, listId: extraListId, expectedRevision: a.item.revision },
+                  })
+                  .pipe(
+                    Effect.as({}),
+                    Effect.catchIf(
+                      (failure) => failure instanceof BadRequestFailure,
+                      (failure) =>
+                        failure.catalogOnly
+                          ? Effect.succeed({
+                              catalogOnly: { grocery: failure.catalogOnly, listId: extraListId },
+                              toast: `Saved ${failure.catalogOnly.name} in Groceries only. The shopping list was deleted.`,
+                              error: failure.error,
+                            })
+                          : Effect.fail(failure),
+                    ),
+                  ),
               ),
-            `Added ${a.item.name}`,
-            true,
-          )
+          }
         : request(
             "groceries",
             (h) =>
@@ -570,10 +597,10 @@ export class Write extends Command.Service<Write>()("Hearth/Write", {
                   Message.Written({
                     receipt: {
                       ...start,
+                      error: "",
                       ...feedback,
                       outcome: "accepted",
                       written: performance.now(),
-                      error: "",
                     },
                   }),
                 ),

@@ -124,6 +124,7 @@ export function ShoppingPage(h: Builder, state: State) {
     route.mode !== "focus" &&
     Extras(h, {
       props: {
+        listId: list.id,
         extra,
         groceries,
         entries,

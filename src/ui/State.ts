@@ -57,7 +57,7 @@ const modal = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("grocery"),
     item: groceryDraft,
-    addToList: Schema.optionalKey(Schema.Boolean),
+    addToList: Schema.optionalKey(ShoppingListSchema.fields.id),
   }),
   Schema.Struct({ kind: Schema.Literal("collection"), collection: collectionDraft }),
   Schema.Struct({ kind: Schema.Literal("meal"), meal: mealDraft }),
