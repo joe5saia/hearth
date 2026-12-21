@@ -54,14 +54,24 @@ const check = (expression: string, message: string) => {
   browser("eval", `(() => { if (!(${expression})) throw new Error(${JSON.stringify(message)}); return true; })()`);
   console.log(`PASS ${message}`);
 };
+const clickInDrawer = (selector: string) => {
+  // Adding and removing cards scrolls the drawer. Aim inside the control, not a clipped edge.
+  browser("eval", `smokeElement(${JSON.stringify(selector)}).scrollIntoView({ block: 'center', behavior: 'instant' })`);
+  browser("wait", "--fn", `(() => {
+    const button = document.querySelector(${JSON.stringify(selector)});
+    const { x, y, width, height } = button.getBoundingClientRect();
+    return button.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+  })()`);
+  browser("click", selector);
+};
 const start = (name: string, hours: string, minutes: string) => {
   if (browser("eval", "smokeElement('.timer-create', HTMLDetailsElement).open") === "false") {
-    browser("click", ".timer-create > summary");
+    clickInDrawer(".timer-create > summary");
   }
   browser("fill", '[name="timerName"]', name);
   browser("fill", '[name="timerHours"]', hours);
   browser("fill", '[name="timerMinutes"]', minutes);
-  browser("click", '.timer-form button[type="submit"]');
+  clickInDrawer('.timer-form button[type="submit"]');
 };
 const layout = (width: number, height: number) => {
   browser("set", "viewport", String(width), String(height), "2");
@@ -116,9 +126,9 @@ try {
   layout(1024, 768);
   check("Array.from(document.querySelectorAll('.timer-card')).every(el => el.getBoundingClientRect().bottom <= innerHeight)", "both timers fit landscape iPad with creation form collapsed");
   layout(390, 844);
-  browser("click", ".timer-create > summary");
+  clickInDrawer(".timer-create > summary");
   check("Array.from(document.querySelectorAll('.timer-panel input, .timer-panel button')).every(el => el.getBoundingClientRect().height >= 44)", "44px timer touch targets");
-  browser("click", ".timer-create > summary");
+  clickInDrawer(".timer-create > summary");
   browser("press", "Escape");
   // The kit hands Escape to the panel just after the keydown, so wait for the collapse before asserting focus.
   browser("wait", "--fn", "document.querySelector('.timer-panel').inert");
@@ -177,22 +187,21 @@ try {
   })()`, "+5 restarts an overdue timer from now, clears flashing, and preserves its original start");
   browser("click", '[aria-label="Dismiss timer Quick pasta"]');
   check("!document.querySelector('.timer-due') && document.querySelector('.timer-toggle-label > span').textContent === 'Slow braise'", "dismiss removes alarm and promotes next running timer");
-  browser("click", '[aria-label="Cancel Slow braise"]');
+  clickInDrawer('[aria-label="Cancel Slow braise"]');
   check("document.querySelector('.timer-empty') && localStorage.getItem('hearth-kitchen-timers-v1') === '[]'", "cancel removes persisted timer");
 
   for (const expected of ["Timer I", "Timer II", "Timer III", "Timer IV"]) {
     if (browser("eval", "smokeElement('.timer-create', HTMLDetailsElement).open") === "false") {
-      browser("click", ".timer-create > summary");
+      clickInDrawer(".timer-create > summary");
     }
     check(`smokeElement('[name=timerName]', HTMLInputElement).value === ${JSON.stringify(expected)}`, `${expected} default uses Roman numerals`);
-    browser("eval", `smokeElement('.timer-form button[type="submit"]').scrollIntoView({ block: 'center', behavior: 'instant' })`);
-    browser("click", '.timer-form button[type="submit"]');
+    clickInDrawer('.timer-form button[type="submit"]');
     browser("wait", `[aria-label="Cancel ${expected}"]`);
   }
-  browser("click", '[aria-label="Cancel Timer II"]');
-  browser("click", ".timer-create > summary");
+  clickInDrawer('[aria-label="Cancel Timer II"]');
+  clickInDrawer(".timer-create > summary");
   check("smokeElement('[name=timerName]', HTMLInputElement).value === 'Timer II'", "generic defaults avoid collisions after cancellation");
-  for (const name of ["Timer I", "Timer III", "Timer IV"]) browser("click", `[aria-label="Cancel ${name}"]`);
+  for (const name of ["Timer I", "Timer III", "Timer IV"]) clickInDrawer(`[aria-label="Cancel ${name}"]`);
 
   start("Extension first", "0", "1");
   start("Extension second", "0", "2");
@@ -241,7 +250,7 @@ try {
   browser("click", ".timer-toggle");
   browser("wait", '[name="timerName"]');
   check("smokeElement('[name=timerName]', HTMLInputElement).value === 'Timer smoke recipe abcdef' && smokeElement('[name=timerName]', HTMLInputElement).value.length === 25", "open recipe supplies its name truncated to 25 characters");
-  browser("click", '.timer-form button[type="submit"]');
+  clickInDrawer('.timer-form button[type="submit"]');
   browser("wait", '[aria-label="Cancel Timer smoke recipe abcdef"]');
   check("document.querySelector('[aria-label=\"Timer smoke recipe abcdef\"]')", "recipe default is saved without typing a name");
   const customName = "Custom timer name longer than twenty-five characters";
@@ -252,10 +261,10 @@ try {
   browser("wait", ".topbar .timer-toggle");
   browser("click", ".timer-toggle");
   browser("wait", ".timer-create > summary");
-  browser("click", ".timer-create > summary");
+  clickInDrawer(".timer-create > summary");
   check("smokeElement('[name=timerName]', HTMLInputElement).value === 'Timer I'", "closing the recipe restores a generic default");
-  browser("click", '[aria-label="Cancel Timer smoke recipe abcdef"]');
-  browser("click", `[aria-label="Cancel ${customName}"]`);
+  clickInDrawer('[aria-label="Cancel Timer smoke recipe abcdef"]');
+  clickInDrawer(`[aria-label="Cancel ${customName}"]`);
   console.log("Timer browser smoke passed (real elapsed time; landscape and narrow Chromium layouts, not physical iPad Safari).");
 } finally {
   try {
