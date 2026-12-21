@@ -148,19 +148,32 @@ it("builds real, reproducible web and portable ZIPs with distinct connection wir
     });
 
     // GitHub imports the directory directly, without running the archive builder.
-    const marketplace = z.object({
-      plugins: z.tuple([z.object({
-        name: z.literal("hearth"),
-        source: z.object({ source: z.literal("local"), path: z.string() }),
-      })]),
-    }).parse(JSON.parse(await readFile(".agents/plugins/marketplace.json", "utf8")));
+    const marketplace = z
+      .object({
+        plugins: z.tuple([
+          z.object({
+            name: z.literal("hearth"),
+            source: z.object({ source: z.literal("local"), path: z.string() }),
+          }),
+        ]),
+      })
+      .parse(JSON.parse(await readFile(".agents/plugins/marketplace.json", "utf8")));
+
     const root = marketplace.plugins[0].source.path;
+
     const paths = (await readdir(root, { recursive: true, withFileTypes: true }))
       .filter((entry) => !entry.isDirectory())
       .map((entry) => relative(root, join(entry.parentPath, entry.name)));
-    expect(paths.sort()).toEqual(Object.keys(configured).filter((path) => path !== "BUILD.json").sort());
+
+    expect(paths.sort()).toEqual(
+      Object.keys(configured)
+        .filter((path) => path !== "BUILD.json")
+        .sort(),
+    );
+
     for (const path of paths) {
       const source = await readFile(join(root, path));
+
       if (path.endsWith(".json")) {
         expect(JSON.parse(source.toString())).toEqual(JSON.parse(strFromU8(configured[path])));
       } else {
