@@ -1,5 +1,6 @@
 # Application guidance
 
+Read [DESIGN.md](DESIGN.md) for the seven design patterns to apply when implementing or reviewing changes.
 Read [docs/coding-standards.md](docs/coding-standards.md) before changing code. It defines
 Hearth's module ownership, boundary parsing, type preservation, Effect style, and documentation rules.
 Read [docs/errors.md](docs/errors.md) before changing errors, rendered failure messages, public
