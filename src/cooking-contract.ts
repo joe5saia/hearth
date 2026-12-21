@@ -668,42 +668,93 @@ export function resolveDay(day: CookingDay): Agenda | InvalidAgenda {
   return links.ok ? { ...links, day } : links;
 }
 
-/**
- * Schedules steps backward from each serving target. A pinned start may be earlier but never so late
- * that it shortens a duration. An untimed step still takes its rest out of the time before what follows.
- */
-export function planDay(draft: CookingDayDraft): PlanResult {
+// A serving move can pull a step earlier to fit. An explicit start is a pin and cannot slide.
+type MovedStart = { readonly at: number; readonly shifted: boolean };
+
+// A step with no clock time still has a latest possible start. Carry that bound back through every
+// unfinished rest, whether the deadline came from a serving time, a pinned draft or a single move.
+function placeSteps(
+  { order }: Links<TaskDraft>,
+  groups: readonly CookingGroup[],
+  day: CookingDay | undefined,
+  move?: {
+    moved: ReadonlyMap<string, MovedStart>;
+    movedGroups: ReadonlySet<string>;
+  },
+) {
+  const problems: string[] = [];
+  const early = new Map<CookingGroup, string[]>();
+
+  const completed = new Map(
+    stepsOf(day ?? { tasks: [] })
+      .filter((step) => step.done)
+      .map((step) => [step.id, step]),
+  );
+
+  const placed: { start: number | null; anchor: number | null; trail: number; affected: boolean }[] = [];
+
+  for (const { step, index, groupIndex, later } of order.toReversed()) {
+    const group = groups[groupIndex];
+    const done = completed.get(step.id);
+
+    if (done) {
+      const start = step.startAt ?? (step.minutes === null ? null : done.startAt);
+      placed[index] = { start, anchor: null, trail: 0, affected: false };
+      continue;
+    }
+
+    let limit = group.serveAt;
+    let title = `${group.label.toLowerCase()} at ${clock(group.serveAt)}`;
+    let affected = !move || move.movedGroups.has(group.id);
+    let rest = 0;
+
+    for (const next of later) {
+      const successor = placed[next.index];
+
+      if (successor.anchor === null) continue;
+
+      if (successor.anchor < limit) {
+        limit = successor.anchor;
+        title = `“${next.step.title}”`;
+        affected = successor.affected;
+      } else if (successor.anchor === limit) affected ||= successor.affected;
+
+      if (successor.start === null) rest = Math.max(rest, successor.trail + span(next.step));
+    }
+
+    const latest = limit - span(step);
+    const requested = move?.moved.get(step.id);
+
+    const start = requested?.shifted
+      ? Math.min(requested.at, latest)
+      : (requested?.at ?? step.startAt ?? (move || step.minutes === null ? null : latest));
+
+    if (!move && start !== null && start > latest)
+      problems.push(
+        `“${step.title}” needs ${span(step)} minutes before ${title}, so it can start no later than ${clock(latest)}.`,
+      );
+
+    // Only an untimed step passes its successor's deadline back. An unrelated move must not have
+    // to repair a previously saved schedule on another path.
+    const anchor = start ?? latest;
+
+    if (move && start !== null) affected = requested !== undefined;
+    placed[index] = { start, anchor, trail: rest, affected };
+
+    if (affected && anchor < 0) early.set(group, [step.title, ...(early.get(group) ?? [])]);
+  }
+
+  problems.push(...tooEarly(early, move ? "" : " Serve later or move early work to prep."));
+
+  return { placed, problems };
+}
+
+/** Schedules a draft backward from its serving targets, retaining checks from the saved day by task ID. */
+export function planDay(draft: CookingDayDraft, day: CookingDay | undefined): PlanResult {
   const links = resolveAgenda(draft);
 
   if (!links.ok) return links;
-  const problems: string[] = [];
-  const early = new Map<CookingGroup, string[]>();
-  const starts: { start: number | null; anchor: number }[] = [];
-
-  for (const { step, index, group, later } of links.order.toReversed()) {
-    const bound = later.reduce(
-      (limit, item) => {
-        const anchor = starts[item.index].anchor;
-
-        return anchor < limit.minute ? { minute: anchor, title: `“${item.step.title}”` } : limit;
-      },
-      { minute: group.serveAt, title: `${group.label.toLowerCase()} at ${clock(group.serveAt)}` },
-    );
-
-    const latest = bound.minute - span(step);
-    const start = step.startAt ?? (step.minutes === null ? null : latest);
-
-    if (start !== null && start > latest)
-      problems.push(
-        `“${step.title}” needs ${span(step)} minutes before ${bound.title}, so it can start no later than ${clock(latest)}.`,
-      );
-
-    if ((start ?? latest) < 0) early.set(group, [step.title, ...(early.get(group) ?? [])]);
-
-    starts[index] = { start, anchor: start ?? latest };
-  }
-
-  problems.push(...tooEarly(early, " Serve later or move early work to prep."));
+  const { placed, problems } = placeSteps(links, draft.groups, day);
 
   if (problems.length) return { ok: false, problems };
 
@@ -715,7 +766,7 @@ export function planDay(draft: CookingDayDraft): PlanResult {
           bufferMinutes: task.bufferMinutes ?? 0,
           ovenF: task.ovenF ?? null,
           timerMinutes: task.timerMinutes ?? null,
-          startAt: starts[index].start,
+          startAt: placed[index].start,
         },
   );
 
@@ -820,12 +871,8 @@ export function adjustDay(
 ): AdjustResult {
   const { day, steps, order } = agenda;
   const problems: string[] = [];
-  const early = new Map<CookingGroup, string[]>();
   const groups = day.groups.map((group) => ({ ...group }));
-  const start = day.tasks.map((task) => (task.kind === "step" ? task.startAt : null));
-  const moved = new Set<string>();
-  /** Steps a serving move carried along, as opposed to ones placed by hand. */
-  const shifted = new Set<string>();
+  const moved = new Map<string, MovedStart>();
   const movedGroups = new Set<string>();
 
   for (const change of adjustments) {
@@ -841,13 +888,11 @@ export function adjustDay(
       group.serveAt = change.serveAt;
       movedGroups.add(change.groupId);
 
-      for (const { step, index, groupIndex } of steps) {
-        const at = start[index];
+      for (const { step, groupIndex } of steps) {
+        const at = moved.get(step.id)?.at ?? step.startAt;
 
         if (groups[groupIndex] !== group || step.done || step.timer || at === null) continue;
-        start[index] = at + delta;
-        moved.add(step.id);
-        shifted.add(step.id);
+        moved.set(step.id, { at: at + delta, shifted: true });
       }
 
       continue;
@@ -860,50 +905,19 @@ export function adjustDay(
       continue;
     }
 
-    const { step, index } = node;
+    const { step } = node;
 
     if (step.done) problems.push(`“${step.title}” is already checked off, so its time stays.`);
     else if (step.timer)
       problems.push(
         `“${step.title}” has a timer, so its time stays. Extend the timer if it needs longer, or stop it first.`,
       );
-    else {
-      start[index] = change.startAt;
-      moved.add(step.id);
-      shifted.delete(step.id);
-    }
+    else moved.set(step.id, { at: change.startAt, shifted: false });
   }
 
   if (problems.length) return { ok: false, problems };
 
-  // Fit shifted starts against already placed successors. Untimed steps carry the deadline back
-  // through their rests; a checked timed step no longer constrains the work before it.
-  const due: number[] = [];
-  const trail: number[] = [];
-
-  for (const { step, index, groupIndex, later } of order.toReversed()) {
-    const group = groups[groupIndex];
-    let limit = group.serveAt;
-    let rest = 0;
-
-    for (const next of later) {
-      const nextStart = start[next.index];
-
-      if (nextStart === null) {
-        limit = Math.min(limit, due[next.index] - span(next.step));
-        rest = Math.max(rest, trail[next.index] + span(next.step));
-      } else if (!next.step.done) limit = Math.min(limit, nextStart);
-    }
-
-    due[index] = limit;
-    trail[index] = rest;
-    const at = start[index];
-
-    if (at !== null && shifted.has(step.id)) start[index] = Math.min(at, limit - span(step));
-
-    if (at === null && !step.done && !step.timer && limit < span(step) && movedGroups.has(group.id))
-      early.set(group, [...(early.get(group) ?? []), step.title]);
-  }
+  const { placed, problems: placement } = placeSteps(agenda, groups, day, { moved, movedGroups });
 
   const at = (minute: number) => instantOf(day.date, minute, day.timeZone);
   const nowMinute = localMinute(now, day.date, day.timeZone);
@@ -917,9 +931,11 @@ export function adjustDay(
     const gaps = new Map<LinkedStep<CookingTask>, number>();
 
     for (const previous of before) {
-      if (previous.step.timer || start[previous.index] !== null) gaps.set(previous, gaps.get(previous) ?? 0);
+      const { start, anchor } = placed[previous.index];
 
-      if (start[previous.index] === null)
+      if (previous.step.timer || start !== null) gaps.set(previous, gaps.get(previous) ?? 0);
+
+      if (anchor !== null && start === null)
         for (const [source, gap] of reach[previous.index])
           gaps.set(source, Math.max(gaps.get(source) ?? 0, gap + span(previous.step)));
     }
@@ -947,7 +963,7 @@ export function adjustDay(
 
   for (const { step, index, groupIndex } of steps) {
     const group = groups[groupIndex];
-    const startAt = start[index];
+    const { start: startAt, trail: after } = placed[index];
     const touched = moved.has(step.id);
 
     // A running countdown holds its meal whether or not its step was checked off.
@@ -956,11 +972,7 @@ export function adjustDay(
 
     if (step.done || startAt === null) continue;
 
-    if (touched && startAt < 0) early.set(group, [...(early.get(group) ?? []), step.title]);
-
     if (touched && startAt > 1439) problems.push(`“${step.title}” would start after the day ends.`);
-
-    const after = trail[index];
 
     if ((touched || movedGroups.has(group.id)) && !step.timer && startAt + span(step) + after > group.serveAt)
       problems.push(
@@ -969,7 +981,7 @@ export function adjustDay(
 
     for (const [source, gap] of reach[index]) {
       const before = source.step;
-      const from = start[source.index];
+      const from = placed[source.index].start;
 
       if (!(touched || moved.has(before.id))) continue;
 
@@ -982,12 +994,14 @@ export function adjustDay(
     }
   }
 
-  problems.push(...tooEarly(early));
+  problems.push(...placement);
 
   const next: CookingDay = {
     ...day,
     groups,
-    tasks: day.tasks.map((task, index) => (task.kind === "step" ? { ...task, startAt: start[index] } : task)),
+    tasks: day.tasks.map((task, index) =>
+      task.kind === "step" ? { ...task, startAt: placed[index].start } : task,
+    ),
   };
 
   // While the day is under way, a target also has to leave room for the work that is still open.
@@ -1002,7 +1016,7 @@ export function adjustDay(
 
   if (problems.length) return { ok: false, problems: [...new Set(problems)] };
 
-  return { ok: true, day: next, changed: [...moved] };
+  return { ok: true, day: next, changed: [...moved.keys()] };
 }
 
 /**
@@ -1196,19 +1210,19 @@ export function reconcileDraft(day: CookingDay, meals: readonly PlannedMeal[]): 
 
   if (!draft.dishes.length) return null;
 
-  if (planDay(draft).ok) return draft;
+  if (planDay(draft, day).ok) return draft;
 
-  // A checked step, or one held by its timer, stayed put while its meal moved earlier and no longer fits its
-  // old start; let it float. If the saved starts still contradict each other, every step is placed afresh.
+  // A timer can hold a step in place while its meal moves earlier. Let it float if its old start no
+  // longer fits. If the saved starts still contradict each other, place the open steps afresh.
   const floating = build(
     new Set(
-      day.tasks
-        .filter((task) => task.done || (task.kind === "step" && task.timer !== null))
-        .map((task) => task.id),
+      stepsOf(day)
+        .filter((step) => !step.done && step.timer !== null)
+        .map((step) => step.id),
     ),
   );
 
-  return planDay(floating).ok ? floating : build(ids);
+  return planDay(floating, day).ok ? floating : build(ids);
 }
 
 /** A short row title from recipe prose: its first sentence, trimmed to fit one line. */

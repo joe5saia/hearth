@@ -10,7 +10,7 @@ import { Schema } from "effect";
 import { CallToolResultSchema, JSONRPCResponseSchema, OAuthTokensSchema } from "@modelcontextprotocol/core";
 import { HouseholdSchema } from "../src/domain";
 import { CookingDayStateSchema } from "../src/household-api";
-import { clock, reconcileDraft, stepsOf, type CookingDay } from "../src/cooking-contract";
+import { clock, draftOf, reconcileDraft, stepsOf, type CookingDay } from "../src/cooking-contract";
 import server from "../src/server";
 import type { WebsiteEnv } from "../alchemy.run";
 
@@ -648,10 +648,10 @@ it("carries the longest untimed rest through a fork when moving a dependent step
   });
   const timed = await act("joe", today, "bake", { type: "startTimer" });
 
-  const move = (minutes: number) =>
+  const move = (minutes: number, expectedRevision = timed.revision) =>
     site("joe", "POST", `/api/cooking-days/${today}/adjustments`, {
       requestId: randomUUID(),
-      expectedRevision: timed.revision,
+      expectedRevision,
       adjustments: [{ kind: "step", taskId: "plate", startAt: nowMinute + minutes }],
     });
 
@@ -665,6 +665,11 @@ it("carries the longest untimed rest through a fork when moving a dependent step
   if (!later) throw new Error("No adjusted day");
   expect(timerOf(later, "bake")).toEqual(timerOf(timed, "bake"));
   expect(clockTimes(later)).toEqual({ ...clockTimes(timed), plate: nowMinute + 35 });
+
+  // Once the longer rest is done, only the two-minute path still holds the plate.
+  const rested = await act("joe", today, "long", { type: "complete" });
+  expect((await refusal(await move(21, rested.revision))).error).toContain("2 minutes of rest");
+  expect((await move(25, rested.revision)).status).toBe(200);
 });
 
 it("does not push an untimed rest before midnight on a serving move", async () => {
@@ -687,6 +692,85 @@ it("does not push an untimed rest before midnight on a serving move", async () =
   expect(text).toContain("would have to start the day before");
   expect(await agenda("joe", "GET", sunday)).toEqual(day);
 });
+
+it.each([
+  { startAt: 5, rested: false, valid: false },
+  { startAt: 14, rested: false, valid: false },
+  { startAt: 15, rested: false, valid: true },
+  { startAt: 5, rested: true, valid: true },
+])(
+  "checks a single step move against midnight at minute $startAt (rest done: $rested)",
+  async ({ startAt, rested, valid }) => {
+    const token = await login();
+    const date = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+    const revision = await planMeal("salmon", date, "Dinner", "Salmon");
+    await agenda("joe", "PUT", date, {
+      requestId: randomUUID(),
+      expectedRevision: null,
+      draft: {
+        ...salmonDraft(revision, "UTC", 60),
+        tasks: [
+          step("rest", "Rest", null, [], { bufferMinutes: 15 }),
+          step("cook", "Cook", 5, ["rest"]),
+          step("rice", "Steam rice", 10, [], { timerMinutes: 10 }),
+        ],
+      },
+    });
+    await act("joe", date, "rice", { type: "complete" });
+
+    if (rested) await act("joe", date, "rest", { type: "complete" });
+    const before = await act("joe", date, "rice", { type: "startTimer" });
+    const events = await eventTypes();
+    const adjustments = [{ kind: "step", taskId: "cook", startAt }];
+    const proposal = await tool(token, "propose_cooking_day", { date, adjustments });
+    expect.soft(proposal).toMatchObject({ data: { valid, expectedRevision: before.revision } });
+    const pinned = draftOf(before);
+    const tasks = pinned.tasks.map((task) => (task.id === "cook" ? { ...task, startAt } : task));
+    expect
+      .soft(await tool(token, "propose_cooking_day", { date, draft: { ...pinned, tasks } }))
+      .toMatchObject({ data: { valid } });
+    const move = { requestId: randomUUID(), expectedRevision: before.revision, adjustments };
+    const response = await site("joe", "POST", `/api/cooking-days/${date}/adjustments`, move);
+    const after = await agenda("shannon", "GET", date);
+
+    if (!valid) {
+      const reason = "would have to start the day before";
+      expect.soft(response.status).toBe(400);
+      expect.soft(await response.text()).toContain(reason);
+      expect.soft(after).toEqual(before);
+      expect.soft(await eventTypes()).toEqual(events);
+      expect(
+        await tool(token, "apply_cooking_day", {
+          date,
+          adjustments,
+          expectedRevision: after.revision,
+          requestId: randomUUID(),
+        }),
+      ).toMatchObject({
+        refused: expect.stringContaining(reason),
+      });
+      expect(await agenda("joe", "GET", date)).toEqual(before);
+      expect(await eventTypes()).toEqual(events);
+
+      return;
+    }
+
+    expect(response.status).toBe(200);
+    expect(clockTimes(after)).toEqual({ rest: null, cook: startAt, rice: 50 });
+    expect(after.tasks).toEqual(
+      before.tasks.map((task) => (task.id === "cook" ? { ...task, startAt } : task)),
+    );
+
+    const replanned = await saved(token, "apply_cooking_day", {
+      date,
+      draft: draftOf(after),
+      requestId: randomUUID(),
+      expectedRevision: after.revision,
+    });
+
+    expect(replanned.tasks).toEqual(after.tasks);
+  },
+);
 
 it("refuses a schedule that shortens a step, loops, or names a meal that changed", async () => {
   const revision = await planMeal("salmon", sunday, "Dinner", "One-Pot Salmon and Dill Rice With Peas", 1.5);

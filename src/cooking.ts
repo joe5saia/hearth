@@ -490,7 +490,7 @@ export const proposeCookingDay = Effect.fn("cooking.propose")(function* (
     );
 
     const stale = mealProblems(date, draft, meals);
-    const plan = planDay(draft);
+    const plan = planDay(draft, day);
     const held = day ? progressProblems(day, draft) : [];
 
     if (!plan.ok || stale.length || held.length)
@@ -600,7 +600,7 @@ export const applyCookingDay = Effect.fn("cooking.apply")(function* (
 
   if (stale.length) return yield* new Conflict({ message: `${stale.join(" ")} Nothing was changed.` });
 
-  const plan = planDay(draft);
+  const plan = planDay(draft, day);
 
   if (!plan.ok) return yield* refuse(plan.problems);
 
