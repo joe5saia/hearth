@@ -1,5 +1,5 @@
 import { Option, Schema } from "effect";
-import type { Outcome } from "./storage";
+import type { Outcome, Publication } from "./storage";
 
 /** Household tools that never change data; calls to them need no idempotency key and leave no record. */
 export const readOnlyTools = new Set([
@@ -79,9 +79,7 @@ const Receipt = Schema.Struct({ receipt: Schema.String, data: Schema.Record(Sche
 export type Receipt = typeof Receipt.Type;
 
 /** A replay supplies only the committed evidence, never permission to execute the mutation again. */
-export type Action =
-  | { readonly publish: (outcome: Outcome) => D1PreparedStatement[] }
-  | { readonly replay: typeof Receipt.Type };
+export type Action = { readonly publish: Publication } | { readonly replay: typeof Receipt.Type };
 
 const weekMs = 7 * 86_400_000;
 
@@ -139,7 +137,7 @@ export async function actOnce(
 
     if (Schema.is(Receipt)(result)) return serve(request, { replay: result });
 
-    // Legacy claims and validation failures hold the complete tool envelope.
+    // Legacy claims and refusals hold the complete tool envelope.
     return Response.json(
       { jsonrpc: "2.0", id: call.id, result },
       { headers: { "Cache-Control": "no-store" } },
@@ -169,63 +167,74 @@ export async function actOnce(
     }
   }
 
-  let attempted = false;
+  let state: Parameters<Publication["settle"]>[0] | undefined;
 
   // A plain INSERT is the fence: a concurrent winner rolls back this entire batch, including
   // statements preceding the claim. No pending key is visible between transactions.
-  const publish = ({
+  const prepare = ({
     when = "changes()>0",
     data = `json_object('ok',json('true'))`,
     bindings = [],
     snapshots,
   }: Outcome) => {
-    attempted = true;
-
-    return [
-      db
-        .prepare(`INSERT INTO mcp_idempotency(principal,key,request_hash,created_at,result)
+    return {
+      receipt: [
+        db
+          .prepare(`INSERT INTO mcp_idempotency(principal,key,request_hash,created_at,result)
         SELECT ?,?,?,?,json_object('receipt',?,'data',json(${data})) WHERE ${when}`)
-        .bind(principal, key, hash, now, receipt, ...bindings),
-      db
-        .prepare(`INSERT INTO marcus_actions(ticket_id,message_id,author_id,author_name,tool,arguments,receipt)
+          .bind(principal, key, hash, now, receipt, ...bindings),
+        db
+          .prepare(`INSERT INTO marcus_actions(ticket_id,message_id,author_id,author_name,tool,arguments,receipt)
         SELECT ?,?,?,?,?,?,? WHERE changes()=1`)
-        .bind(
-          message.ticketId,
-          message.messageId,
-          message.authorId,
-          message.authorName,
-          call.params.name,
-          parts.length ? JSON.stringify({ argumentParts: parts.length }) : args,
-          receipt,
-        ),
-      ...parts,
-      ...(snapshots?.(receipt) ?? []),
-    ];
+          .bind(
+            message.ticketId,
+            message.messageId,
+            message.authorId,
+            message.authorName,
+            call.params.name,
+            parts.length ? JSON.stringify({ argumentParts: parts.length }) : args,
+            receipt,
+          ),
+        ...parts,
+      ],
+      snapshots: snapshots?.(receipt) ?? [],
+    };
   };
 
-  const response = await serve(request, { publish });
+  const response = await serve(request, {
+    publish: {
+      prepare,
+      settle(outcome) {
+        // A later read or external delivery failure cannot undo an acknowledged commit.
+        if (state !== "committed") state = outcome;
+      },
+    },
+  });
 
   if (!response.ok) return response;
   const outcome: unknown = await response.clone().json();
 
   if (!isToolResponse(outcome) || !outcome.result) return response;
 
-  if (attempted && !outcome.result.isError) return response;
+  if (state === "committed" && !outcome.result.isError) return response;
 
-  // No transaction ran for invalid input and successful no-ops. Preserve their first answer too.
-  if (!attempted) {
+  // SDK validation can refuse before the handler runs. A guard miss is terminal only once
+  // the operation returns a refusal (cooking can retry an intermediate miss in the same call).
+  if (state === undefined || state === "refused") {
     if (outcome.result.isError) {
       const claimed = await db
-        .prepare(`INSERT OR IGNORE INTO mcp_idempotency(principal,key,request_hash,created_at,result)
-        VALUES(?,?,?,?,?)`)
+        .prepare(`INSERT INTO mcp_idempotency(principal,key,request_hash,created_at,result)
+        VALUES(?,?,?,?,?) ON CONFLICT(principal,key) DO NOTHING`)
         .bind(principal, key, hash, now, JSON.stringify(outcome.result))
         .run();
 
       if (claimed.meta.changes) return response;
     } else {
+      // A successful no-op still needs a receipt so a retry cannot become a new edit.
       try {
         await db.batch(
-          publish({ when: "1", data: "?", bindings: [JSON.stringify(outcome.result.structuredContent)] }),
+          prepare({ when: "1", data: "?", bindings: [JSON.stringify(outcome.result.structuredContent)] })
+            .receipt,
         );
 
         return response;

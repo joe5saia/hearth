@@ -276,10 +276,10 @@ export function recipeMcp(
     const unavailable = storageUnavailable;
 
     const started = performance.now();
+    const action = access.action;
+    const publication = action && "publish" in action ? action.publish : undefined;
 
     const program = Effect.gen(function* () {
-      const action = access.action;
-
       if (!action) return yield* operation;
 
       if ("replay" in action) {
@@ -305,6 +305,17 @@ export function recipeMcp(
             ? result.outcome !== "busy" && result.outcome !== "conflict"
             : failureStatus(result) >= 500;
 
+        // Only a domain refusal is final. Storage failures (even before a batch) and
+        // temporary delivery limits must leave the same key available for recovery.
+        const refused =
+          error._tag === "Conflict" ||
+          error._tag === "MissingReference" ||
+          error._tag === "NotFound" ||
+          error._tag === "ValidationError" ||
+          (error._tag === "FeedbackUnavailable" && error.outcome === "conflict");
+
+        publication?.settle(refused ? "refused" : "unresolved");
+
         return record(
           "mcp_tool_failure",
           {
@@ -318,6 +329,8 @@ export function recipeMcp(
       Effect.satisfiesErrorType<never>(),
       Effect.catchCause((cause) => {
         const defect = Cause.squash(cause);
+
+        publication?.settle("unresolved");
 
         return record(
           "mcp_tool_failure",

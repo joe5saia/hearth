@@ -198,23 +198,26 @@ const saveBatch = Effect.fn("recipes.saveBatch")(function* (
   const publish = yield* Publication;
 
   // For a ticket, answer directly from the ordered audit rows, just as on replay.
-  const result = publish
-    ? publish({
-        snapshots: (receipt) => [
-          ...assets,
-          db
-            .prepare(`INSERT INTO marcus_action_recipes(receipt,position,recipe)
+  const batch = yield* commit(
+    db,
+    writes,
+    {
+      snapshots: (receipt) => [
+        ...assets,
+        db
+          .prepare(`INSERT INTO marcus_action_recipes(receipt,position,recipe)
       SELECT ?,requested.key,json_object('id',recipes.id,'revision',revision,'title',title,
         'description',description,'servings',servings,'minutes',minutes,'category',category,
         'photo',photo,'source',source,'ingredients',json(ingredients),'instructions',json(instructions))
       ${source} WHERE EXISTS (SELECT 1 FROM marcus_actions WHERE receipt=?)`)
-            .bind(receipt, requested, receipt),
-          snapshots(db, receipt),
-        ],
-      })
-    : [...assets, db.prepare(`SELECT recipes.* ${source} ORDER BY requested.key`).bind(requested)];
-
-  const batch = yield* database(() => db.batch([...writes, ...result]));
+          .bind(receipt, requested, receipt),
+        snapshots(db, receipt),
+      ],
+    },
+    publish
+      ? []
+      : [...assets, db.prepare(`SELECT recipes.* ${source} ORDER BY requested.key`).bind(requested)],
+  );
 
   if (!batch[0].meta.changes) return yield* staleWrite();
   const rows = batch[batch.length - 1].results;

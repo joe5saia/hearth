@@ -154,11 +154,19 @@ export type Outcome = {
   readonly snapshots?: (receipt: string) => D1PreparedStatement[];
 };
 
+/** The first statement claims the key. Only its acknowledged insert proves publication. */
+export type Publication = {
+  readonly prepare: (outcome: Outcome) => {
+    receipt: D1PreparedStatement[];
+    snapshots: D1PreparedStatement[];
+  };
+  readonly settle: (outcome: "committed" | "refused" | "unresolved") => void;
+};
+
 /** Only ticket-authorized calls attach a durable receipt to the household transaction. */
-export const Publication = Context.Reference<((outcome: Outcome) => D1PreparedStatement[]) | undefined>(
-  "hearth/Publication",
-  { defaultValue: () => undefined },
-);
+export const Publication = Context.Reference<Publication | undefined>("hearth/Publication", {
+  defaultValue: () => undefined,
+});
 
 /** Publish immediately after the guarded statement, before any other writes can replace changes(). */
 export const commit = Effect.fn("storage.commit")(function* (
@@ -168,9 +176,14 @@ export const commit = Effect.fn("storage.commit")(function* (
   following: D1PreparedStatement[] = [],
 ) {
   const publish = yield* Publication;
-  const receipt = publish?.(outcome) ?? [];
-  const results = yield* database(() => db.batch([...writes, ...receipt, ...following]));
-  results.splice(writes.length, receipt.length);
+
+  if (!publish) return yield* database(() => db.batch([...writes, ...following]));
+
+  const { receipt, snapshots } = publish.prepare(outcome);
+  publish.settle("unresolved");
+  const results = yield* database(() => db.batch([...writes, ...receipt, ...snapshots, ...following]));
+  const [claim] = results.splice(writes.length, receipt.length);
+  publish.settle(claim.meta.changes ? "committed" : "refused");
 
   return results;
 });

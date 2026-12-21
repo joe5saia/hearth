@@ -679,7 +679,77 @@ const soup = {
   instructions: ["Simmer until soft."],
 };
 
-it.each(["audit rejected", "response lost"])("replays one Marcus commit after %s", async (failure) => {
+it.each(["stale count", "missing attachment target"])(
+  "replays a refused shopping change after a shopper restores the target: %s",
+  async (scenario) => {
+    const { token } = await login(marcusClient, ["support"]);
+
+    if (!token) throw new Error("No support token");
+    const db = await worker.getD1Database("DB", "mcp");
+    const messageId = randomUUID();
+    await site("joe", "/api/marcus/tickets", { ticketId: randomUUID(), messageId, text: "Adjust beans" });
+    const headers = { "Hearth-Ticket-Message": messageId, "Idempotency-Key": "beans" };
+    const target = { listId: "trip", groceryId: "beans" };
+    const count = scenario === "stale count";
+    const name = count ? "set_shopping_item" : "add_shopping_items";
+
+    const args = count
+      ? { ...target, expectedPackages: 3, packages: 2 }
+      : { listId: "trip", items: [{ groceryId: "beans", attachOnly: true, sources: [{ title: "Soup" }] }] };
+
+    const run = () => tool(token, name, args, headers);
+
+    await db.batch([
+      db.prepare("INSERT INTO shopping_lists(id,date) VALUES('trip','2033-06-11')"),
+      db.prepare(
+        "INSERT INTO groceries(id,name,url,aisle,quantity,unit,aliases) VALUES('beans','Beans','','',1,'can','[]')",
+      ),
+    ]);
+
+    if (count)
+      await db
+        .prepare("INSERT INTO shopping_list_items(list_id,grocery_id,packages) VALUES('trip','beans',5)")
+        .run();
+
+    const first = await run();
+    expect(first.isError).toBe(true);
+    expect(JSON.stringify(first.content)).toContain(count ? "amount changed" : "no longer on this list");
+
+    const receipts = await db
+      .prepare("SELECT count(*) AS n FROM mcp_idempotency WHERE result IS NOT NULL")
+      .first("n");
+
+    const otherKey = { ...headers, "Idempotency-Key": "another" };
+    expect(await tool(token, name, args, otherKey)).toEqual(first);
+
+    const changed = await rpc(
+      token,
+      "tools/call",
+      { name, arguments: { ...args, listId: "other" } },
+      otherKey,
+    );
+
+    await db
+      .prepare(`INSERT INTO shopping_list_items(list_id,grocery_id,packages) VALUES('trip','beans',3)
+      ON CONFLICT(list_id,grocery_id) DO UPDATE SET packages=3`)
+      .run();
+    const replay = await run();
+    const purchase = await db.prepare("SELECT packages,checked,sources FROM shopping_list_items").first();
+    const audits = await db.prepare("SELECT count(*) AS n FROM marcus_actions").first("n");
+
+    expect({ receipts, replay, changed: changed.status, purchase, audits }).toEqual({
+      receipts: 1,
+      replay: first,
+      changed: 422,
+      purchase: { packages: 3, checked: 0, sources: "[]" },
+      audits: 0,
+    });
+  },
+);
+
+const interruptions = ["audit rejected", "response lost", "catalog unavailable"];
+
+it.each(interruptions)("replays one Marcus commit after %s", async (failure) => {
   const db = await worker.getD1Database("DB", "mcp");
   const ticketId = randomUUID();
   const messageId = randomUUID();
@@ -745,7 +815,11 @@ it.each(["audit rejected", "response lost"])("replays one Marcus commit after %s
     });
   };
 
-  if (failure === "audit rejected") {
+  if (failure === "catalog unavailable") {
+    await db.prepare("ALTER TABLE groceries RENAME TO unavailable").run();
+    expect(await (await create(1)).json()).toMatchObject({ result: { isError: true } });
+    await db.prepare("ALTER TABLE unavailable RENAME TO groceries").run();
+  } else if (failure === "audit rejected") {
     await db
       .prepare(
         "CREATE TRIGGER reject_audit BEFORE INSERT ON marcus_actions BEGIN SELECT RAISE(ABORT,'reject audit'); END",

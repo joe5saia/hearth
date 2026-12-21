@@ -1,6 +1,6 @@
 import { Effect, Schema } from "effect";
 import { MatchReportSchema, RecipeId, type Recipe } from "./domain";
-import { database, decodeStored, Publication, StoredDataError } from "./storage";
+import { commit, database, decodeStored, Publication, StoredDataError } from "./storage";
 import { background, record } from "./observability";
 import { decodeRecipes } from "./recipes";
 import { decodeGroceries } from "./groceries";
@@ -202,7 +202,7 @@ export const matchGroceries = Effect.fn("matching.run")(function* (
       // Freeze timing at submission; each guarded miss adjusts the report in the same batch.
       result.report.totalMs = performance.now() - started;
 
-      const batch = publish({
+      const saved = yield* commit(db, [], {
         when: "1",
         data: "?",
         bindings: [JSON.stringify({ ok: true, report: result.report })],
@@ -223,8 +223,6 @@ export const matchGroceries = Effect.fn("matching.run")(function* (
             .bind(receipt),
         ],
       });
-
-      const saved = yield* database(() => db.batch(batch));
 
       const row = yield* decodeStored(Schema.Struct({ report: Schema.fromJsonString(MatchReportSchema) }))(
         saved[saved.length - 1].results[0],
