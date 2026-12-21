@@ -50,7 +50,9 @@ export const CookingDishDraftSchema = Schema.Struct({
 });
 
 const taskText = {
-  id: IdSchema.annotate({ description: "Stable task ID. Reuse it in later drafts to keep its progress." }),
+  id: IdSchema.annotate({
+    description: "Stable task ID. Reuse it only for the same dish to keep its progress.",
+  }),
   mealId: IdSchema,
   title: NameSchema,
   detail: Schema.String.check(Schema.isMaxLength(4000)).annotate({
@@ -1021,7 +1023,7 @@ export function adjustDay(
 
 /**
  * Why a new draft cannot replace the saved day as it stands: it would drop a step whose countdown is live, or
- * hand a task's check or countdown to another dish by reusing its ID. Each needs the cook's explicit answer
+ * hand a task's saved or in-flight progress to another dish. Each needs the cook's explicit answer
  * first: stop the timer, keep the step, or give the new task its own ID.
  */
 export function progressProblems(day: CookingDay, draft: CookingDayDraft): string[] {
@@ -1031,9 +1033,9 @@ export function progressProblems(day: CookingDay, draft: CookingDayDraft): strin
     const timer = task.kind === "step" ? task.timer : null;
     const kept = next.get(task.id);
 
-    if (kept && kept.mealId !== task.mealId && (task.done || timer))
+    if (kept && kept.mealId !== task.mealId)
       return [
-        `“${kept.title}” reuses the ID of “${task.title}”, which belongs to another dish and ${timer ? "has a timer" : "is checked off"}. Give it its own ID.`,
+        `“${kept.title}” reuses the ID of “${task.title}”, which belongs to another dish. Give it its own ID.`,
       ];
 
     if (timer && kept?.kind !== "step")

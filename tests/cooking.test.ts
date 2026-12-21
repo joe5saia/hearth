@@ -907,6 +907,53 @@ async function raceCover(
   return { db, winner, status: response.status, body, requestId };
 }
 
+it.each([{ type: "complete" }, { type: "delay", minutes: 5 }, { type: "startTimer" }])(
+  "keeps $type with its dish when another cook replaces an unchecked step before commit",
+  async (action) => {
+    const soup = await planMeal("soup", sunday, "Dinner", "Soup");
+    const eggs = await planMeal("eggs", sunday, "Dinner", "Eggs");
+
+    const draft = (mealId: string, revision: string, id: string, title: string) => ({
+      timeZone: "America/New_York",
+      groups: [{ id: "dinner", label: "Dinner", serveAt: 1110 }],
+      dishes: [{ mealId, revision, title: mealId, groupId: "dinner" }],
+      tasks: [step(id, title, 5, [], { mealId, startAt: 1080, timerMinutes: 5 })],
+    });
+
+    const day = await agenda("joe", "PUT", sunday, {
+      requestId: randomUUID(),
+      expectedRevision: null,
+      draft: draft("soup", soup, "cover", "Stir soup"),
+    });
+
+    const { db, winner, status } = await raceCover(action, async () => {
+      const replace = (id: string) => ({
+        requestId: randomUUID(),
+        expectedRevision: day.revision,
+        draft: draft("eggs", eggs, id, "Beat eggs"),
+      });
+
+      const response = await site("shannon", "PUT", `/api/cooking-days/${sunday}`, replace("cover"));
+      expect.soft(response.status).toBe(400);
+
+      if (response.ok) return agenda("shannon", "GET", sunday);
+      expect((await refusal(response)).error).toContain("its own ID");
+
+      // Two consecutive edits can still remove the ID and then introduce it again.
+      const removed = await agenda("shannon", "PUT", sunday, replace("beat"));
+
+      return agenda("shannon", "PUT", sunday, { ...replace("cover"), expectedRevision: removed.revision });
+    });
+
+    expect.soft(status).toBe(409);
+    expect.soft(await eventTypes()).toEqual(["schedule.changed", "schedule.changed", "schedule.changed"]);
+    expect
+      .soft(await db.prepare("SELECT count(*) AS timers FROM cooking_timers").first())
+      .toEqual({ timers: 0 });
+    expect(await agenda("joe", "GET", sunday)).toEqual(winner);
+  },
+);
+
 it("rejects a timer start when the step became prep before commit", async () => {
   const day = await setUpSalmon();
   const draft = salmonDraft(day.dishes[0].revision);

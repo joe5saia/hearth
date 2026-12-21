@@ -782,7 +782,9 @@ export const updateCookingTask = Effect.fn("cooking.updateTask")(function* (
   const request = yield* sent(requestId, input.actor, JSON.stringify(["task", date, taskId, action]));
   yield* expireCookingTimers(db, now);
 
-  // A concurrent change can void the state a guard was written against; read again and decide afresh.
+  // Separate edits can remove a task and introduce its ID again. Retry the state, never the target.
+  let mealId: string | undefined;
+
   for (let attempt = 0; attempt < 3; attempt++) {
     const { agenda, replayed } = yield* read(db, date, request);
 
@@ -799,12 +801,14 @@ export const updateCookingTask = Effect.fn("cooking.updateTask")(function* (
         message: "That step is no longer on this agenda. Refresh the agenda to see its current steps.",
       });
 
+    mealId ??= task.mealId;
+
+    if (mealId !== task.mealId) return yield* changedAgenda();
+
     const base = { dayId: day.id, eventId: `evt_${token()}`, request, taskId, occurredAt: now };
 
-    const taskGuard = (done: boolean) => ({
-      sql: `EXISTS (SELECT 1 FROM cooking_tasks WHERE day_id=d.id AND id=? AND done_at IS ${done ? "NOT NULL" : "NULL"})`,
-      binds: [taskId],
-    });
+    // Delays and no-ops guard the whole revision. Field-scoped actions check the dish at commit.
+    const target = `SELECT 1 FROM cooking_tasks WHERE day_id=d.id AND id=? AND json_extract(plan,'$.mealId')=?`;
 
     let statements: readonly D1PreparedStatement[];
 
@@ -821,7 +825,7 @@ export const updateCookingTask = Effect.fn("cooking.updateTask")(function* (
       statements = changeStatements(
         db,
         { ...base, type: done ? "task.completed" : "task.unchecked" },
-        taskGuard(!done),
+        { sql: `EXISTS (${target} AND done_at IS ${done ? "NULL" : "NOT NULL"})`, binds: [taskId, mealId] },
         (freshSql, id) => [
           db
             .prepare(`UPDATE cooking_tasks SET done_at=? WHERE day_id=? AND id=? AND ${freshSql}`)
@@ -858,11 +862,11 @@ export const updateCookingTask = Effect.fn("cooking.updateTask")(function* (
           db,
           { ...base, type: "timer.started", timerId: requestId, timerVersion: 1, endsAt },
           {
-            sql: `EXISTS (SELECT 1 FROM cooking_tasks WHERE day_id=d.id AND id=?
+            sql: `EXISTS (${target}
                     AND json_extract(plan,'$.kind')='step'
                     AND coalesce(?,json_extract(plan,'$.timerMinutes'))=?) AND NOT EXISTS (
                     SELECT 1 FROM cooking_timers WHERE day_id=d.id AND task_id=? AND status IN ('running','ended'))`,
-            binds: [taskId, action.minutes ?? null, minutes, taskId],
+            binds: [taskId, mealId, action.minutes ?? null, minutes, taskId],
           },
           (freshSql, id) => [
             db
