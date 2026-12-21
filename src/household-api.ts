@@ -16,6 +16,7 @@ import {
   ShoppingAdditionsInputSchema,
   ShoppingItemPatchSchema,
   ShoppingListInputSchema,
+  ShoppingListItemSchema,
   ShoppingListSchema,
   ShoppingPurchaseSchema,
   ShoppingRemovalSchema,
@@ -203,6 +204,7 @@ export const ImportedRecipeSchema = Schema.Struct({
 
 /** How each requested grocery fared; a conflict reports the row that was kept. */
 export const ShoppingAdditionResultSchema = Schema.Struct({
+  items: Schema.optionalKey(Schema.Array(ShoppingListItemSchema)),
   added: Schema.Array(GroceryId),
   updated: Schema.Array(GroceryId),
   unchanged: Schema.Array(GroceryId),
@@ -378,7 +380,10 @@ export class ShoppingGroup extends HttpApiGroup.make("shopping").add(
   HttpApiEndpoint.post("addShoppingItems", "/shopping-lists/:listId/items", {
     disableCodecs: true,
     params: { listId: Schema.String },
-    payload: Schema.Struct({ items: ShoppingAdditionsInputSchema }),
+    payload: Schema.Struct({
+      items: ShoppingAdditionsInputSchema,
+      includeItems: Schema.optionalKey(Schema.Boolean),
+    }),
     success: ShoppingAdditionResultSchema,
     error: errors,
   }).annotate(InvalidPayload, "Add between 1 and 500 groceries, each once, with whole package counts."),

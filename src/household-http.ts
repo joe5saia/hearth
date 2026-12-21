@@ -352,7 +352,11 @@ const ShoppingHandlers = HttpApiBuilder.group(HouseholdApi, "shopping", (handler
       guarded((db, revision) => deleteShoppingList(db, params.listId, revision)),
     )
     .handle("addShoppingItems", ({ params, payload }) =>
-      respond(Effect.flatMap(bindings, ({ db }) => addShoppingItems(db, params.listId, payload.items))),
+      respond(
+        Effect.flatMap(bindings, ({ db }) =>
+          addShoppingItems(db, params.listId, payload.items, payload.includeItems),
+        ),
+      ),
     )
     .handle("removeShoppingItems", ({ params, payload }) =>
       respond(

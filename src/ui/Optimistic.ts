@@ -1,4 +1,5 @@
 import { decideShoppingAddition, type Household, type ShoppingListItem } from "../domain";
+import type { ShoppingAdditionResultSchema } from "../household-api";
 import type { ShoppingEdit } from "./State";
 
 type ShoppingState = Pick<Household, "shoppingOrder" | "shoppingItems">;
@@ -8,7 +9,11 @@ const mergeSources = (a: ShoppingListItem["sources"], b: ShoppingListItem["sourc
   [...new Map([...a, ...b].map((source) => [JSON.stringify(source), source])).values()].slice(0, 50);
 
 /** Mirrors the server's list writes so optimistic rows match what the refresh will return. */
-export function applyShoppingEdit(state: ShoppingState, edit: typeof ShoppingEdit.Type): ShoppingState {
+export function applyShoppingEdit(
+  state: ShoppingState,
+  edit: typeof ShoppingEdit.Type,
+  receipt?: typeof ShoppingAdditionResultSchema.Type,
+): ShoppingState {
   if (edit.kind === "order") return { ...state, shoppingOrder: edit.order };
   const now = new Date().toISOString();
   const onList = (entry: ShoppingListItem) => entry.listId === edit.listId;
@@ -42,9 +47,32 @@ export function applyShoppingEdit(state: ShoppingState, edit: typeof ShoppingEdi
     };
 
   const items = [...state.shoppingItems];
+  const rows = new Map(receipt?.items?.map((row) => [row.groceryId, row]));
 
   for (const addition of edit.items) {
     const index = items.findIndex((entry) => onList(entry) && entry.groceryId === addition.groceryId);
+    const saved = rows.get(addition.groceryId);
+
+    if (saved) {
+      items[index < 0 ? items.length : index] = saved;
+      continue;
+    }
+
+    // Older Workers return only the purchase on conflict, never the rejected sources.
+    const kept = receipt?.conflicts.find((row) => row.groceryId === addition.groceryId);
+
+    if (kept) {
+      const prior = items[index];
+      items[index < 0 ? items.length : index] = {
+        ...kept,
+        listId: edit.listId,
+        sources: prior?.sources ?? [],
+        addedAt: prior?.addedAt ?? now,
+        checkedAt: kept.checked ? (prior?.checkedAt ?? now) : null,
+      };
+      continue;
+    }
+
     const decision = decideShoppingAddition(addition, items[index]);
     const sources = addition.sources ?? [];
 

@@ -401,6 +401,7 @@ export const addShoppingItems = Effect.fn("household.addShoppingItems")(function
   db: D1Database,
   listId: string,
   input: readonly ShoppingAddition[],
+  includeItems = false,
 ) {
   const additions = yield* validate(
     ShoppingAdditionsSchema,
@@ -426,7 +427,7 @@ export const addShoppingItems = Effect.fn("household.addShoppingItems")(function
   const bindings = chunks.map((_, i) => `(?${i + 2})`).join(",");
 
   // The receipt and the SQL guard see the same pre-write snapshot in this transaction.
-  const [known, list, before] = yield* database(() =>
+  const [known, list, before, , after] = yield* database(() =>
     db.batch([
       db.prepare("SELECT id FROM groceries WHERE id IN (SELECT value FROM json_each(?))").bind(ids),
       db.prepare("SELECT id FROM shopping_lists WHERE id=?").bind(listId),
@@ -467,6 +468,15 @@ export const addShoppingItems = Effect.fn("household.addShoppingItems")(function
             -- Keep the oldest 50 sources so the stored row stays readable.
             LIMIT 50))`)
         .bind(listId, ...chunks.map((items) => JSON.stringify(items))),
+      // A source-only merge can keep a count the client has never seen. Read it before another writer can act.
+      ...(includeItems
+        ? [
+            db
+              .prepare(`SELECT ${shoppingItemColumns} FROM shopping_list_items
+            WHERE list_id=? AND grocery_id IN (SELECT value FROM json_each(?))`)
+              .bind(listId, ids),
+          ]
+        : []),
     ]),
   );
 
@@ -510,7 +520,9 @@ export const addShoppingItems = Effect.fn("household.addShoppingItems")(function
     }
   }
 
-  return { added, updated, unchanged, conflicts };
+  const result = { added, updated, unchanged, conflicts };
+
+  return after ? { ...result, items: yield* decodeShoppingItems(after.results) } : result;
 });
 
 /** Changes checked state or package count for a grocery already on a list; never adds it. */

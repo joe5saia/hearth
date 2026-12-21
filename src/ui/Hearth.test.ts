@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { Schema } from "effect";
+import { AsyncResult } from "effect/reactivity";
 import { Component } from "effect/ui";
 import { Story } from "effect/ui/testing";
 
@@ -12,7 +13,8 @@ const { dispatch, Hearth, Measure } = await import("./Hearth");
 
 const { Arrive } = await import("./history");
 
-const { emptyHousehold, Job, Message, RecordSave, Refresh, Write } = await import("./Household");
+const { emptyHousehold, householdView, Job, Message, RecordSave, Refresh, Write } =
+  await import("./Household");
 
 const { Action } = await import("./State");
 
@@ -53,6 +55,64 @@ const receipt = (job: typeof Job.Type, outcome: "accepted" | "rejected") => ({
 });
 
 describe("Hearth", () => {
+  it("shows a mixed receipt over an older read, beneath later edits, until a covering read", () => {
+    const beans = GroceryId.make("beans"),
+      oil = GroceryId.make("oil");
+
+    const prior = {
+      listId: list.id,
+      groceryId: beans,
+      packages: 3,
+      checked: 0 as const,
+      checkedAt: null,
+      addedAt: "before",
+      sources: [],
+    };
+
+    const sources = [{ title: "Stew" }];
+    const snapshot = { ...data, shoppingLists: [list], shoppingItems: [prior] };
+    const s = start().loaded("household", { data: snapshot, through: 0 }).resolve(Measure, undefined);
+    s.send(
+      dispatch(
+        Action.AddedFromMeals({
+          list,
+          additions: [
+            { groceryId: beans, packages: 2, replace: true, expectedPurchase: prior, sources },
+            { groceryId: oil, sources },
+          ],
+        }),
+      ),
+    )
+      .keepPending(Write)
+      .resolve(Measure, undefined);
+    const [job] = jobs(s);
+    const kept = { ...prior, packages: 5 };
+    const inserted = { ...prior, groceryId: oil, packages: 1, sources, addedAt: "after" };
+
+    const additions = {
+      added: [oil],
+      updated: [],
+      unchanged: [],
+      conflicts: [kept],
+      items: [kept, inserted],
+    };
+
+    const answer = { ...receipt(job, "accepted"), additions };
+    const pending = [{ job, receipt: answer }];
+    const stale = AsyncResult.success({ data: snapshot, through: 0 });
+    expect(householdView(stale, pending).shoppingItems).toEqual([kept, inserted]);
+    s.send(dispatch(Action.ToggledChecked({ id: beans })));
+    const later = [...pending, { job: jobs(s)[1] }];
+    expect(householdView(stale, later).shoppingItems[0]).toMatchObject({ packages: 5, checked: 1 });
+
+    const fresh = AsyncResult.success({
+      data: { ...snapshot, shoppingItems: [{ ...prior, packages: 7 }] },
+      through: 1,
+    });
+
+    expect(householdView(fresh, later).shoppingItems).toMatchObject([{ packages: 7, checked: 1 }]);
+  });
+
   it("reports only the matching operation, even for reversed, duplicate and unrelated receipts", () => {
     const s = start();
 

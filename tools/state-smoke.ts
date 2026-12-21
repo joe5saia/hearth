@@ -85,6 +85,57 @@ try {
       await run(); count++; console.log(`PASS ${profile}: ${name}`);
     };
     try {
+      await check("mixed receipt survives a failed refresh and Retry only reads", async () => {
+        const path = `shopping-lists/${ids.list}/items`;
+        const beans = crypto.randomUUID(), oil = crypto.randomUUID(), dinner = crypto.randomUUID();
+        const requests: string[] = [];
+        const observe = (request: Playwright.Request) => {
+          if (request.url().endsWith(`/api/${path}`) || request.url().endsWith("/api/household")) requests.push(request.method());
+        };
+        try {
+          for (const [id, name] of [[beans, "Beans"], [oil, "Oil"]])
+            await write("groceries", "PUT", { id, name, quantity: 1, unit: "kg", aisle: "State smoke", url: "", aliases: [], expectedRevision: null });
+          await write("recipes", "PUT", { id: dinner, title: "Bean stew", servings: 2, minutes: 15, category: "State smoke collection", description: "", photo: "", source: "", instructions: ["Cook."], ingredients: [
+            { name: "Beans", groceryItemId: beans, quantity: 2, unit: "kg" }, { name: "Oil", groceryItemId: oil, quantity: 1, unit: "kg" },
+          ], expectedRevision: null });
+          await write(path, "POST", { items: [{ groceryId: beans, packages: 3 }] });
+          await open(b, `#/shopping?list=${ids.list}&view=shopping-recipes`);
+          const dialog = b.locator(".modal[data-open]");
+          await dialog.getByRole("checkbox", { name: /Bean stew/ }).check();
+          await dialog.getByRole("button", { name: "Review items" }).click();
+          const row = dialog.locator(".shopping-review-item").filter({ hasText: "Beans" });
+          await row.getByRole("checkbox").check();
+          await expect(row.getByRole("spinbutton")).toHaveValue("2");
+          await write(`${path}/${beans}`, "PATCH", { packages: 5 });
+          b.on("request", observe);
+          await b.route("**/api/household", route => route.abort(), { times: 1 });
+          await submit(b, "Add 2 items", path, 200);
+          const retry = b.getByRole("button", { name: "Retry", exact: true });
+          await expect(retry).toBeVisible();
+          const amount = b.getByLabel("Edit amount for Beans", { exact: true });
+          const sources = b.locator(".item-info").filter({ hasText: "Beans" }).locator(".purchase-sources");
+          const saved = (await household()).shoppingItems.find(item => item.groceryId === beans);
+          console.log(`mixed: stored=${saved?.packages} displayed=${await amount.innerText()} rejectedSources=${await sources.count()} requests=${requests}`);
+          assert.equal(saved?.packages, 5);
+          assert.deepEqual(saved.sources, []);
+          await expect(b.locator(".item-info").filter({ hasText: "Oil" })).toContainText("Bean stew");
+          await expect(amount).toContainText("5 ×");
+          await expect(sources).toHaveCount(0);
+          await b.screenshot({ path: `${artifacts}/mixed-${profile}.png` });
+          await retry.click();
+          await expect(retry).toHaveCount(0);
+          await expect(amount).toContainText("5 ×");
+          assert.deepEqual(requests, ["POST", "GET", "GET"]);
+          console.log(`mixed retry: requests=${requests}`);
+        } finally {
+          b.off("request", observe);
+          await write(path, "DELETE", { groceryIds: [beans, oil] });
+          for (const [resource, id] of [["recipes", dinner], ["groceries", beans], ["groceries", oil]] as const) {
+            const entry = (await household())[resource].find(item => item.id === id);
+            if (entry) await write(`${resource}/${id}`, "DELETE", { expectedRevision: entry.revision });
+          }
+        }
+      });
       await check("a list missing its revision cannot become a create after deletion", async () => {
         const list = (await household()).shoppingLists.find(row => row.id === ids.list);
         assert(list);

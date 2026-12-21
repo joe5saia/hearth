@@ -154,8 +154,9 @@ export function householdView(
   const { data, through } = snapshot;
   let shopping: Pick<typeof data, "shoppingOrder" | "shoppingItems"> = data;
 
-  for (const { job } of pending) {
-    if (job.sequence > through && "edit" in job) shopping = applyShoppingEdit(shopping, job.edit);
+  for (const { job, receipt } of pending) {
+    if (job.sequence > through && "edit" in job)
+      shopping = applyShoppingEdit(shopping, job.edit, receipt?.additions);
   }
 
   return shopping === data ? data : { ...data, ...shopping };
@@ -314,7 +315,7 @@ function requestFor(job: typeof Job.Type) {
           toast: "",
           call: (h: Client) =>
             Effect.map(
-              h.shopping.addShoppingItems({ params, payload: { items: edit.items } }),
+              h.shopping.addShoppingItems({ params, payload: { items: edit.items, includeItems: true } }),
               (additions) => ({ additions }),
             ),
         };
