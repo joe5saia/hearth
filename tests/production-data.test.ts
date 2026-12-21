@@ -9,7 +9,7 @@ import { Effect, Schema } from "effect";
 import { z } from "zod";
 import { HouseholdSchema } from "../src/domain";
 import { recipeMcp } from "../src/mcp";
-import { addTicketMessage } from "../src/tickets";
+import { writeTicketMessage } from "../src/tickets";
 import { seedSql } from "../tools/production-data";
 
 let deliveryScript: string;
@@ -172,11 +172,17 @@ it.each(["new seed", "existing copy", "withdrawn destinations"])(
 
       if (scenario === "existing copy") await apply(upgrade);
 
-      const detail = await Effect.runPromise(
-        addTicketMessage(db, { id: "a", name: "Alex" }, ticket, {
-          messageId: randomUUID(),
-          text: "Follow-up",
-        }),
+      const { ticket: detail } = await Effect.runPromise(
+        writeTicketMessage(
+          db,
+          { id: "a", name: "Alex" },
+          {
+            kind: "reply",
+            ticketId: ticket,
+            messageId: randomUUID(),
+            text: "Follow-up",
+          },
+        ),
       );
 
       expect(detail.messages.map((m) => m.text)).toEqual(["Dinner", "Follow-up"]);

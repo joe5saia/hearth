@@ -46,7 +46,7 @@ import { matchGroceries, matchNewRecipes, type AiUnavailable } from "./matching-
 import { background, CurrentObservation, record, type Observation } from "./observability";
 import { deleteRecipe, hasStoredSections, importRecipeDraft, saveRecipe } from "./recipes";
 import { Conflict, requireRevision, type HouseholdError } from "./storage";
-import { addTicketMessage, getTicket, listTickets, openTicket, type TicketAuthor as Author } from "./tickets";
+import { getTicket, listTickets, writeTicketMessage, type TicketAuthor as Author } from "./tickets";
 
 /** Current bindings and verified caller for one website request; never retained across requests. */
 export type WebsiteBindings = {
@@ -392,29 +392,25 @@ const announce = Effect.flatMap(bindings, ({ ctx, db, events }) =>
   background(ctx, deliverEvents({ ...events, DB: db })),
 );
 
+const sendMessage = (input: Parameters<typeof writeTicketMessage>[2]) =>
+  Effect.gen(function* () {
+    const { db } = yield* bindings;
+    const { ticket, queued } = yield* writeTicketMessage(db, yield* TicketAuthor, input);
+
+    if (queued) yield* announce;
+
+    return ticket;
+  }).pipe(respond);
+
 const MarcusHandlers = HttpApiBuilder.group(HouseholdApi, "marcus", (handlers) =>
   handlers
     .handle("listTickets", () => respond(Effect.flatMap(bindings, ({ db }) => listTickets(db))))
     .handle("getTicket", ({ params }) =>
       respond(Effect.flatMap(bindings, ({ db }) => getTicket(db, params.ticketId))),
     )
-    .handle("openTicket", ({ payload }) =>
-      Effect.gen(function* () {
-        const { db } = yield* bindings;
-        const ticket = yield* openTicket(db, yield* TicketAuthor, payload);
-        yield* announce;
-
-        return ticket;
-      }).pipe(respond),
-    )
+    .handle("openTicket", ({ payload }) => sendMessage({ ...payload, kind: "open" }))
     .handle("addTicketMessage", ({ params, payload }) =>
-      Effect.gen(function* () {
-        const { db } = yield* bindings;
-        const ticket = yield* addTicketMessage(db, yield* TicketAuthor, params.ticketId, payload);
-        yield* announce;
-
-        return ticket;
-      }).pipe(respond),
+      sendMessage({ ...payload, kind: "reply", ticketId: params.ticketId }),
     ),
 );
 

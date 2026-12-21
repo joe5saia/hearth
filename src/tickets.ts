@@ -44,6 +44,8 @@ const decodeTickets = decodeStored(Schema.Array(TicketRow));
 
 const decodeMessages = decodeStored(Schema.Array(MessageRow));
 
+const decodeMessageOwner = decodeStored(Schema.Struct({ ticket_id: Schema.String }));
+
 const decodeChanges = decodeStored(Schema.Array(ChangeRow));
 
 const decodeSummaries = decodeStored(Schema.Array(TicketSummarySchema));
@@ -61,36 +63,6 @@ const summary = (row: typeof TicketRow.Type) => ({
 
 const now = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
 
-/**
- * Inserts one human message with the next household-wide seq, and one outbox row for every unexpired
- * webhook subscription, in the caller's batch. A repeated message ID inserts nothing.
- */
-const humanMessage = (
-  db: D1Database,
-  ticketId: string,
-  messageId: string,
-  author: TicketAuthor,
-  text: string,
-) => [
-  db
-    .prepare(
-      `INSERT INTO marcus_messages(id,ticket_id,seq,author_id,author_name,text)
-       SELECT ?1,?2,(SELECT COALESCE(MAX(seq),0)+1 FROM marcus_messages),?3,?4,?5
-       WHERE NOT EXISTS (SELECT 1 FROM marcus_messages WHERE id=?1)`,
-    )
-    .bind(messageId, ticketId, author.id, author.name, text),
-  // Only the row inserted by this batch matches seq=MAX(seq) with this ID; a repeat finds its old seq
-  // already behind other subscribers' rows and INSERT OR IGNORE keeps the original outbox state.
-  db
-    .prepare(
-      `INSERT OR IGNORE INTO event_outbox(subscription_id,seq,webhook_id)
-       SELECT s.id, m.seq, 'msg_' || lower(hex(randomblob(16)))
-       FROM event_subscriptions s JOIN marcus_messages m ON m.id=?1
-       WHERE s.name='support.message' AND s.expires_at > ?2`,
-    )
-    .bind(messageId, Date.now()),
-];
-
 /** Title shown in the household list: the first line of the opening message, shortened. */
 const titleOf = (text: string) => {
   const line = text.trim().split("\n")[0].trim();
@@ -98,73 +70,80 @@ const titleOf = (text: string) => {
   return line.length > 80 ? `${line.slice(0, 79)}…` : line;
 };
 
-/** Opens a ticket with its first message; resending the same IDs returns the stored ticket unchanged. */
-export const openTicket = Effect.fn("tickets.openTicket")(function* (
+/** Only a newly inserted household message can hand a ticket to Marcus or queue notifications. */
+export const writeTicketMessage = Effect.fn("tickets.writeTicketMessage")(function* (
   db: D1Database,
   author: TicketAuthor,
-  input: typeof NewTicketSchema.Type,
+  input:
+    | ({ kind: "open" } & typeof NewTicketSchema.Type)
+    | ({ kind: "reply"; ticketId: string } & typeof NewTicketMessageSchema.Type),
 ) {
-  const existing = yield* database(() =>
-    db.prepare("SELECT ticket_id FROM marcus_messages WHERE id=?").bind(input.messageId).first(),
-  );
+  const { ticketId, messageId, text } = input;
 
-  if (existing && existing.ticket_id !== input.ticketId)
-    return yield* new Conflict({ message: "This message already belongs to another conversation." });
+  const statements: D1PreparedStatement[] = [];
 
-  yield* database(() =>
-    db.batch([
+  // If another opening claimed this message, do not leave behind an empty ticket.
+  if (input.kind === "open") {
+    statements.push(
       db
         .prepare(
-          `INSERT OR IGNORE INTO marcus_tickets(id,title,opened_by,opened_by_name,resource) VALUES(?,?,?,?,?)`,
+          `INSERT INTO marcus_tickets(id,title,opened_by,opened_by_name,resource)
+           SELECT ?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM marcus_messages WHERE id=?)
+           ON CONFLICT(id) DO NOTHING`,
         )
         .bind(
-          input.ticketId,
-          titleOf(input.text),
+          ticketId,
+          titleOf(text),
           author.id,
           author.name,
           input.resource ? JSON.stringify(input.resource) : null,
+          messageId,
         ),
-      ...humanMessage(db, input.ticketId, input.messageId, author, input.text),
-    ]),
-  );
-
-  return yield* getTicket(db, input.ticketId);
-});
-
-/** Adds a household member's message and hands the ticket back to Marcus; a repeated message ID changes nothing. */
-export const addTicketMessage = Effect.fn("tickets.addTicketMessage")(function* (
-  db: D1Database,
-  author: TicketAuthor,
-  ticketId: string,
-  input: typeof NewTicketMessageSchema.Type,
-) {
-  const existing = yield* database(() =>
-    db.prepare("SELECT ticket_id FROM marcus_messages WHERE id=?").bind(input.messageId).first(),
-  );
-
-  if (existing) {
-    if (existing.ticket_id !== ticketId)
-      return yield* new Conflict({ message: "This message already belongs to another conversation." });
-
-    return yield* getTicket(db, ticketId);
+    );
   }
 
-  const ticket = yield* database(() =>
-    db.prepare("SELECT 1 FROM marcus_tickets WHERE id=?").bind(ticketId).first(),
+  statements.push(
+    db
+      .prepare(
+        `INSERT INTO marcus_messages(id,ticket_id,seq,author_id,author_name,text)
+         SELECT ?,id,(SELECT COALESCE(MAX(seq),0)+1 FROM marcus_messages),?,?,?
+         FROM marcus_tickets WHERE id=? ON CONFLICT(id) DO NOTHING`,
+      )
+      .bind(messageId, author.id, author.name, text, ticketId),
   );
 
-  if (!ticket) return yield* new NotFound({ message: "That conversation couldn’t be found." });
-
-  yield* database(() =>
-    db.batch([
-      ...humanMessage(db, ticketId, input.messageId, author, input.text),
+  // changes() counts the preceding statement. The reply update carries the insert's one-or-zero
+  // result forward because every inserted message has exactly one ticket. Queue notifications last.
+  if (input.kind === "reply") {
+    statements.push(
       db
-        .prepare(`UPDATE marcus_tickets SET status='sent', status_line='', updated_at=${now} WHERE id=?`)
+        .prepare(`UPDATE marcus_tickets SET status='sent', status_line='', updated_at=${now}
+                  WHERE id=? AND changes()=1`)
         .bind(ticketId),
-    ]),
+    );
+  }
+
+  statements.push(
+    db
+      .prepare(
+        `INSERT INTO event_outbox(subscription_id,seq,webhook_id)
+         SELECT s.id, m.seq, 'msg_' || lower(hex(randomblob(16)))
+         FROM event_subscriptions s JOIN marcus_messages m ON m.id=?
+         WHERE changes()=1 AND s.name='support.message' AND s.expires_at > ?`,
+      )
+      .bind(messageId, Date.now()),
+    db.prepare("SELECT ticket_id FROM marcus_messages WHERE id=?").bind(messageId),
   );
 
-  return yield* getTicket(db, ticketId);
+  // Both paths have two writes before the outbox. Check ownership at commit, not in a preflight read.
+  const [, , outbox, owner] = yield* database(() => db.batch(statements));
+
+  if (!owner.results.length) return yield* new NotFound({ message: "That conversation couldn’t be found." });
+
+  if ((yield* decodeMessageOwner(owner.results[0])).ticket_id !== ticketId)
+    return yield* new Conflict({ message: "This message already belongs to another conversation." });
+
+  return { ticket: yield* getTicket(db, ticketId), queued: outbox.meta.changes > 0 };
 });
 
 /** Lists every household ticket, most recently active first. */
