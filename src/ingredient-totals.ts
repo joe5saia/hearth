@@ -57,7 +57,7 @@ export function ingredientTotals(chosen: readonly ResolvedRecipe[]) {
     GroceryId,
     {
       item: GroceryItem;
-      amounts: Map<Unit, { quantity: number; unit: Unit }>;
+      amounts: Map<Unit, { quantity: number; correction: number; unit: Unit }>;
       sources: Set<ShoppingSource>;
     }
   >();
@@ -69,16 +69,21 @@ export function ingredientTotals(chosen: readonly ResolvedRecipe[]) {
     for (const { item, quantity, unit } of linked) {
       const row = rows.get(item.id) ?? {
         item,
-        amounts: new Map<Unit, { quantity: number; unit: Unit }>(),
+        amounts: new Map<Unit, { quantity: number; correction: number; unit: Unit }>(),
         sources: new Set<ShoppingSource>(),
       };
 
       const { base, factor } = conversion(unit);
       const amount = row.amounts.get(base);
+      // Kahan summation carries each addition's rounding error into the next line in this dimension.
+      const previous = amount?.quantity ?? 0;
+      const increment = quantity * factor - (amount?.correction ?? 0);
+      const total = previous + increment;
       // Among recipe units in one dimension, keep the first US customary unit over metric.
       const metric = (unit: Unit) => ["g", "kg", "ml", "l"].includes(unit);
       row.amounts.set(base, {
-        quantity: (amount?.quantity ?? 0) + quantity * factor,
+        quantity: total,
+        correction: total - previous - increment,
         unit: !amount || (metric(amount.unit) && !metric(unit)) ? unit : amount.unit,
       });
       row.sources.add(source);

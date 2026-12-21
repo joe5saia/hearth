@@ -7,10 +7,13 @@ import {
   displayAmount,
   GroceryId,
   PackageCountSchema,
+  projectShoppingSources,
   samePurchase,
   type ShoppingAddition,
+  ShoppingAdditionsSchema,
   ShoppingListSchema,
   ShoppingPurchaseSchema,
+  shoppingSourceLimit,
   weekStart,
 } from "../../domain";
 import { ingredientResolver, ingredientTotals } from "../../ingredient-totals";
@@ -73,6 +76,78 @@ function reconcile(
   }
 
   return next;
+}
+
+// Build the exact batch the button will send. Matching purchases can gain sources, never a new count.
+function projectPurchases(
+  linked: ReturnType<typeof ingredientTotals>,
+  entries: ReturnType<typeof purchases>,
+  choices: ReadonlyMap<GroceryId, typeof Choice.Type>,
+  excluded: ReadonlySet<GroceryId>,
+) {
+  const current = reconcile(choices, entries);
+  const approval = (id: GroceryId) => current.get(id)?.purchase ?? undefined;
+
+  const countFor = (row: (typeof linked)[number]) =>
+    current.get(row.item.id)?.value ??
+    (row.packages === null ? (entries.get(row.item.id)?.packages.toString() ?? "") : String(row.packages));
+
+  const missing: typeof linked = [];
+  const conflicts: typeof linked = [];
+  const same: typeof linked = [];
+
+  for (const row of linked) {
+    const decision = decideShoppingAddition(
+      { groceryId: row.item.id, packages: row.packages ?? undefined },
+      entries.get(row.item.id),
+    );
+
+    if (decision.kind === "insert") missing.push(row);
+    else if (decision.kind === "conflict" || approval(row.item.id)) conflicts.push(row);
+    else same.push(row);
+  }
+
+  const toAdd = [
+    ...missing.filter(
+      (row) => !excluded.has(row.item.id) && !(countFor(row).trim() && Number(countFor(row)) === 0),
+    ),
+    ...conflicts.filter((row) => approval(row.item.id)),
+  ];
+
+  const invalidCounts = new Set<GroceryId>();
+  const limited: string[] = [];
+
+  const sourcesFor = ({ item, sources }: (typeof linked)[number]) => {
+    const projection = projectShoppingSources(entries.get(item.id)?.sources ?? [], sources);
+
+    if (projection.limited) limited.push(item.name);
+
+    return projection.incoming;
+  };
+
+  const batch: ShoppingAddition[] = [
+    ...toAdd.map((row) => {
+      const groceryId = row.item.id;
+      const packages = Number(countFor(row));
+      const expectedPurchase = approval(groceryId);
+
+      if (!Schema.is(PackageCountSchema)(packages)) invalidCounts.add(groceryId);
+
+      return {
+        groceryId,
+        packages,
+        sources: sourcesFor(row),
+        checked: 0 as const,
+        replace: !!expectedPurchase,
+        expectedPurchase,
+      };
+    }),
+    ...same.map((row) => ({ groceryId: row.item.id, sources: sourcesFor(row), attachOnly: true as const })),
+  ];
+
+  const additions = Schema.is(ShoppingAdditionsSchema)(batch) ? batch : undefined;
+
+  return { missing, conflicts, same, toAdd, countFor, approval, invalidCounts, limited, additions };
 }
 
 const Form = Html.component({
@@ -170,48 +245,10 @@ const Form = Html.component({
     const chosen = options.filter((option) => selected.has(option.key));
     const linked = ingredientTotals(chosen);
 
-    type Row = (typeof linked)[number];
-
     const entries = purchases(h.props);
-    const current = reconcile(choices, entries);
-    const approval = (id: GroceryId) => current.get(id)?.purchase ?? undefined;
 
-    const countFor = (row: Row) =>
-      current.get(row.item.id)?.value ??
-      (row.packages === null ? (entries.get(row.item.id)?.packages.toString() ?? "") : String(row.packages));
-
-    const missing: Row[] = [];
-    const conflicts: Row[] = [];
-    const same: Row[] = [];
-
-    for (const row of linked) {
-      const entry = entries.get(row.item.id);
-
-      const decision = decideShoppingAddition(
-        { groceryId: row.item.id, packages: row.packages ?? undefined },
-        entry,
-      );
-
-      if (decision.kind === "insert") missing.push(row);
-      else if (decision.kind === "conflict" || approval(row.item.id)) conflicts.push(row);
-      else same.push(row);
-    }
-
-    const toAdd = [
-      ...missing.filter(
-        (row) => !excluded.has(row.item.id) && !(countFor(row).trim() && Number(countFor(row)) === 0),
-      ),
-      ...conflicts.filter((row) => approval(row.item.id)),
-    ].map((row) => ({
-      id: row.item.id,
-      packages: Number(countFor(row)),
-      sources: row.sources,
-      expectedPurchase: approval(row.item.id),
-    }));
-
-    const invalidCounts = new Set(
-      toAdd.flatMap(({ id, packages }) => (Schema.is(PackageCountSchema)(packages) ? [] : [id])),
-    );
+    const { missing, conflicts, same, toAdd, countFor, approval, invalidCounts, limited, additions } =
+      projectPurchases(linked, entries, choices, excluded);
 
     const needsLinking = chosen.filter((option) => option.unlinked > 0);
     const unlinked = needsLinking.reduce((sum, option) => sum + option.unlinked, 0);
@@ -231,7 +268,9 @@ const Form = Html.component({
             ? "Select at least one item with a quantity greater than zero to add."
             : invalidCounts.size
               ? "Enter a whole-number quantity from 1 to 1,000,000 for each highlighted item, or unselect it. Use 0 to skip an item."
-              : ""
+              : !additions
+                ? "Review up to 500 groceries at a time. Go back and select fewer recipes."
+                : ""
           : !selected.size
             ? "Select at least one recipe to review its items."
             : !linked.length
@@ -243,23 +282,10 @@ const Form = Html.component({
 
       if (!reviewing) return Message.ChangedStep({ reviewing: true });
 
-      // Only explicitly selected conflicts are reset. Matching rows gain sources without changing counts.
-      const additions: ShoppingAddition[] = [
-        ...toAdd.map(({ id, packages, sources, expectedPurchase }) => ({
-          groceryId: id,
-          packages,
-          sources,
-          checked: 0 as const,
-          replace: !!expectedPurchase,
-          expectedPurchase,
-        })),
-        ...same.map(({ item, sources }) => ({ groceryId: item.id, sources, attachOnly: true as const })),
-      ];
-
-      return Message.Submitted({ action: Action.AddedFromMeals({ list, additions }) });
+      if (additions) return Message.Submitted({ action: Action.AddedFromMeals({ list, additions }) });
     };
 
-    const reviewItem = (row: Row) => {
+    const reviewItem = (row: (typeof linked)[number]) => {
       const { item } = row;
       const entry = entries.get(item.id);
       const checked = entry ? !!approval(item.id) : !excluded.has(item.id);
@@ -463,6 +489,13 @@ const Form = Html.component({
                   same.length,
                   " already on this list with the same count. Untick anything you already have at home.",
                 ),
+              reviewing &&
+                limited.length > 0 &&
+                h.p
+                  .class("muted")
+                  .children(
+                    `${limited.join(", ")}: Totals include every recipe. The list can show only ${shoppingSourceLimit} sources per item and keeps existing sources first.`,
+                  ),
               unlinked > 0 &&
                 textRuns(
                   h.p.class("muted"),

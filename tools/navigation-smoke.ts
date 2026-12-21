@@ -509,6 +509,76 @@ try {
           await expect(page.locator(".toast")).toContainText("1 conflict");
         } finally { await api(path, "DELETE", { groceryIds: [grocery.id] }); }
       });
+      await check("review counts every occurrence at the package boundary", async () => {
+        const spice = { ...grocery, id: id(), name: "Paprika", quantity: 15.54, aliases: [] };
+        const line = { name: spice.name, groceryItemId: spice.id, quantity: 0.21, unit: "g" };
+        const blend = { ...recipe, id: id(), title: "Spice blend", ingredients: Array.from({ length: 74 }, () => line) };
+        const extra = { ...blend, id: id(), title: "Extra spice", ingredients: [{ ...line, quantity: 0.00001 }] };
+        try {
+          await api("groceries", "PUT", spice);
+          for (const entry of [blend, extra]) await api("recipes", "PUT", entry);
+          await open(`#/shopping?list=${list.id}&view=shopping-recipes`);
+          const count = dialog().getByLabel("Packages to buy for Paprika");
+          await dialog().getByRole("checkbox", { name: /Spice blend/ }).check();
+          await dialog().getByRole("button", { name: "Review items" }).click();
+          const exact = await count.inputValue();
+          await dialog().getByRole("button", { name: "Back", exact: true }).click();
+          await dialog().getByRole("checkbox", { name: /Extra spice/ }).check();
+          await dialog().getByRole("button", { name: "Review items" }).click();
+          const excess = await count.inputValue();
+          console.log(`74 × 0.21 g: exact=${exact} excess=${excess}`);
+          assert.deepEqual([exact, excess], ["1", "2"]);
+        } finally {
+          for (const entry of [blend, extra]) await api(`recipes/${entry.id}`, "DELETE");
+          await api(`groceries/${spice.id}`, "DELETE");
+        }
+      });
+      await check("review explains source capacity before adding 51 recipes", async () => {
+        const rice = { ...grocery, id: id(), name: "Wild rice", aliases: [] }, flour = { ...rice, id: id(), name: "Rice flour" };
+        const ingredients = [rice, flour].map(product => ({ name: product.name, groceryItemId: product.id, quantity: 500, unit: "g" }));
+        const dishes = Array.from({ length: 51 }, (_, i) => ({ ...recipe, id: id(), title: `Rice bowl ${i + 1}`, ingredients }));
+        const path = `shopping-lists/${list.id}/items`;
+        const saved = async () => listItems(Schema.decodeUnknownSync(HouseholdSchema)(await (await fetch(`${root}/api/household`)).json()));
+        try {
+          for (const product of [rice, flour]) await api("groceries", "PUT", product);
+          for (const entry of dishes) await api("recipes", "PUT", entry);
+          await api(path, "POST", { items: [{ groceryId: flour.id, packages: 51, sources: [{ title: "Earlier dinner" }] }] });
+          await open(`#/shopping?list=${list.id}&view=shopping-recipes`);
+          const boxes = dialog().getByRole("checkbox", { name: /^Rice bowl / });
+          for (let index = 0; index < 50; index++) await boxes.nth(index).check();
+          const count = dialog().getByLabel("Packages to buy for Wild rice");
+          const preview = dialog().locator(".shopping-recipe-preview");
+          await dialog().getByRole("button", { name: "Review items" }).click();
+          await expect(count).toHaveValue("50");
+          await expect(preview).not.toContainText("50 sources");
+          await dialog().getByRole("button", { name: "Back", exact: true }).click();
+          await boxes.nth(50).check();
+          await dialog().getByRole("button", { name: "Review items" }).click();
+          await expect(count).toHaveValue("51");
+          const warned = (await preview.innerText()).includes("50 sources");
+          console.log(`50 → 51 recipes: packages=${await count.inputValue()} warned=${warned}`);
+          assert(warned, "Explain the 50 sources limit before submitting");
+          await preview.scrollIntoViewIfNeeded();
+          await shot("source-limit");
+          assert(!(await saved()).some(row => row.groceryId === rice.id));
+          await dialog().getByRole("button", { name: "Add 1 item" }).click();
+          await expect(dialog()).toHaveCount(0);
+          const rows = await saved();
+          for (const product of [rice, flour]) {
+            const row = rows.find(item => item.groceryId === product.id);
+            assert(row);
+            console.log(`${product.name}: packages=${row.packages} sources=${row.sources.length} prior=${row.sources.some(source => source.title === "Earlier dinner")}`);
+            assert.equal(row.packages, 51);
+            assert.equal(row.sources.length, 50);
+            assert.equal(new Set(row.sources.map(source => source.title)).size, 50);
+            assert.equal(row.sources.some(source => source.title === "Earlier dinner"), product === flour);
+          }
+        } finally {
+          await api(path, "DELETE", { groceryIds: [rice.id, flour.id] });
+          for (const entry of dishes) await api(`recipes/${entry.id}`, "DELETE");
+          for (const product of [rice, flour]) await api(`groceries/${product.id}`, "DELETE");
+        }
+      });
       await check("recipe review normalizes totals, retains pantry edits and preserves an intervening client's count", async () => {
         const prototypeId = ["__proto__", "constructor", "toString"].find(candidate => !original.groceries.some(item => item.id === candidate));
         assert(prototypeId, "An unused prototype-key ID is needed for the disposable grocery fixture");

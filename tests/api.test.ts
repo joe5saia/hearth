@@ -3960,7 +3960,12 @@ describe("real Worker with disposable SQLite D1", () => {
       Array.from({ length: 30 }, (_, index) => ({ title: `Meal ${from + index}` }));
 
     expect((await add([{ groceryId: "f", sources: meals(0), replace: true }])).status).toBe(200);
-    expect((await add([{ groceryId: "f", sources: meals(30), replace: true }])).status).toBe(200);
+    const incoming = [meals(30)[0], ...meals(30)];
+    expect((await add([{ groceryId: "f", sources: incoming, replace: true }])).status).toBe(200);
+    expect((await rows()).f?.sources).toEqual([...meals(0), ...meals(30).slice(0, 20)]);
+    expect((await add([{ groceryId: "f", sources: [...meals(0), ...meals(30).slice(0, 21)] }])).status).toBe(
+      400,
+    );
     expect((await rows()).f?.sources).toEqual([...meals(0), ...meals(30).slice(0, 20)]);
     expect((await worker.dispatchFetch("http://localhost/api/household")).status).toBe(200);
   });

@@ -13,6 +13,8 @@ import {
   ShoppingPurchaseSchema,
   ShoppingAdditionsSchema,
   decideShoppingAddition,
+  projectShoppingSources,
+  shoppingSourceLimit,
   ShoppingItemPatchSchema,
   ShoppingOrderSchema,
   DateSchema,
@@ -431,10 +433,14 @@ export const addShoppingItems = Effect.fn("household.addShoppingItems")(function
   input: readonly ShoppingAddition[],
   includeItems = false,
 ) {
-  const additions = yield* validate(
+  const validated = yield* validate(
     ShoppingAdditionsSchema,
     input,
     "Add between 1 and 500 groceries, each once, with whole package counts.",
+  );
+
+  const additions = validated.map((item) =>
+    item.sources ? { ...item, sources: projectShoppingSources([], item.sources).incoming } : item,
   );
 
   for (const { groceryId, replace, expectedPurchase, attachOnly, packages, checked, sources } of additions) {
@@ -514,8 +520,7 @@ export const addShoppingItems = Effect.fn("household.addShoppingItems")(function
             SELECT value FROM json_each(shopping_list_items.sources)
             UNION ALL SELECT value FROM json_each(excluded.sources)
               WHERE value NOT IN (SELECT value FROM json_each(shopping_list_items.sources))
-            -- Keep the oldest 50 sources so the stored row stays readable.
-            LIMIT 50))`)
+            LIMIT ${shoppingSourceLimit}))`)
         .bind(...chunks, listId, listId, listId),
       // A source-only merge can keep a count the client has never seen. Read it before another writer can act.
       ...(includeItems

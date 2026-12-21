@@ -1,10 +1,11 @@
-import { decideShoppingAddition, type Household, type ShoppingListItem } from "../domain";
+import {
+  decideShoppingAddition,
+  projectShoppingSources,
+  type Household,
+  type ShoppingListItem,
+} from "../domain";
 import type { ShoppingAdditionResultSchema } from "../household-api";
 import type { ShoppingEdit } from "./State";
-
-// Keeps the oldest 50, like the server's merge.
-const mergeSources = (a: ShoppingListItem["sources"], b: ShoppingListItem["sources"]) =>
-  [...new Map([...a, ...b].map((source) => [JSON.stringify(source), source])).values()].slice(0, 50);
 
 /** Mirrors the server's list writes so optimistic rows match what the refresh will return. */
 export function applyShoppingEdit(
@@ -72,12 +73,13 @@ export function applyShoppingEdit(
     }
 
     const decision = decideShoppingAddition(addition, items[index]);
-    const sources = addition.sources ?? [];
 
     if (decision.kind === "conflict") {
       if (!decision.prior) return state;
       continue;
     }
+
+    const { stored: sources } = projectShoppingSources(items[index]?.sources ?? [], addition.sources ?? []);
 
     if (decision.kind === "insert") {
       items.push({
@@ -99,7 +101,7 @@ export function applyShoppingEdit(
       checked,
       checkedAt: checked === prior.checked ? prior.checkedAt : checked ? now : null,
       packages,
-      sources: mergeSources(prior.sources, sources),
+      sources,
     };
   }
 

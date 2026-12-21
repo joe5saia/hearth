@@ -289,8 +289,34 @@ export const ShoppingSourceSchema = Schema.Struct({
 /** Validated shopping source attribution. */
 export type ShoppingSource = typeof ShoppingSourceSchema.Type;
 
+/** Bounds both incoming and stored attributions per grocery, never ingredient occurrences. */
+export const shoppingSourceLimit = 50;
+
 /** Source attributions per list item are bounded to keep household snapshots small. */
-export const ShoppingSourcesSchema = Schema.Array(ShoppingSourceSchema).check(Schema.isMaxLength(50));
+export const ShoppingSourcesSchema = Schema.Array(ShoppingSourceSchema).check(
+  Schema.isMaxLength(shoppingSourceLimit),
+);
+
+/** Send only requested sources. The live row gets first claim on space, even if it changed after review. */
+export function projectShoppingSources(
+  existing: readonly ShoppingSource[],
+  requested: readonly ShoppingSource[],
+) {
+  const key = ({ title, mealId, date }: ShoppingSource) => JSON.stringify([title, mealId, date]);
+  const known = new Set(existing.map(key));
+  const distinct = new Map(requested.map((source) => [key(source), source]));
+  const merged = [...existing];
+
+  for (const [id, source] of distinct) {
+    if (!known.has(id)) merged.push(source);
+  }
+
+  return {
+    incoming: [...distinct.values()].slice(0, shoppingSourceLimit),
+    stored: merged.slice(0, shoppingSourceLimit),
+    limited: merged.length > shoppingSourceLimit,
+  };
+}
 
 /** Only the purchase the shopper saw can authorize a reviewed replacement. */
 export const ShoppingPurchaseSchema = Schema.Struct({
@@ -717,7 +743,9 @@ export const ShoppingSourceInputSchema = Schema.Struct({
 export const ShoppingAdditionsInputSchema = Schema.Array(
   ShoppingAdditionSchema.mapFields((fields) => ({
     ...fields,
-    sources: Schema.optional(Schema.Array(ShoppingSourceInputSchema).check(Schema.isMaxLength(50))),
+    sources: Schema.optional(
+      Schema.Array(ShoppingSourceInputSchema).check(Schema.isMaxLength(shoppingSourceLimit)),
+    ),
   })),
 ).check(...shoppingAdditionChecks);
 

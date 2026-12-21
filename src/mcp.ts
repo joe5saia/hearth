@@ -33,6 +33,7 @@ import {
   ShoppingSourceInputSchema,
   ShoppingRemovalSchema,
   shoppingAdditionChecks,
+  shoppingSourceLimit,
   trimmed,
 } from "./domain";
 import { mcpSchema } from "./mcp-schema";
@@ -180,7 +181,7 @@ const shoppingAddition = Schema.Struct({
   ),
   sources: Schema.optionalKey(
     Schema.Array(shoppingSource)
-      .check(Schema.isMaxLength(50))
+      .check(Schema.isMaxLength(shoppingSourceLimit))
       .annotate({ description: "Why it is needed: {title} or {title, mealId, date} for a planned meal." }),
   ),
   replace: Schema.optionalKey(
