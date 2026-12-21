@@ -1187,9 +1187,6 @@ it("saves a maximum-size recipe batch exceeding 2 MB while preserving omitted fi
   expect(
     (await call("get_recipes", { ids: before.map((recipe) => recipe.id) })).structuredContent.recipes,
   ).toEqual(saved);
-
-  for (const recipe of saved)
-    await call("delete_recipe", { id: recipe.id, expectedRevision: recipe.revision });
 });
 
 it("rolls back recipe batch fields and revisions when SQLite rejects a later row", async () => {
