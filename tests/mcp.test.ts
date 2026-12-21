@@ -1742,6 +1742,68 @@ it("manages a collection, matched products, inclusive meal plan and shopping lif
   await success("delete_shopping_list", { id: list.id });
 });
 
+it("reads the shopping name, count and store order from one snapshot", async () => {
+  const { grocery } = await success("save_grocery", {
+    name: "Rice",
+    url: "",
+    aisle: "",
+    quantity: 1,
+    unit: "each",
+    aliases: [],
+  });
+
+  const { list } = await success("create_shopping_list", { date: "2036-03-01" });
+  const input = { listId: list.id };
+  await success("add_shopping_items", { ...input, items: [{ groceryId: grocery.id, packages: 2 }] });
+  const db = await worker.getD1Database("DB");
+  let reads = 0;
+
+  const racingDb: D1Database = {
+    prepare: db.prepare.bind(db),
+    exec: db.exec.bind(db),
+    dump: db.dump.bind(db),
+    withSession: db.withSession.bind(db),
+    async batch<T>(statements: D1PreparedStatement[]) {
+      const result = await db.batch<T>(statements);
+
+      if (++reads === 1)
+        await db.batch([
+          db.prepare("UPDATE groceries SET name='Brown rice' WHERE id=?").bind(grocery.id),
+          db.prepare("UPDATE shopping_list_items SET packages=5 WHERE list_id=?").bind(list.id),
+          db.prepare(`UPDATE shopping_order SET aisles='["Grains"]' WHERE id=1`),
+        ]);
+
+      return result;
+    },
+  };
+
+  const init = rpcRequest("tools/call", { name: "get_shopping_list", arguments: input }, token);
+  const response = await recipeMcp(racingDb).fetch(new Request(`${origin}/mcp`, init));
+  const rpc = JSONRPCResponseSchema.parse(await response.json());
+
+  if (!("result" in rpc)) throw new Error("Unexpected protocol failure");
+  const result = CallToolResultSchema.parse(rpc.result);
+  expect(await success("get_shopping_list", input)).toMatchObject({
+    items: [{ name: "Brown rice", packages: 5 }],
+    shoppingOrder: { aisles: ["Grains"] },
+  });
+  expect(result.structuredContent).toMatchObject({
+    items: [{ name: "Rice", grocery: { name: "Rice" }, packages: 2 }],
+    shoppingOrder: { aisles: [] },
+  });
+  expect(reads).toBe(1);
+});
+
+it("distinguishes a missing shopping list from an empty one", async () => {
+  const missing = await call("get_shopping_list", { listId: "gone" });
+  expect(missing).toMatchObject({
+    isError: true,
+    content: [
+      { type: "text", text: "That shopping list no longer exists. Refresh to see the current lists." },
+    ],
+  });
+});
+
 it("rejects both shopping additions when one grocery disappears before the MCP batch", async () => {
   const { racingDb, input, snapshot } = await shoppingRace(await worker.getD1Database("DB"));
   const init = rpcRequest("tools/call", { name: "add_shopping_items", arguments: input }, token);

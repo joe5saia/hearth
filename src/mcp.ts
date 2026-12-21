@@ -909,12 +909,11 @@ export function recipeMcp(
               "get_shopping_list",
               context,
               Effect.gen(function* () {
-                const { list, items } = yield* getShoppingListItems(db, listId);
-                const data = yield* getHousehold(db);
+                const { list, items, groceries, shoppingOrder } = yield* getShoppingListItems(db, listId);
 
                 return {
                   list,
-                  items: shoppingList(data.groceries, data.shoppingOrder, items).flatMap(
+                  items: shoppingList(groceries, shoppingOrder, items).flatMap(
                     ({ key, name, grocery, entry }) =>
                       entry
                         ? [
@@ -932,7 +931,7 @@ export function recipeMcp(
                           ]
                         : [],
                   ),
-                  shoppingOrder: data.shoppingOrder,
+                  shoppingOrder,
                 };
               }),
             ),

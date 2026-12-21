@@ -77,16 +77,22 @@ const StoredMeal = Schema.Struct({
 
 const decodeMeal = decodeStored(StoredMeal);
 
+const StoredShoppingOrder = Schema.Struct({
+  revision: SavedShoppingOrderSchema.fields.revision,
+  aisles: Schema.fromJsonString(ShoppingOrderSchema.fields.aisles),
+  items: Schema.fromJsonString(ShoppingOrderSchema.fields.items),
+});
+
+const decodeShoppingOrder = decodeStored(StoredShoppingOrder);
+
+const shoppingOrderSql = "SELECT aisles,items,revision FROM shopping_order WHERE id=1";
+
 const decodeHouseholdRows = decodeStored(
   Schema.Struct({
     recipesAdded: Schema.Array(Schema.Struct({ id: RecipeId })),
     meals: Schema.Array(StoredMeal),
     shoppingLists: HouseholdSchema.fields.shoppingLists,
-    shoppingOrder: Schema.Struct({
-      revision: SavedShoppingOrderSchema.fields.revision,
-      aisles: Schema.fromJsonString(ShoppingOrderSchema.fields.aisles),
-      items: Schema.fromJsonString(ShoppingOrderSchema.fields.items),
-    }),
+    shoppingOrder: StoredShoppingOrder,
   }),
 );
 
@@ -154,7 +160,7 @@ export const getHousehold = Effect.fn("household.load")(function* (db: D1Databas
       ),
       db.prepare("SELECT * FROM collections ORDER BY name"),
       db.prepare("SELECT * FROM groceries ORDER BY name,id"),
-      db.prepare("SELECT aisles,items,revision FROM shopping_order WHERE id=1"),
+      db.prepare(shoppingOrderSql),
     ]),
   );
 
@@ -369,12 +375,12 @@ export const deleteShoppingList = (db: D1Database, id: string, expectedRevision:
 const missingList = () =>
   new MissingReference({ message: "That shopping list no longer exists. Refresh to see the current lists." });
 
-/** Reads one list's rows; fails when the list itself is absent. */
+/** Reads one list, its purchases, products and store route in one snapshot. A missing list fails. */
 export const getShoppingListItems = Effect.fn("household.getShoppingListItems")(function* (
   db: D1Database,
   listId: string,
 ) {
-  const [list, rows] = yield* database(() =>
+  const [list, rows, groceries, order] = yield* database(() =>
     db.batch([
       db.prepare("SELECT id,date,label,revision FROM shopping_lists WHERE id=?").bind(listId),
       db
@@ -382,6 +388,12 @@ export const getShoppingListItems = Effect.fn("household.getShoppingListItems")(
           `SELECT ${shoppingItemColumns} FROM shopping_list_items WHERE list_id=? ORDER BY added_at,grocery_id`,
         )
         .bind(listId),
+      db
+        .prepare(
+          "SELECT * FROM groceries WHERE id IN (SELECT grocery_id FROM shopping_list_items WHERE list_id=?)",
+        )
+        .bind(listId),
+      db.prepare(shoppingOrderSql),
     ]),
   );
 
@@ -390,6 +402,8 @@ export const getShoppingListItems = Effect.fn("household.getShoppingListItems")(
   return {
     list: yield* decodeShoppingList(list.results[0]),
     items: yield* decodeShoppingItems(rows.results),
+    groceries: yield* decodeGroceries(groceries.results),
+    shoppingOrder: yield* decodeShoppingOrder(order.results[0]),
   };
 });
 
