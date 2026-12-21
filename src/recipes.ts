@@ -177,6 +177,14 @@ const decodeRecipe = (recipe: RecipeDraft, message: string) =>
     Effect.mapError(() => new ValidationError({ message })),
   );
 
+// RETURNING runs before the revision triggers. Select after every write, still inside the batch.
+function savedRecipes(db: D1Database, ids: readonly RecipeId[]) {
+  return db
+    .prepare(`SELECT recipes.* FROM json_each(?) requested
+      JOIN recipes ON recipes.id=requested.value ORDER BY requested.key`)
+    .bind(JSON.stringify(ids));
+}
+
 /** Validates and links all recipes before atomically creating them with fresh IDs. */
 export const createRecipes = Effect.fn("recipes.createRecipes")(function* (
   db: D1Database,
@@ -213,18 +221,15 @@ export const createRecipes = Effect.fn("recipes.createRecipes")(function* (
     }),
   );
 
-  yield* database(() =>
-    db.batch(
-      prepared.flatMap(({ recipe, statements }) => [recipeStatement(db, recipe, null), ...statements]),
-    ),
-  );
+  const writes = prepared.flatMap(({ recipe, statements }) => [
+    recipeStatement(db, recipe, null),
+    ...statements,
+  ]);
 
-  const saved = yield* getRecipes(
-    db,
-    recipes.map((recipe) => recipe.id),
-  );
+  const ids = recipes.map((recipe) => recipe.id);
+  const results = yield* database(() => db.batch([...writes, savedRecipes(db, ids)]));
 
-  return { recipes: saved.recipes };
+  return { recipes: yield* decodeRecipes(results[writes.length].results) };
 });
 
 type RecipePatch = {
@@ -303,7 +308,7 @@ export const updateRecipes = Effect.fn("recipes.updateRecipes")(function* (
   // A single UPDATE avoids later batch statements observing earlier token rotations.
   const columns = Struct.keys(RecipeFields.fields);
 
-  const [result] = yield* database(() =>
+  const results = yield* database(() =>
     db.batch([
       db
         .prepare(`
@@ -327,12 +332,13 @@ export const updateRecipes = Effect.fn("recipes.updateRecipes")(function* (
           ...prepared.map(({ patch }) => JSON.stringify(patch)),
         ),
       ...prepared.flatMap(({ statements }) => statements),
+      savedRecipes(db, ids),
     ]),
   );
 
-  if (!result.meta.changes) return yield* staleWrite();
+  if (!results[0].meta.changes) return yield* staleWrite();
 
-  return yield* getRecipes(db, ids);
+  return { recipes: yield* decodeRecipes(results[results.length - 1].results), missingIds: [] };
 });
 
 /**

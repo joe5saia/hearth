@@ -1028,6 +1028,82 @@ it("creates batches, searches like the app, paginates empty/end pages, and gets 
   });
 });
 
+it.each(["create_recipes", "update_recipes"] as const)(
+  "%s returns its own revisions in request order even after a competing rename and deletion",
+  async (name) => {
+    const db = await worker.getD1Database("DB");
+
+    const originals =
+      name === "create_recipes"
+        ? []
+        : (await success("create_recipes", { recipes: [draft("A"), draft("B")] })).recipes.slice().reverse();
+
+    const titles = ["Zucchini", "Beans"];
+
+    const args =
+      name === "create_recipes"
+        ? { recipes: titles.map(draft) }
+        : {
+            updates: originals.map(({ id, revision }, i) => ({
+              id,
+              expectedRevision: revision,
+              changes: { title: titles[i] },
+            })),
+          };
+
+    const committed: { id: string; title: string; revision: string }[] = [];
+
+    const racingDb: D1Database = {
+      prepare: db.prepare.bind(db),
+      exec: db.exec.bind(db),
+      dump: db.dump.bind(db),
+      withSession: db.withSession.bind(db),
+      async batch<T>(statements: D1PreparedStatement[]) {
+        const result = await db.batch<T>(statements);
+
+        const [rows] = await db.batch([
+          db.prepare("SELECT id,title,revision FROM recipes ORDER BY title DESC"),
+          db.prepare("UPDATE recipes SET title='Another' WHERE title='Zucchini'"),
+          db.prepare("DELETE FROM recipes WHERE title='Beans'"),
+        ]);
+
+        committed.push(
+          ...Schema.decodeUnknownSync(
+            Schema.Array(
+              Schema.Struct({
+                id: Schema.String,
+                title: Schema.String,
+                revision: Schema.NonEmptyString,
+              }),
+            ),
+          )(rows.results),
+        );
+
+        return result;
+      },
+    };
+
+    const init = rpcRequest("tools/call", { name, arguments: args }, token);
+    const response = await recipeMcp(racingDb).fetch(new Request(`${origin}/mcp`, init));
+    const rpc = JSONRPCResponseSchema.parse(await response.json());
+
+    if (!("result" in rpc)) throw new Error("Unexpected protocol failure");
+    const result = CallToolResultSchema.parse(rpc.result);
+    const ids = committed.map(({ id }) => id);
+    expect(committed.map(({ title }) => title)).toEqual(titles);
+
+    for (const [i, original] of originals.entries()) {
+      expect(ids[i]).toBe(original.id);
+      expect(committed[i].revision).not.toBe(original.revision);
+    }
+
+    const later = await success("get_recipes", { ids });
+    expect(later).toMatchObject({ recipes: [{ id: ids[0], title: "Another" }], missingIds: [ids[1]] });
+    expect(later.recipes[0].revision).not.toBe(committed[0].revision);
+    expect(result.structuredContent).toMatchObject({ recipes: committed });
+  },
+);
+
 it("rejects stale and deleted recipe batches atomically through RPC and advertises required guards", async () => {
   const created = (await call("create_recipes", { recipes: [draft("Race A"), draft("Race B")] }))
     .structuredContent.recipes;
