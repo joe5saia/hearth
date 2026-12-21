@@ -595,18 +595,36 @@ export const setShoppingItem = Effect.fn("household.setShoppingItem")(function* 
     "Choose checked or unchecked and a whole package count.",
   );
 
-  const [result] = yield* commit(db, [
-    db
-      .prepare(
-        `UPDATE shopping_list_items SET
-            checked=COALESCE(?3,checked),
-            checked_at=CASE WHEN ?3 IS NULL OR ?3=checked THEN checked_at
-              WHEN ?3=1 THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE NULL END,
-            packages=COALESCE(?4,packages)
-          WHERE list_id=?1 AND grocery_id=?2`,
-      )
-      .bind(listId, groceryId, patch.checked ?? null, patch.packages ?? null),
-  ]);
+  const update = db
+    .prepare(
+      `UPDATE shopping_list_items SET
+          checked=COALESCE(?3,checked),
+          checked_at=CASE WHEN ?3 IS NULL OR ?3=checked THEN checked_at
+            WHEN ?3=1 THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE NULL END,
+          packages=COALESCE(?4,packages)
+        WHERE list_id=?1 AND grocery_id=?2 AND (?5 IS NULL OR packages=?5)`,
+    )
+    .bind(listId, groceryId, patch.checked ?? null, patch.packages ?? null, patch.expectedPackages ?? null);
+
+  // Only a guarded update can miss an existing row. Distinguish that from removal in the same snapshot.
+  const [result, existing] = yield* commit(
+    db,
+    [update],
+    {},
+    patch.expectedPackages === undefined
+      ? []
+      : [
+          db
+            .prepare("SELECT 1 FROM shopping_list_items WHERE list_id=? AND grocery_id=?")
+            .bind(listId, groceryId),
+        ],
+  );
+
+  if (!result.meta.changes && existing?.results.length)
+    return yield* new Conflict({
+      message:
+        "The amount changed while you were editing. Cancel and reopen the amount to edit the latest count.",
+    });
 
   if (!result.meta.changes)
     return yield* new MissingReference({

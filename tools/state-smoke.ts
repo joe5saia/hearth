@@ -85,6 +85,42 @@ try {
       await run(); count++; console.log(`PASS ${profile}: ${name}`);
     };
     try {
+      for (const race of ["check", "count", "count after refresh"]) {
+        await check(`inline amount edit against a competing ${race}`, async () => {
+          const path = `shopping-lists/${ids.list}/items/${ids.grocery}`;
+          const amount = b.getByLabel("Edit amount for State smoke lentils");
+          const draft = b.getByLabel("Packages to buy for State smoke lentils");
+          const checking = race === "check";
+          try {
+            await write(path, "PATCH", { packages: 3 });
+            await open(b, `#/shopping?list=${ids.list}`);
+            await amount.click();
+            await draft.fill("2");
+            await write(path, "PATCH", checking ? { checked: 1 } : { packages: 5 });
+            if (race === "count after refresh") {
+              await resume(b);
+              await expect(amount).toContainText("5 ×");
+            }
+            const response = b.waitForResponse(r => r.url().endsWith(`/api/${path}`) && r.request().method() === "PATCH");
+            await b.locator(".purchase-amount-editor .primary").click();
+            const result = await response;
+            const saved = (await household()).shoppingItems.find(item => item.listId === ids.list && item.groceryId === ids.grocery);
+            console.log(`inline ${race}: ${result.request().postData()} status=${result.status()} stored=${saved?.packages} checked=${saved?.checked}`);
+            assert.equal(result.status(), checking ? 200 : 409);
+            assert.equal(saved?.packages, checking ? 2 : 5);
+            assert.equal(saved?.checked, checking ? 1 : 0);
+            await expect(amount).toContainText(checking ? "2 ×" : "5 ×");
+            if (checking) await expect(draft).toHaveCount(0);
+            else {
+              await expect(draft).toBeEnabled();
+              await expect(draft).toHaveValue("2");
+              await expect(b.getByRole("alert").first()).toContainText("amount changed");
+            }
+          } finally {
+            await write(path, "PATCH", { packages: 1, checked: 0 });
+          }
+        });
+      }
       await check("quick-add never switches lists when the opened list disappears", async () => {
         const target = crypto.randomUUID(), name = `Tomato ${target.slice(0, 8)}`;
         await write("shopping-lists", "PUT", { id: target, date: "2026-11-01", label: "Top up", expectedRevision: null });

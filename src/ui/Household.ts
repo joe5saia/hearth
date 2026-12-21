@@ -339,7 +339,11 @@ function requestFor(job: typeof Job.Type) {
         return request(`${path}/${encodeURIComponent(edit.groceryId)}`, (h) =>
           h.shopping.setShoppingItem({
             params: { ...params, groceryId: edit.groceryId },
-            payload: { checked: edit.checked, packages: edit.packages },
+            payload: {
+              checked: edit.checked,
+              packages: edit.packages,
+              expectedPackages: edit.expectedPackages,
+            },
           }),
         );
     }

@@ -383,10 +383,11 @@ export function decideShoppingAddition<P extends typeof ShoppingPurchaseSchema.T
   return { kind: "conflict", prior } as const;
 }
 
-/** Field-scoped change to a grocery already on a list; omitted fields stay unchanged. */
+/** A guarded recount compares only the number of packages the shopper saw. */
 export const ShoppingItemPatchSchema = Schema.Struct({
   checked: Schema.optional(Schema.Literals([0, 1])),
   packages: Schema.optional(PackageCountSchema),
+  expectedPackages: Schema.optional(PackageCountSchema),
 });
 
 /** Allows legacy migration identifiers longer than newly written identifiers. */

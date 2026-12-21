@@ -126,6 +126,7 @@ describe("Hearth", () => {
             list,
             id: GroceryId.make(id),
             packages,
+            expectedPackages: 1,
             operationId: crypto.randomUUID(),
           }),
         ),

@@ -446,8 +446,10 @@ responses cannot substitute a newer token into an older draft. Verify these flow
 `npx task state:smoke -- <local-url>` on desktop Chromium and touch WebKit.
 
 Quick actions express narrower intent: meal-note patches compare the original note and update only
-that note; extra checkboxes update only their checked flag. Shopping membership/count
-commands remain field-scoped, last-write-wins actions, not whole-record saves. They do not grant
+that note; extra checkboxes update only their checked flag. Inline shopping amounts compare the
+opening count (`expectedPackages`) at commit. A stale count returns 409 and keeps the draft open.
+Checking off the same item does not block an amount edit. Legacy requests without an expected
+count still set the requested fields unconditionally. These actions do not grant
 permission to recreate a deleted meal, extra, recipe, or grocery. This is conflict detection and
 resume synchronization, not continuous live collaboration or offline write queuing.
 
@@ -955,8 +957,8 @@ if any entry is stale. `create_recipes` generates fresh IDs and needs no revisio
 | `update_shopping_list`  | `{id,date,label,expectedRevision}` → `{list}`; stale or deleted lists conflict and are never recreated.                                                                                                                                                                                        |
 | `delete_shopping_list`  | One ID and its revision; deletes the list and all of its items. Groceries are kept.                                                                                                                                                                                                            |
 | `get_shopping_list`     | `{listId}` → `{list,items,shoppingOrder}`. Items are only groceries on that list, in store-route order, with `checked` (picked up), `packages`, meal `sources`, and timestamps. Grocery quantity/unit describe one package.                                                                    |
-| `add_shopping_items`    | `{listId,items:[{groceryId,packages?,checked?,sources?,replace?,expectedPurchase?}]}` (1–500 unique) → `{added,updated,unchanged,conflicts}`. Matching unchecked rows gain sources. For confirmed conflicts send `replace:true` and the original conflict plus `listId` as `expectedPurchase`. |
-| `set_shopping_item`     | `{listId,groceryId,checked?,packages?}` checks, unchecks, or recounts a grocery already on the list; it never adds one.                                                                                                                                                                        |
+| `add_shopping_items`    | `{listId,items:[{groceryId,packages?,checked?,sources?,attachOnly?,replace?,expectedPurchase?}]}` (1–500 unique) → `{added,updated,unchanged,conflicts}`. Use `attachOnly:true` with sources alone to require an existing row. For confirmed conflicts send `replace:true` and the original conflict plus `listId` as `expectedPurchase`. |
+| `set_shopping_item`     | `{listId,groceryId,checked?,packages?,expectedPackages?}` checks, unchecks, or recounts a grocery already on the list. Pass the count you read as `expectedPackages` to reject stale edits. |
 | `remove_shopping_items` | `{listId,groceryIds}` → `{removed}`. Removing deletes the rows and is how “already have it” is recorded; absent groceries are ignored.                                                                                                                                                         |
 | `set_shopping_order`    | `{aisles,items}` replaces both complete arrays globally. Use exact aisle strings and **`item.key`**; values must be unique. Omitted entries follow default order; empty arrays reset it. The route is shared by every list.                                                                    |
 | `add_demo_data`         | Explicit `{today}` local date; creates real shared sample recipes, linked grocery products, meals and a sample shopping list only when no recipes exist. Existing matching products are reused. Use only on user request.                                                                      |

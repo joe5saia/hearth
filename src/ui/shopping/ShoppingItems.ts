@@ -35,7 +35,12 @@ const Props = Schema.Struct({
 
 const Draft = UiSchema.TaggedEnum({
   Aisle: { aisle: Schema.String, name: Schema.String, saving: Schema.optional(OperationId) },
-  Amount: { key: Schema.String, value: Schema.String, saving: Schema.optional(OperationId) },
+  Amount: {
+    key: Schema.String,
+    expectedPackages: PackageCountSchema,
+    value: Schema.String,
+    saving: Schema.optional(OperationId),
+  },
 });
 
 const Message = UiSchema.TaggedEnum({
@@ -223,6 +228,7 @@ function amountEditor(
               list: props.list,
               id: item.grocery.id,
               packages,
+              expectedPackages: draft.expectedPackages,
               operationId: crypto.randomUUID(),
             }),
           }),
@@ -335,7 +341,12 @@ function row(
                     "aria-expanded": `${draft?.key === key}`,
                   })
                   .disabled(locked || checked)
-                  .on("click", Message.Edited({ draft: Draft.Amount({ key, value: String(packages) }) }))
+                  .on(
+                    "click",
+                    Message.Edited({
+                      draft: Draft.Amount({ key, expectedPackages: packages, value: String(packages) }),
+                    }),
+                  )
                   .children(
                     packages > 1 && `${packages} × `,
                     displayAmount(grocery),

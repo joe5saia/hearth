@@ -4033,6 +4033,19 @@ describe("real Worker with disposable SQLite D1", () => {
     for (const value of invalid) expect((await patch(value)).status).toBe(400);
     expect(await row()).toMatchObject({ checked: 0, packages: 3 });
 
+    // Another shopper changes the amount after the editor opens on three.
+    expect((await patch({ packages: 5 })).status).toBe(200);
+    const stale = await patch({ packages: 2, expectedPackages: 3 });
+    expect({ status: stale.status, saved: await row() }).toMatchObject({
+      status: 409,
+      saved: { checked: 0, packages: 5 },
+    });
+    expect((await patch({ packages: 2, expectedPackages: 0 })).status).toBe(400);
+    expect((await patch({ checked: 1 })).status).toBe(200);
+    const pickedUp = await row();
+    expect((await patch({ packages: 2, expectedPackages: 5 })).status).toBe(200);
+    expect(await row()).toEqual({ ...pickedUp, packages: 2 });
+
     // Removing deletes the row; patching it afterwards fails instead of re-adding it.
     expect(
       await (
@@ -4046,6 +4059,7 @@ describe("real Worker with disposable SQLite D1", () => {
     ).toEqual({ removed: 0 });
     const gone = await patch({ checked: 1 });
     expect(gone.status).toBe(400);
+    expect((await patch({ packages: 1, expectedPackages: 2 })).status).toBe(400);
     expect(await gone.json()).toEqual({
       error: "That grocery is no longer on this list. Refresh the list before changing it.",
     });

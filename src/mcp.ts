@@ -1045,13 +1045,14 @@ export function recipeMcp(
           {
             title: "Set shopping item",
             description:
-              "Change a grocery that is already on a list: checked=true marks it picked up, false marks it still needed; packages sets the whole number of packages to buy (1–1000000). Omitted fields stay unchanged. Never adds a grocery (use add_shopping_items) and never removes one (use remove_shopping_items). Fails if the grocery is not on that list.",
+              "Change a grocery that is already on a list: checked=true marks it picked up, false marks it still needed; packages sets the whole number of packages to buy (1–1000000). When changing packages, pass the count you read as expectedPackages to reject the update if that count changed. Omitted fields stay unchanged. Never adds a grocery (use add_shopping_items) and never removes one (use remove_shopping_items). Fails if the grocery is not on that list.",
             inputSchema: mcpSchema(
               Schema.Struct({
                 listId: id,
                 groceryId: GroceryId,
                 checked: Schema.optionalKey(Schema.Boolean),
                 packages: Schema.optionalKey(PackageCountSchema),
+                expectedPackages: Schema.optionalKey(PackageCountSchema),
               }),
             ),
             outputSchema: mcpSchema(ok),
@@ -1062,13 +1063,14 @@ export function recipeMcp(
               openWorldHint: false,
             },
           },
-          ({ listId, groceryId, checked, packages }, context) =>
+          ({ listId, groceryId, checked, packages, expectedPackages }, context) =>
             result(
               "set_shopping_item",
               context,
               setShoppingItem(db, listId, groceryId, {
                 checked: checked === undefined ? undefined : checked ? 1 : 0,
                 packages,
+                expectedPackages,
               }),
             ),
         );

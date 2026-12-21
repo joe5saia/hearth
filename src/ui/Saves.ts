@@ -63,7 +63,13 @@ function shoppingChange(m: Next, action: ShoppingAction) {
       edit = { kind: "order", order: action.order };
       break;
     case "ChangedPackages":
-      edit = { kind: "item", listId: action.list.id, groceryId: action.id, packages: action.packages };
+      edit = {
+        kind: "item",
+        listId: action.list.id,
+        groceryId: action.id,
+        packages: action.packages,
+        expectedPackages: action.expectedPackages,
+      };
       break;
     case "ToggledChecked": {
       if (!listId) return;

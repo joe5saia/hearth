@@ -1853,6 +1853,11 @@ it("only replaces the reviewed purchase over MCP", async () => {
     });
 
   await success("set_shopping_item", { ...target, packages: 5, checked: true });
+  const stale = await call("set_shopping_item", { ...target, packages: 2, expectedPackages: 3 });
+  expect(stale).toMatchObject({
+    isError: true,
+    content: [{ text: expect.stringContaining("amount changed") }],
+  });
   expect((await replace(3, false)).conflicts).toEqual([
     { groceryId: grocery.id, packages: 5, checked: true },
   ]);
