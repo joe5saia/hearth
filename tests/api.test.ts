@@ -509,13 +509,17 @@ beforeAll(async () => {
       recipe: entry.recipeId === null ? null : historicalRecipe,
     });
   await expect(db.prepare("DELETE FROM recipes WHERE id=?").bind(meal.recipeId).run()).rejects.toThrow();
-  await db.batch(
-    (await readFile("migrations/0014_detached_meals.sql", "utf8"))
-      .replace(/^--.*$/gm, "")
-      .split(/;\s*\n(?=CREATE|INSERT|DROP|ALTER|UPDATE)|;\s*$/)
-      .filter((s) => s.trim())
-      .map((s) => db.prepare(s)),
-  );
+
+  for (const file of ["0014_detached_meals.sql", "0019_meal_recipe_intent.sql"]) {
+    await db.batch(
+      (await readFile(`migrations/${file}`, "utf8"))
+        .replace(/^--.*$/gm, "")
+        .split(/;\s*\n(?=CREATE|INSERT|DROP|ALTER|UPDATE)|;\s*$/)
+        .filter((s) => s.trim())
+        .map((s) => db.prepare(s)),
+    );
+  }
+
   expect(await (await worker.dispatchFetch("http://localhost/api/household")).json()).toEqual(migrated);
 }, 30000);
 
@@ -2886,6 +2890,73 @@ describe("real Worker with disposable SQLite D1", () => {
     expect((await db.prepare("PRAGMA foreign_key_check").all()).results).toEqual([]);
   });
 
+  it("keeps a supplied private copy when relinking to a recreated source with the same ID", async () => {
+    const source = sampleRecipes[0];
+    const recipe = { ...source, instructions: ["Roast the vegetables separately."] };
+    const put = (entry: MealDraft) => send("meals", "PUT", JSON.stringify(entry));
+
+    expect((await send("recipes", "PUT", JSON.stringify(source))).status).toBe(200);
+    expect((await put({ ...meal, recipe })).status).toBe(200);
+    expect((await send(`recipes/${source.id}`, "DELETE", "{}")).status).toBe(200);
+    expect((await send("recipes", "PUT", JSON.stringify(source))).status).toBe(200);
+    expect((await put({ ...meal, recipe })).status).toBe(200);
+
+    const state = Schema.decodeUnknownSync(HouseholdSchema)(
+      await (await worker.dispatchFetch("http://localhost/api/household")).json(),
+    );
+
+    expect(state.meals).toEqual([{ ...meal, recipe, revision: expect.any(String) }]);
+  });
+
+  it("captures the source at meal commit and refuses a source deleted just before commit", async () => {
+    const source = sampleRecipes[0];
+    expect((await send("recipes", "PUT", JSON.stringify(source))).status).toBe(200);
+    const db = await worker.getD1Database("DB");
+    const instructions = ["Add the lemon only after cooking."];
+
+    const save = (id: string, competingWrite: D1PreparedStatement) => {
+      const racingDb: D1Database = {
+        exec: db.exec.bind(db),
+        dump: db.dump.bind(db),
+        withSession: db.withSession.bind(db),
+        prepare: db.prepare.bind(db),
+        async batch<T>(statements: D1PreparedStatement[]) {
+          await competingWrite.run();
+
+          return db.batch<T>(statements);
+        },
+      };
+
+      // SAFETY: The local handler uses real D1 and needs no deployment-only bindings.
+      const env = { DB: racingDb, LOCAL_DEV: "true" } as WebsiteEnv;
+
+      return server.fetch(
+        new Request("http://localhost/api/meals", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ...meal, id, expectedRevision: null }),
+        }),
+        env,
+      );
+    };
+
+    const edit = db
+      .prepare("UPDATE recipes SET instructions=? WHERE id=?")
+      .bind(JSON.stringify(instructions), source.id);
+
+    expect((await save(meal.id, edit)).status).toBe(200);
+    const remove = db.prepare("DELETE FROM recipes WHERE id=?").bind(source.id);
+    expect((await save("missing-source", remove)).status).toBe(409);
+
+    const state = Schema.decodeUnknownSync(HouseholdSchema)(
+      await (await worker.dispatchFetch("http://localhost/api/household")).json(),
+    );
+
+    expect(state.meals).toEqual([
+      { ...meal, recipeId: null, recipe: { ...source, instructions }, revision: expect.any(String) },
+    ]);
+  });
+
   it("keeps complete meal snapshots independent from their source and each other across old-style and concurrent saves", async () => {
     const put = (entry: MealDraft) => send("meals", "PUT", JSON.stringify(entry));
 
@@ -3159,6 +3230,11 @@ describe("real Worker with disposable SQLite D1", () => {
     expect((await put(note)).status).toBe(200);
     expect((await household()).meals).toEqual([{ ...note, recipe: null, revision: expect.any(String) }]);
     expect((await household()).recipes).toEqual([]);
+
+    expect(
+      (await send(`meals/${note.id}`, "PATCH", JSON.stringify({ note: " \n\t", expectedNote: note.note })))
+        .status,
+    ).toBe(409);
 
     for (const patch of [
       { note: "" },

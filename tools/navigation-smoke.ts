@@ -1011,6 +1011,61 @@ try {
           for (const product of [automatic, deleted, ...ambiguous]) await api(`groceries/${product.id}`, "DELETE");
         }
       });
+      await check("moving a detached meal preserves its private recipe until saved as a note", async () => {
+        const product = { ...grocery, id: id(), name: `Yellow split peas ${id()}`, aliases: [] };
+        const source = { ...recipe, id: id(), title: "Split pea soup" };
+        const planned = { ...meal, id: id(), recipeId: source.id, note: "", recipe: {
+          ...source, instructions: ["Save half the peas for texture."], ingredients: [{ name: product.name, quantity: 175, unit: "g" }],
+        } };
+        const saved = async () => Schema.decodeUnknownSync(HouseholdSchema)(await (await fetch(`${root}/api/household`)).json()).meals.find(entry => entry.id === planned.id);
+        const edit = () => open(`#/plan?week=2026-10-31&view=meal&id=${planned.id}`);
+        const save = async () => {
+          await dialog().getByRole("button", { name: "Save", exact: true }).click();
+          await expect(dialog()).toHaveCount(0);
+        };
+        try {
+          await api("recipes", "PUT", source);
+          await api("meals", "PUT", planned);
+          await api(`recipes/${source.id}`, "DELETE");
+          // Matching a newly available product would silently change this meal's shopping ingredients.
+          await api("groceries", "PUT", product);
+          const detached = await saved();
+          assert(detached?.recipe && detached.recipeId === null);
+          assert.deepEqual(detached.recipe, planned.recipe);
+          await edit();
+          await dialog().getByLabel("Date", { exact: true }).fill("2026-11-04");
+          await save();
+          const moved = await saved();
+          assert(moved);
+          await open(`#/plan?week=2026-10-31&view=editor&id=${source.id}&meal=${planned.id}`);
+          await dialog().getByLabel("Date", { exact: true }).fill("2026-11-05");
+          await dialog().getByRole("button", { name: "Save meal", exact: true }).click();
+          await expect(dialog()).toHaveCount(0);
+          const edited = await saved();
+          assert(edited);
+          await edit();
+          const planType = dialog().getByLabel("Plan type");
+          await planType.selectOption("note");
+          await planType.selectOption("recipe");
+          const restoredTitle = await dialog().locator(".selected-recipe strong").innerText();
+          await planType.selectOption("note");
+          await dialog().getByLabel("What’s the plan?").fill("Dinner out");
+          await save();
+          const note = await saved();
+          assert(note);
+          const original = withoutRevision(detached);
+          assert.deepEqual({ moved: withoutRevision(moved), edited: withoutRevision(edited), restoredTitle, note: withoutRevision(note) }, {
+            moved: { ...original, date: "2026-11-04" },
+            edited: { ...original, date: "2026-11-05" },
+            restoredTitle: source.title,
+            note: { ...original, date: "2026-11-05", recipe: null, note: "Dinner out" },
+          });
+        } finally {
+          await api(`meals/${planned.id}`, "DELETE");
+          await api(`recipes/${source.id}`, "DELETE");
+          await api(`groceries/${product.id}`, "DELETE");
+        }
+      });
       await check("Change recipe opens choices and Save persists the replacement without losing meal fields", async () => {
         const replacement = { ...recipe, id: id(), title: "Navigation replacement dinner" };
         try {

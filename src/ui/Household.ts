@@ -271,6 +271,8 @@ const grocery = draft(GroceryItemSchema);
 
 const recipeDraft = draft(RecipeSchema);
 
+const sameRecipe = Schema.toEquivalence(Schema.toEncoded(RecipeSchema));
+
 const mealDraft = draft(MealSchema);
 
 const listDraft = draft(ShoppingListSchema);
@@ -397,12 +399,14 @@ function requestFor(job: typeof Job.Type) {
       );
     case "SubmittedRecipe": {
       const { meal, recipe } = a;
+      // Compare with the editor's original copy, never a later household refresh.
+      const replacement = meal?.recipe && sameRecipe(meal.recipe, recipe) ? undefined : recipe;
 
       return meal
         ? request(
             "meals",
             (h) =>
-              Effect.flatMap(mealDraft({ ...meal, recipe }), (saved) =>
+              Effect.flatMap(mealDraft({ ...meal, recipe: replacement }), (saved) =>
                 h.meals.saveMeal({ payload: { ...saved, expectedRevision: guard(saved) } }),
               ),
             "Meal saved",

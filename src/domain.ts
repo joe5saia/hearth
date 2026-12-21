@@ -1,4 +1,4 @@
-import { Option, Schema } from "effect";
+import { Data, Option, Schema } from "effect";
 
 /** Supported ingredient and grocery units, in display order. */
 export const units = [
@@ -222,6 +222,41 @@ export type MealDraft = typeof MealSchema.Encoded;
 
 /** Validated scheduled meal or note. */
 export type Meal = typeof MealSchema.Type;
+
+/** Only a replacement carries recipe content. Capture reads the source at commit. */
+export type MealRecipeChange = Data.TaggedEnum<{
+  Preserve: { readonly recipeId: RecipeId | null };
+  Capture: { readonly recipeId: RecipeId };
+  Clear: { readonly recipeId: null };
+  Replace: { readonly recipeId: RecipeId | null; readonly recipe: Recipe };
+}>;
+
+const change = Data.taggedEnum<MealRecipeChange>();
+
+const writableRecipe = Schema.is(RecipeWriteSchema);
+
+/** Omission preserves a snapshot with the same source, even when that source was deleted. */
+export function mealRecipeChange(
+  { recipeId, recipe, note }: Meal,
+  snapshot: Pick<Meal, "recipeId"> | null,
+): MealRecipeChange | { readonly error: string } {
+  if (recipe === undefined) {
+    if (snapshot && recipeId === snapshot.recipeId) return change.Preserve({ recipeId });
+
+    if (recipeId !== null) return change.Capture({ recipeId });
+  }
+
+  if (recipeId !== null && recipe?.id !== recipeId)
+    return { error: "Include the meal's recipe with its source recipe ID, or omit it to use the source." };
+
+  if (recipe == null)
+    return note.trim() ? change.Clear({ recipeId: null }) : { error: "Write a note for this meal." };
+
+  if (!writableRecipe(recipe))
+    return { error: "Check the meal recipe fields and keep its content smaller than 1.9 MB." };
+
+  return change.Replace({ recipeId, recipe });
+}
 
 /** Whole packages to buy; independent of the quantity contained in one catalog package. */
 export const PackageCountSchema = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1_000_000 }));

@@ -52,6 +52,7 @@ const Editor = Html.component({
     draft: Schema.toEncoded(
       Schema.Struct({ ...MealSchema.fields, date: Schema.String, recipeId: Schema.NullOr(Schema.String) }),
     ),
+    noteOnly: Schema.Boolean,
     search: Schema.String,
     debounced: Schema.String,
     choosing: Schema.Boolean,
@@ -60,7 +61,11 @@ const Editor = Html.component({
   events: Action,
   restore: false,
 }).make({
-  init: ($) => ({ draft: $.props.meal, ...emptySearch }),
+  init: ({ props: { meal } }) => ({
+    draft: meal,
+    noteOnly: meal.recipeId === null && !meal.recipe,
+    ...emptySearch,
+  }),
   subscriptions: ({ model }) => [
     model.search.trim() !== model.debounced &&
       Subscription.make("mealRecipeSearch", model.search, (search) =>
@@ -74,11 +79,11 @@ const Editor = Html.component({
     switch (message._tag) {
       case "ChangedType":
         return $.evolve({
-          draft: {
-            ...draft,
-            recipeId: message.noteOnly ? null : (meal.recipeId ?? recipes[0]?.id ?? ""),
-            recipe: message.noteOnly ? null : undefined,
-          },
+          noteOnly: message.noteOnly,
+          draft:
+            !message.noteOnly && draft.recipeId === null && !draft.recipe
+              ? { ...draft, recipeId: recipes[0]?.id ?? "", recipe: undefined }
+              : draft,
         });
       case "ChangedDate":
         return $.evolve({ draft: { ...draft, date: message.date } });
@@ -97,9 +102,14 @@ const Editor = Html.component({
       case "RequestedChange":
         return $.evolve({ ...emptySearch, choosing: true }).run(focusSearch);
       case "Selected":
-        return $.evolve({ ...emptySearch, draft: { ...draft, recipeId: message.id, recipe: undefined } }).run(
-          focusSearch,
-        );
+        return $.evolve({
+          ...emptySearch,
+          draft: {
+            ...draft,
+            recipeId: message.id,
+            recipe: message.id === meal.recipeId ? meal.recipe : undefined,
+          },
+        }).run(focusSearch);
       case "Previewed":
         return $.emit(
           Action.Opened({
@@ -107,17 +117,23 @@ const Editor = Html.component({
           }),
         );
       case "Submitted":
-        return $.emit(Action.SubmittedMeal({ meal: draft }));
+        // The displayed snapshot is for preview. Only the recipe editor can replace it.
+        return $.emit(
+          Action.SubmittedMeal({
+            meal: $.model.noteOnly
+              ? { ...draft, recipeId: null, recipe: null }
+              : { ...draft, recipe: undefined },
+          }),
+        );
       case "Removed":
         return $.emit(Action.DeletedMeal({ meal, close: true }));
     }
   },
-  view: (h, { draft, search, debounced, choosing }) => {
+  view: (h, { draft, noteOnly, search, debounced, choosing }) => {
     const { meal, recipes, busy, error, removable } = h.props;
 
     const recipe = snapshotRecipe(draft) ?? recipes.find((entry) => entry.id === draft.recipeId);
 
-    const noteOnly = draft.recipeId === null && !draft.recipe;
     const searching = search.trim() !== debounced;
     const showResults = choosing || !!search.trim();
 

@@ -756,6 +756,10 @@ it("publishes all 31 code-mode-friendly schemas with the single recipes scope", 
 
   const saveMeal = tools.find((tool) => tool.name === "save_meal");
   const listMeals = tools.find((tool) => tool.name === "list_meals");
+  expect(saveMeal?.inputSchema).toHaveProperty(
+    "properties.recipeId.description",
+    expect.stringContaining("source was deleted"),
+  );
   expect(saveMeal?.inputSchema).toHaveProperty("properties.recipe");
   expect(saveMeal?.inputSchema.required).not.toContain("recipe");
   expect(saveMeal?.outputSchema).toHaveProperty("properties.meal.properties.recipe");
@@ -2284,6 +2288,34 @@ it("returns and edits independent meal recipes through MCP while preserving omit
   for (const meal of [first, second]) await success("delete_meal", { id: meal.id });
 
   for (const recipe of [source, otherSource]) await success("delete_recipe", { id: recipe.id });
+});
+
+it("moves a detached private recipe by omission and clears it only on explicit conversion to a note", async () => {
+  const {
+    recipes: [source],
+  } = await success("create_recipes", { recipes: [draft("Soup")] });
+
+  const range = { start: "2036-06-10", end: "2036-06-12" };
+  const schedule = { recipeId: source.id, date: range.start, slot: "Dinner", scale: 2, note: "" };
+  const { meal } = await success("save_meal", schedule);
+  const privateRecipe = { ...source, instructions: ["Reserve half the broth for lunch."] };
+  await success("save_meal", { ...meal, recipe: privateRecipe });
+  await success("delete_recipe", { id: source.id });
+  const list = async () => (await success("list_meals", range)).meals;
+  const [detached] = await list();
+  expect(detached).toEqual({ ...meal, recipeId: null, recipe: privateRecipe, revision: expect.any(String) });
+
+  const move = { ...schedule, id: meal.id, recipeId: null, date: range.end };
+  const { meal: moved } = await success("save_meal", { ...move, expectedRevision: detached.revision });
+  expect(moved).toEqual({ ...move, recipe: privateRecipe, revision: expect.any(String) });
+  expect(await list()).toEqual([moved]);
+
+  const clear = { ...move, recipe: null, expectedRevision: moved.revision };
+  expect((await call("save_meal", clear)).isError).toBe(true);
+  expect(await list()).toEqual([moved]);
+  await success("save_meal", { ...clear, note: "Dinner out" });
+  expect(await list()).toEqual([{ ...move, recipe: null, note: "Dinner out", revision: expect.any(String) }]);
+  await success("delete_meal", { id: meal.id });
 });
 
 it("saves, lists, edits and deletes note-only meals through RPC without shopping ingredients", async () => {

@@ -14,7 +14,8 @@ import {
   DateSchema,
   RecipeId,
   RecipeSchema,
-  RecipeWriteSchema,
+  mealRecipeChange,
+  type MealRecipeChange,
   type Collection,
   type Meal,
   type ShoppingList,
@@ -33,7 +34,6 @@ import {
   requireRevision,
   staleWrite,
   deleteVersion,
-  checkRevision,
 } from "./storage";
 import { decodeRecipes, recipeStatement, matchRecipeIngredients } from "./recipes";
 import { decodeGroceries, getGroceries, groceryStatement, matchGrocery } from "./groceries";
@@ -100,34 +100,49 @@ const decodeHousehold = decodeStored(HouseholdSchema);
 
 const decodeRevision = decodeStored(Schema.Struct({ revision: Schema.String }));
 
-function mealStatement(db: D1Database, meal: Meal, expectedRevision: string | null = null) {
-  // Capture the source and preserve omitted snapshots inside the write, not a read/write race.
-  return db
-    .prepare(`INSERT INTO meals (id,recipeId,date,slot,scale,note,recipe)
-    SELECT ?1,?2,?3,?4,?5,?6,CASE WHEN ?9 THEN ?7
-      WHEN EXISTS (SELECT 1 FROM meals WHERE id=?1 AND recipeId IS ?2)
-        THEN (SELECT recipe FROM meals WHERE id=?1)
-      ELSE (
-      SELECT json_object('id',id,'title',title,'description',description,'servings',servings,
+const decodeMealVersion = decodeStored(
+  Schema.NullOr(
+    Schema.Struct({
+      revision: StoredMeal.fields.revision,
+      recipeId: MealSchema.fields.recipeId,
+      hasRecipe: Schema.Literals([0, 1]),
+    }),
+  ),
+);
+
+function mealStatement(
+  db: D1Database,
+  { id, date, slot, scale, note }: Omit<Meal, "recipeId" | "recipe">,
+  change: MealRecipeChange,
+  revision: string | null,
+) {
+  const upsert = (snapshotSql: string, ...values: string[]) =>
+    db
+      .prepare(`INSERT INTO meals (id,recipeId,date,slot,scale,note,recipe)
+      SELECT ?1,?2,?3,?4,?5,?6,${snapshotSql}
+      WHERE (?2 IS NULL OR EXISTS (SELECT 1 FROM recipes WHERE id=?2))
+        AND (?7 IS NULL OR EXISTS (SELECT 1 FROM meals WHERE id=?1 AND revision=?7))
+      ON CONFLICT(id) DO UPDATE SET recipeId=excluded.recipeId,date=excluded.date,slot=excluded.slot,
+        scale=excluded.scale,note=excluded.note,recipe=excluded.recipe,
+        revision=lower(hex(randomblob(16)))
+      WHERE meals.revision=?7`)
+      .bind(id, change.recipeId, date, slot, scale, note, revision, ...values);
+
+  switch (change._tag) {
+    case "Preserve":
+      return db
+        .prepare(`UPDATE meals SET date=?,slot=?,scale=?,note=?
+        WHERE id=? AND revision=? AND recipeId IS ? AND recipe IS NOT NULL`)
+        .bind(date, slot, scale, note, id, revision, change.recipeId);
+    case "Capture":
+      return upsert(`(SELECT json_object('id',id,'title',title,'description',description,'servings',servings,
         'minutes',minutes,'category',category,'photo',photo,'source',source,
-        'ingredients',json(ingredients),'instructions',json(instructions)) FROM recipes WHERE id=?2
-    ) END WHERE (?2 IS NULL OR EXISTS (SELECT 1 FROM recipes WHERE id=?2))
-      AND (?8 IS NULL OR EXISTS (SELECT 1 FROM meals WHERE id=?1 AND revision=?8))
-    ON CONFLICT(id) DO UPDATE SET recipeId=excluded.recipeId,date=excluded.date,slot=excluded.slot,
-      scale=excluded.scale,note=excluded.note,recipe=excluded.recipe,
-      revision=lower(hex(randomblob(16)))
-    WHERE meals.revision=?8`)
-    .bind(
-      meal.id,
-      meal.recipeId,
-      meal.date,
-      meal.slot,
-      meal.scale,
-      meal.note,
-      meal.recipe == null ? null : JSON.stringify(meal.recipe),
-      expectedRevision,
-      meal.recipe !== undefined ? 1 : 0,
-    );
+        'ingredients',json(ingredients),'instructions',json(instructions)) FROM recipes WHERE id=?2)`);
+    case "Clear":
+      return upsert("NULL");
+    case "Replace":
+      return upsert("?8", JSON.stringify(change.recipe));
+  }
 }
 
 /** Loads and decodes a single transaction snapshot, retaining each collection's SQL ordering. */
@@ -242,48 +257,29 @@ export const deleteCollection = (db: D1Database, id: string, expectedRevision?: 
 /** Atomically captures/preserves a meal's independent recipe; explicit edits never update its source. */
 export const saveMeal = Effect.fn("household.saveMeal")(function* (
   db: D1Database,
-  input: Meal,
+  meal: Meal,
   expectedRevision?: string | null,
 ) {
-  const revision = yield* checkRevision(db, "meals", input.id, expectedRevision);
+  const revision = yield* requireRevision(expectedRevision);
 
-  const meal = yield* validate(
-    MealSchema,
-    input,
-    "Choose a valid date and a recipe scale between 0 and 100.",
+  const row = yield* database(() =>
+    db
+      .prepare("SELECT revision,recipeId,recipe IS NOT NULL AS hasRecipe FROM meals WHERE id=?")
+      .bind(meal.id)
+      .first(),
   );
 
-  if (meal.recipeId === null && meal.recipe == null && !meal.note.trim()) {
-    const retained =
-      meal.recipe === undefined &&
-      (yield* database(() =>
-        db
-          .prepare("SELECT id FROM meals WHERE id=? AND recipeId IS NULL AND recipe IS NOT NULL")
-          .bind(meal.id)
-          .first(),
-      ));
+  const current = yield* decodeMealVersion(row);
 
-    if (!retained) return yield* new ValidationError({ message: "Write a note for this meal." });
-  }
+  if ((current?.revision ?? null) !== revision) return yield* staleWrite();
 
-  if (meal.recipeId !== null && meal.recipe !== undefined) {
-    if (meal.recipe === null || meal.recipe.id !== meal.recipeId)
-      return yield* new ValidationError({
-        message: "Include the meal's recipe with its source recipe ID, or omit it to use the source.",
-      });
-  }
+  const change = mealRecipeChange(meal, current?.hasRecipe ? current : null);
 
-  if (meal.recipe != null) {
-    yield* validate(
-      RecipeWriteSchema,
-      meal.recipe,
-      "Check the meal recipe fields and keep its content smaller than 1.9 MB.",
-    );
-  }
+  if ("error" in change) return yield* new ValidationError({ message: change.error });
 
-  if (meal.recipeId !== null) {
+  if (change.recipeId !== null && change._tag !== "Preserve") {
     const source = yield* database(() =>
-      db.prepare("SELECT id FROM recipes WHERE id=?").bind(meal.recipeId).first(),
+      db.prepare("SELECT id FROM recipes WHERE id=?").bind(change.recipeId).first(),
     );
 
     if (!source)
@@ -292,34 +288,30 @@ export const saveMeal = Effect.fn("household.saveMeal")(function* (
       });
   }
 
-  const photo = meal.recipe ? yield* preparePhoto(db, meal.recipe.photo) : undefined;
-  const groceries = meal.recipe ? yield* getGroceries(db) : [];
+  let prepared = change;
+  const assets: D1PreparedStatement[] = [];
 
-  const prepared =
-    meal.recipe && photo
-      ? {
-          ...meal,
-          recipe: {
-            ...meal.recipe,
-            photo: photo.photo,
-            ingredients: meal.recipe.ingredients.map((ingredient) => {
-              // Historical links and explicit exclusions belong to the snapshot; only omissions request matching.
-              if (ingredient.groceryItemId !== undefined) return ingredient;
-              const match = matchGrocery(ingredient.name, groceries);
+  if (change._tag === "Replace") {
+    const photo = yield* preparePhoto(db, change.recipe.photo);
+    const groceries = yield* getGroceries(db);
 
-              return match
-                ? { ...ingredient, groceryItemId: match.id, grocerySuggestions: undefined }
-                : ingredient;
-            }),
-          },
-        }
-      : meal;
+    const ingredients = change.recipe.ingredients.map((ingredient) => {
+      // Historical links and explicit exclusions belong to the snapshot; only omissions request matching.
+      if (ingredient.groceryItemId !== undefined) return ingredient;
+      const match = matchGrocery(ingredient.name, groceries);
+
+      return match ? { ...ingredient, groceryItemId: match.id, grocerySuggestions: undefined } : ingredient;
+    });
+
+    prepared = { ...change, recipe: { ...change.recipe, photo: photo.photo, ingredients } };
+    assets.push(...photo.statements);
+  }
 
   const [write, saved] = yield* database(() =>
     db.batch([
-      mealStatement(db, prepared, revision),
+      mealStatement(db, meal, prepared, revision),
       db.prepare("SELECT * FROM meals WHERE id=?").bind(meal.id),
-      ...(photo?.statements ?? []),
+      ...assets,
     ]),
   );
 
@@ -340,8 +332,8 @@ export const patchMealNote = Effect.fn("household.patchMealNote")(function* (
 ) {
   const result = yield* database(() =>
     db
-      .prepare("UPDATE meals SET note=? WHERE id=? AND note=? AND (recipe IS NOT NULL OR length(trim(?))>0)")
-      .bind(input.note, id, input.expectedNote, input.note)
+      .prepare("UPDATE meals SET note=? WHERE id=? AND note=? AND (recipe IS NOT NULL OR ? <> '')")
+      .bind(input.note, id, input.expectedNote, input.note.trim())
       .run(),
   );
 
@@ -641,6 +633,15 @@ export const addDemoData = Effect.fn("household.addDemoData")(function* (
   );
 
   const linkedSamples = yield* matchRecipeIngredients(db, sampleRecipes, [...groceries, ...additions]);
+  const meals: D1PreparedStatement[] = [];
+
+  for (const meal of sampleMeals(today)) {
+    const change = mealRecipeChange(meal, null);
+
+    if ("error" in change) return yield* new ValidationError({ message: change.error });
+    meals.push(mealStatement(db, meal, change, null));
+  }
+
   yield* database(() =>
     db.batch([
       ...additions.map((grocery) => groceryStatement(db, grocery)),
@@ -652,7 +653,7 @@ export const addDemoData = Effect.fn("household.addDemoData")(function* (
             : "",
         }),
       ),
-      ...sampleMeals(today).map((meal) => mealStatement(db, meal)),
+      ...meals,
       db.prepare("INSERT INTO shopping_lists(id,date) VALUES('sample-list',?)").bind(weekStart(today)),
       db.prepare(
         `INSERT INTO shopping_list_items(list_id,grocery_id,sources)

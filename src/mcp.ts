@@ -143,12 +143,7 @@ const collection = CollectionSchema.mapFields((fields) => ({ ...fields, id: Sche
 
 const grocery = GroceryItemSchema;
 
-const meal = MealSchema.mapFields((fields) => ({
-  ...fields,
-  recipeId: fields.recipeId.annotate({
-    description: "Source recipe ID (provenance), or null for a note-only meal with a nonblank note.",
-  }),
-}));
+const meal = MealSchema;
 
 const order = ShoppingOrderSchema;
 
