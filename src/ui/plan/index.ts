@@ -1,7 +1,7 @@
 import { Effect, Queue, Schema, Stream } from "effect";
 import { Mount, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
-import { addDays, dateKey, MealSchema, weekStart } from "../../domain";
+import { addDays, dateKey, SavedMealSchema as MealSchema, weekStart } from "../../domain";
 import { readableDate } from "../../format";
 import { icon } from "../../icons";
 import { Action, type Builder, State } from "../State";

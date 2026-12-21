@@ -1,12 +1,12 @@
-import { newGrocery, nextDinnerDate, snapshotRecipe, type Household, type MealDraft } from "../domain";
+import { newGrocery, nextDinnerDate, snapshotRecipe } from "../domain";
 import type { Route } from "../navigation";
-import type { Modal } from "./State";
+import type { Modal, State, mealDraft } from "./State";
 
 /** `undefined` means a deleted destination, `null` a page without a dialog. */
 export function resolveModal(
   next: Route,
-  household: Household,
-  mealDrafts: Readonly<Record<number, MealDraft>>,
+  household: State["data"],
+  mealDrafts: Readonly<Record<number, typeof mealDraft.Type>>,
   index: number,
 ): Modal | null | undefined {
   const missing = () => undefined;
@@ -25,26 +25,30 @@ export function resolveModal(
           meal: draft,
           returnToMeal: true,
         };
-      const meal = next.meal ? household.meals.find((meal) => meal.id === next.meal) : undefined;
-      const content = meal?.recipe ?? recipe;
 
-      if (!content || (next.meal && !meal)) return missing();
+      if (next.meal) {
+        const meal = household.meals.find((meal) => meal.id === next.meal);
 
-      return { kind: "recipe", recipe: content, meal };
+        return meal?.recipe ? { kind: "recipe", recipe: meal.recipe, meal } : missing();
+      }
+
+      return recipe ? { kind: "recipe", recipe } : missing();
     }
 
     case "editor": {
       if (next.meal) {
         const meal = household.meals.find((meal) => meal.id === next.meal);
 
-        return meal?.recipe ? { kind: "editor", recipe: meal.recipe, meal } : missing();
+        return meal?.recipe
+          ? { kind: "editor", recipe: meal.recipe, meal, expectedRevision: meal.revision }
+          : missing();
       }
 
-      if (next.id) return recipe ? { kind: "editor", recipe } : missing();
+      if (next.id) return recipe ? { kind: "editor", recipe, expectedRevision: recipe.revision } : missing();
 
       return {
         kind: "editor",
-        isNew: true,
+        expectedRevision: null,
         recipe: {
           id: crypto.randomUUID(),
           title: "",
@@ -75,6 +79,7 @@ export function resolveModal(
         meal: draft ??
           meal ?? {
             id: crypto.randomUUID(),
+            revision: null,
             recipeId: next.recipe ?? household.recipes[0]?.id ?? null,
             date: next.date ?? nextDinnerDate(household.meals, next.week),
             slot: "Dinner",
@@ -101,7 +106,7 @@ export function resolveModal(
         ? collection
           ? { kind: "collection", collection }
           : missing()
-        : { kind: "collection", collection: { id: crypto.randomUUID(), name: "" } };
+        : { kind: "collection", collection: { id: crypto.randomUUID(), name: "", revision: null } };
     }
 
     case "collections":

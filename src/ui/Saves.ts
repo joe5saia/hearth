@@ -266,6 +266,7 @@ function reflected(data: Next["data"], job: typeof Job.Type) {
 
   if (edit.kind === "order")
     return (
+      data.shoppingOrder !== null &&
       Equal.equals(data.shoppingOrder.aisles, edit.order.aisles) &&
       Equal.equals(data.shoppingOrder.items, edit.order.items)
     );
@@ -340,7 +341,7 @@ function complete(m: Next, commands: Commands, job: typeof Job.Type, receipt: Re
         m.extra = "";
         refocus(m, "extra");
       }
-    } else if (action._tag === "SubmittedList" && !action.list.revision)
+    } else if (action._tag === "SubmittedList" && action.list.revision === null)
       openList(m, commands, action.list.id);
     else if (action._tag === "SubmittedCollection" || action._tag === "DeletedCollection")
       open(m, commands, { kind: "collections" });

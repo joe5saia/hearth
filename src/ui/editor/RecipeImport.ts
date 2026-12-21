@@ -57,7 +57,7 @@ const ImportForm = Html.component({
       RequestedImport: ($) => $.evolve({ error: "" }).run(importRecipe($.model.url)),
       FailedImport: ($, { error }) => $.evolve({ error }),
       Imported: ($, { recipe, warnings }) =>
-        $.emit(Action.Opened({ modal: { kind: "editor", recipe, warnings, isNew: true } })),
+        $.emit(Action.Opened({ modal: { kind: "editor", recipe, warnings, expectedRevision: null } })),
     },
     view: (h, { url, error }) => {
       const loading = h.isRunning(ImportRecipe);

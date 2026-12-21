@@ -1,9 +1,10 @@
 import { Schema, Stream } from "effect";
 import { Mount, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
-import { displayAmount, GroceryItemSchema, newGrocery, UnitSchema } from "../../domain";
+import { displayAmount, SavedGrocerySchema, newGrocery, UnitSchema } from "../../domain";
 import { matchGrocery } from "../../groceries";
 import { icon } from "../../icons";
+import { groceryDraft } from "../State";
 
 const Message = UiSchema.TaggedEnum({
   Focused: {},
@@ -11,12 +12,12 @@ const Message = UiSchema.TaggedEnum({
   Dismissed: {},
   PressedEnter: {},
   Selected: { id: Schema.NullishOr(Schema.String) },
-  Edited: { item: Schema.toEncoded(GroceryItemSchema) },
+  Edited: { item: groceryDraft },
 });
 
 const Events = UiSchema.TaggedEnum({
   Selected: { id: Schema.NullishOr(Schema.String) },
-  Edited: { item: Schema.toEncoded(GroceryItemSchema) },
+  Edited: { item: groceryDraft },
 });
 
 // Only the open results own a document listener. The search box is inside the matcher too.
@@ -39,7 +40,7 @@ export const IngredientMatch = Html.component({
       groceryItemId: Schema.optional(Schema.NullOr(Schema.String)),
       grocerySuggestions: Schema.optional(Schema.Array(Schema.String)),
     }),
-    groceries: Schema.Array(GroceryItemSchema),
+    groceries: Schema.Array(SavedGrocerySchema),
     busy: Schema.Boolean,
   }),
   model: Schema.Struct({ query: Schema.String, open: Schema.Boolean }),

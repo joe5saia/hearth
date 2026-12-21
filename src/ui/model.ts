@@ -1,10 +1,8 @@
 import { Schema, Struct } from "effect";
 import type { Command, Component, Router } from "effect/ui";
-import type { Household } from "../domain";
-import { MealSchema } from "../domain";
 import type { Arrive } from "./history";
 import { Pending, Recovery, type Message, type Refresh, type Write } from "./Household";
-import { LocationState, State } from "./State";
+import { LocationState, mealDraft, State } from "./State";
 
 /**
  * Private provider state. The household lives in the query cache, not here, and no draft or pending write goes
@@ -15,7 +13,7 @@ export const Model = Schema.Struct({
   index: Schema.Number,
   entry: Schema.Number,
   entries: Schema.Record(Schema.String, LocationState),
-  drafts: Schema.Record(Schema.String, Schema.toEncoded(MealSchema)),
+  drafts: Schema.Record(Schema.String, mealDraft),
   resuming: Schema.Boolean,
   issued: Schema.Number,
   pending: Schema.Array(Pending),
@@ -69,7 +67,7 @@ export function shared(model: typeof Model.Type) {
  * previous snapshots.
  */
 export type Next = { -readonly [K in keyof typeof Model.Type]: (typeof Model.Type)[K] } & {
-  readonly data: Household;
+  readonly data: State["data"];
 };
 
 /** Commands issued together by one transition, after its model has been published. */

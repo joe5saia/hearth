@@ -4,12 +4,12 @@ import { Html } from "effect/ui/html";
 import {
   compareAisles,
   displayAmount,
-  GroceryItemSchema,
+  SavedGrocerySchema,
   PackageCountSchema,
   savedOrder,
   ShoppingListItemSchema,
   ShoppingListSchema,
-  ShoppingOrderSchema,
+  SavedShoppingOrderSchema,
   type ShoppingItem,
 } from "../../domain";
 import { icon } from "../../icons";
@@ -21,12 +21,12 @@ const Props = Schema.Struct({
     Schema.Struct({
       key: Schema.String,
       name: Schema.String,
-      grocery: GroceryItemSchema,
+      grocery: SavedGrocerySchema,
       entry: Schema.optional(ShoppingListItemSchema),
     }),
   ),
-  groceries: Schema.Array(GroceryItemSchema),
-  order: ShoppingOrderSchema,
+  groceries: Schema.Array(SavedGrocerySchema),
+  order: SavedShoppingOrderSchema,
   list: ShoppingListSchema,
   mode: LocationState.fields.mode,
   busy: Schema.Boolean,
@@ -81,7 +81,7 @@ function storeAisles({ groceries, order }: typeof Props.Type) {
 
 function movedOrder(props: typeof Props.Type, source: string, target: string) {
   const { mode, groceries, order } = props;
-  const key = (item: typeof GroceryItemSchema.Type) => JSON.stringify(["grocery", item.id]);
+  const key = (item: typeof SavedGrocerySchema.Type) => JSON.stringify(["grocery", item.id]);
 
   // Even in a filtered aisle, insert relative to the neighbor in the entire store catalog.
   const next =
@@ -205,7 +205,7 @@ function aisleEditor(
 
 function amountEditor(
   h: Builder,
-  item: ShoppingItem,
+  item: ShoppingItem<typeof SavedGrocerySchema.Type>,
   draft: typeof Draft.cases.Amount.Type,
   props: typeof Props.Type,
 ) {
@@ -267,7 +267,7 @@ function amountEditor(
 function row(
   h: Builder,
   props: typeof Props.Type,
-  item: ShoppingItem,
+  item: ShoppingItem<typeof SavedGrocerySchema.Type>,
   reorderable: boolean,
   draft: typeof Draft.cases.Amount.Type | null,
 ) {

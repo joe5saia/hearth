@@ -144,7 +144,11 @@ export const RecipeFields = Schema.Struct({
   ),
 });
 
-/** Readable saved recipe shape, without the write-only size limit. */
+// Content may be imported, embedded in a meal, or supplied by an older client. Only a saved
+// top-level record has authority to identify the version being edited.
+const saved = { revision: Schema.NonEmptyString };
+
+/** Recipe content including independent snapshots, without the write-only size limit. */
 export const RecipeSchema = Schema.Struct({
   id: RecipeId,
   revision: Schema.optional(Schema.String),
@@ -261,15 +265,16 @@ export function mealRecipeChange(
 /** Whole packages to buy; independent of the quantity contained in one catalog package. */
 export const PackageCountSchema = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1_000_000 }));
 
-/** Dated shopping list; several lists may share a date and none is ever finished or locked. */
-export const ShoppingListSchema = Schema.Struct({
+const listFields = {
   id: IdSchema,
-  revision: Schema.optional(Schema.String),
   date: DateSchema,
   label: Schema.String.check(Schema.isMaxLength(100)).annotate({
     description: "Optional name shown beside the date, such as Top-up; empty string for none.",
   }),
-});
+};
+
+/** A dated shopping list always identifies its saved version, even when it has no items. */
+export const ShoppingListSchema = Schema.Struct({ ...listFields, ...saved });
 
 /** Validated dated shopping list. */
 export type ShoppingList = typeof ShoppingListSchema.Type;
@@ -481,17 +486,32 @@ export const ShoppingOrderSchema = Schema.Struct({
 /** Saved ordering preferences; missing keys sort after listed keys. */
 export type ShoppingOrder = typeof ShoppingOrderSchema.Type;
 
+/** Only the recipe book owns this revision. Meal copies use their meal's revision instead. */
+export const SavedRecipeSchema = Schema.Struct({ ...RecipeSchema.fields, ...saved });
+
+/** A meal's revision guards its schedule and its private recipe together. */
+export const SavedMealSchema = Schema.Struct({ ...MealSchema.fields, ...saved });
+
+/** Catalog reads carry the guard needed by both standalone and nested grocery editors. */
+export const SavedGrocerySchema = Schema.Struct({ ...GroceryItemSchema.fields, ...saved });
+
+/** A rename or deletion must use the collection version the household saw. */
+export const SavedCollectionSchema = Schema.Struct({ ...CollectionSchema.fields, ...saved });
+
+/** The household route exists even when both sequences are empty. */
+export const SavedShoppingOrderSchema = Schema.Struct({ ...ShoppingOrderSchema.fields, ...saved });
+
 /** Complete household snapshot shared by transport and browser consumers. */
 export const HouseholdSchema = Schema.Struct({
-  collections: Schema.Array(CollectionSchema),
-  recipes: Schema.Array(RecipeSchema),
+  collections: Schema.Array(SavedCollectionSchema),
+  recipes: Schema.Array(SavedRecipeSchema),
   /** Recipe IDs from oldest to newest addition; editing a recipe keeps its place. */
   recipesAdded: Schema.Array(RecipeId),
-  meals: Schema.Array(MealSchema),
+  meals: Schema.Array(SavedMealSchema),
   shoppingLists: Schema.Array(ShoppingListSchema),
   shoppingItems: Schema.Array(ShoppingListItemSchema),
-  groceries: Schema.Array(GroceryItemSchema),
-  shoppingOrder: ShoppingOrderSchema,
+  groceries: Schema.Array(SavedGrocerySchema),
+  shoppingOrder: SavedShoppingOrderSchema,
 });
 
 /** Validated household snapshot including every dated shopping list and the shared store route. */
@@ -559,11 +579,11 @@ export function quantity(value: number): string {
 }
 
 /** A catalog grocery in store-route order, with its row on the selected list when it is on that list. */
-export type ShoppingItem = {
+export type ShoppingItem<T extends GroceryItem> = {
   /** Store-route item key, JSON.stringify(["grocery", id]); not list membership. */
   key: string;
   name: string;
-  grocery: GroceryItem;
+  grocery: T;
   entry?: ShoppingListItem | undefined;
 };
 
@@ -588,15 +608,15 @@ export function savedOrder(a: string, b: string, order: readonly string[]): numb
 }
 
 /** Sorts every catalog grocery by store route, attaching the selected list's rows by grocery ID. */
-export function shoppingList(
-  groceries: readonly GroceryItem[],
+export function shoppingList<T extends GroceryItem>(
+  groceries: readonly T[],
   order: ShoppingOrder = { aisles: [], items: [] },
   entries: readonly ShoppingListItem[] = [],
-): ShoppingItem[] {
+): ShoppingItem<T>[] {
   const byGrocery = new Map(entries.map((entry) => [entry.groceryId, entry]));
 
   return groceries
-    .map((grocery): ShoppingItem => ({
+    .map((grocery): ShoppingItem<T> => ({
       key: JSON.stringify(["grocery", grocery.id]),
       name: grocery.name,
       grocery,
@@ -639,8 +659,9 @@ export function displayAmount(item: ShoppingNeed): string {
 }
 
 /** A blank grocery item draft for the editor; `name` and `unit` prefill it. */
-export const newGrocery = (name = "", unit: Unit = "each"): GroceryDraft => ({
+export const newGrocery = (name = "", unit: Unit = "each") => ({
   id: crypto.randomUUID(),
+  revision: null,
   name,
   unit,
   quantity: 1,
@@ -677,8 +698,9 @@ export const GroceryInputSchema = Schema.Struct({
 
 /** A dated list as writes take it, with its label trimmed. */
 export const ShoppingListInputSchema = Schema.Struct({
-  ...ShoppingListSchema.fields,
-  label: trimmed(ShoppingListSchema.fields.label),
+  ...listFields,
+  revision: Schema.optional(Schema.String),
+  label: trimmed(listFields.label),
 });
 
 /** A shopping source as writes take it, with its title trimmed. */

@@ -25,7 +25,7 @@ import {
   type CookingTask,
   type StepTask,
 } from "../../cooking-contract";
-import { DateSchema, MealSchema } from "../../domain";
+import { DateSchema, SavedMealSchema as MealSchema } from "../../domain";
 import { readableDate } from "../../format";
 import { icon } from "../../icons";
 import { Dialog } from "../Dialog";

@@ -85,6 +85,50 @@ try {
       await run(); count++; console.log(`PASS ${profile}: ${name}`);
     };
     try {
+      await check("a list missing its revision cannot become a create after deletion", async () => {
+        const list = (await household()).shoppingLists.find(row => row.id === ids.list);
+        assert(list);
+        const page = await context.newPage();
+        try {
+          await page.route("**/api/household", async route => {
+            const data = await household();
+            await route.fulfill({ json: { ...data, shoppingLists: data.shoppingLists.map(row =>
+              row.id === ids.list ? { ...row, revision: undefined } : row) } });
+          });
+          await page.goto(`${root}/#/shopping?list=${ids.list}&view=shopping-lists`, { waitUntil: "networkidle" });
+          const edit = page.locator(".shopping-list-card").getByLabel(/Edit .*State smoke/);
+          await expect(edit.or(page.getByText(/Household data couldn’t be loaded/)).first()).toBeVisible();
+          if (await edit.isVisible()) {
+            await edit.click();
+            await page.locator(".shopping-list-card.editing input[maxlength]").fill("Stale edit");
+            await write(`shopping-lists/${ids.list}`, "DELETE", { expectedRevision: list.revision });
+            const response = page.waitForResponse(r => r.request().method() === "PUT");
+            await page.getByRole("button", { name: "Save", exact: true }).click();
+            const result = await response;
+            console.log(`missing revision: PUT ${result.status()} expectedRevision=${result.request().postDataJSON().expectedRevision} recreated=${(await household()).shoppingLists.some(row => row.id === list.id)}`);
+            assert.fail("A revisionless household must never open an editor");
+          }
+          await expect(page.getByText(/Household data couldn’t be loaded/).first()).toBeVisible();
+        } finally { await page.close(); }
+      });
+      await check("list delete confirmation keeps the opened revision across resume", async () => {
+        const list = (await household()).shoppingLists.find(row => row.id === ids.list);
+        assert(list);
+        await open(b, `#/shopping?list=${ids.list}&view=shopping-lists`);
+        await b.locator(".shopping-list-card").getByLabel(/Edit .*State smoke/).click();
+        const remove = b.getByRole("button", { name: "Delete list", exact: true });
+        await remove.click();
+        await write("shopping-lists", "PUT", { ...list, label: "Another shopper", expectedRevision: list.revision });
+        await resume(b);
+        const response = b.waitForResponse(r => r.request().method() === "DELETE");
+        await remove.click();
+        const result = await response;
+        const remaining = (await household()).shoppingLists.find(row => row.id === list.id);
+        console.log(`resumed delete: ${result.status()} originalGuard=${result.request().postDataJSON().expectedRevision === list.revision} kept=${remaining?.label}`);
+        assert.equal(result.status(), 409);
+        assert.equal(remaining?.label, "Another shopper");
+        await write("shopping-lists", "PUT", { ...list, expectedRevision: remaining.revision });
+      });
       await check("late amount result leaves a different rejected draft editable", async () => {
         await write("groceries", "PUT", { id: ids.other, name: "State smoke rice", quantity: 1, unit: "kg", aisle: "State smoke", url: "", aliases: [], expectedRevision: null });
         const path = `shopping-lists/${ids.list}/items`;
@@ -309,6 +353,27 @@ try {
           assert.equal((await household())[config.table].find(entry => entry.id === config.id)?.name, `New ${config.table} name`);
         }
       });
+      await check("a recipe still on screen cannot overwrite a meal converted to a note", async () => {
+        const meal = (await household()).meals.find(entry => entry.id === ids.meal);
+        assert(meal?.recipe);
+        await open(b, `#/plan?week=2026-10-31&view=recipe&id=${ids.recipe}&meal=${ids.meal}`);
+        await write("meals", "PUT", { ...meal, recipeId: null, recipe: null, scale: 1, note: "Now a note", expectedRevision: meal.revision });
+        await resume(b);
+        await b.getByRole("button", { name: "Edit meal", exact: true }).click();
+        await b.getByLabel("Meal name", { exact: true }).fill("Stale private recipe");
+        const response = b.waitForResponse(r => r.request().method() === "PUT" && r.url().endsWith("/api/meals"));
+        await b.getByRole("button", { name: "Save meal", exact: true }).click();
+        const result = await response;
+        const current = (await household()).meals.find(entry => entry.id === ids.meal);
+        console.log(`converted meal: PUT ${result.status()} originalGuard=${result.request().postDataJSON().expectedRevision === meal.revision} noteOnly=${current?.recipe === null}`);
+        assert.equal(result.status(), 409);
+        assert.equal(result.request().postDataJSON().expectedRevision, meal.revision);
+        assert.equal(current?.recipe, null);
+        assert.equal(current.note, "Now a note");
+        await open(b, `#/plan?week=2026-10-31&view=recipe&id=${ids.recipe}&meal=${ids.meal}`);
+        await expect(b.locator(".recipe-detail")).toHaveCount(0);
+        await write("meals", "PUT", { ...meal, expectedRevision: current.revision });
+      });
       await check("deleted meal cannot be recreated by an open editor", async () => {
         await open(b, `#/plan?week=2026-10-31&view=editor&id=${ids.recipe}&meal=${ids.meal}`);
         await b.getByLabel("Meal name", { exact: true }).fill("A draft for a deleted dinner");
@@ -337,6 +402,25 @@ try {
         assert.equal(saved.shoppingLists.find(entry => entry.id === ids.list)?.label, "Renamed list");
         const item = saved.shoppingItems.find(entry => entry.listId === ids.list && entry.groceryId === ids.grocery);
         assert.equal(item?.checked, 1); assert.equal(item?.packages, 3);
+      });
+      await check("a deleted list refuses the original edit and retains the draft", async () => {
+        const list = (await household()).shoppingLists.find(row => row.id === ids.list);
+        assert(list);
+        await open(b, `#/shopping?list=${ids.list}&view=shopping-lists`);
+        await b.locator(".shopping-list-card").getByRole("button", { name: new RegExp(`Edit .*${list.label}`) }).click();
+        const label = b.locator(".shopping-list-card.editing input[maxlength]");
+        await label.fill("Keep this draft");
+        await write(`shopping-lists/${ids.list}`, "DELETE", { expectedRevision: list.revision });
+        const response = b.waitForResponse(r => r.request().method() === "PUT");
+        await b.getByRole("button", { name: "Save", exact: true }).click();
+        const result = await response;
+        assert.equal(result.status(), 409);
+        assert.equal(result.request().postDataJSON().expectedRevision, list.revision);
+        await resume(b);
+        assert(!(await household()).shoppingLists.some(row => row.id === list.id));
+        console.log(`deleted list: PUT ${result.status()} originalGuard=true recreated=false`);
+        await expect(label).toHaveValue("Keep this draft");
+        await b.screenshot({ path: `${artifacts}/state-deleted-list-${profile}.png` });
       });
       assert.deepEqual(errors, [], "No uncaught browser errors");
     } catch (error) {

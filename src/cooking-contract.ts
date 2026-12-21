@@ -1038,7 +1038,7 @@ export const slotTargets = { Breakfast: 510, Lunch: 750, Dinner: 1110 } as const
 
 type PlannedMeal = {
   readonly id: string;
-  readonly revision?: string | undefined;
+  readonly revision: string;
   readonly slot: keyof typeof slotTargets;
   readonly scale: number;
   readonly note: string;
@@ -1108,7 +1108,7 @@ export function withMeals(
       ...draft.dishes,
       ...added.map((meal) => ({
         mealId: meal.id,
-        revision: meal.revision ?? "",
+        revision: meal.revision,
         title: dishTitle(meal),
         groupId: groupId(meal),
       })),
@@ -1161,7 +1161,7 @@ export function reconcileDraft(day: CookingDay, meals: readonly PlannedMeal[]): 
   const dishes = base.dishes.flatMap((dish) => {
     const meal = meals.find((item) => item.id === dish.mealId);
 
-    return meal ? [{ ...dish, revision: meal.revision ?? dish.revision }] : [];
+    return meal ? [{ ...dish, revision: meal.revision }] : [];
   });
 
   const kept = base.tasks.filter((task) => dishes.some((dish) => dish.mealId === task.mealId));

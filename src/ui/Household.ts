@@ -5,16 +5,18 @@ import { ApiError, ApiUnavailable, draft, explained, HouseholdClient } from "../
 import { browserEvent, browserOperation, browserResponse } from "../browser-observability";
 import {
   dateKey,
+  GroceryId,
   GroceryItemSchema,
   HouseholdSchema,
   MatchReportSchema,
   MealSchema,
+  RecipeId,
   RecipeSchema,
-  ShoppingListSchema,
+  ShoppingListInputSchema,
 } from "../domain";
 import { ShoppingAdditionResultSchema } from "../household-api";
 import { applyShoppingEdit } from "./Optimistic";
-import { Action, LocationState, OperationId, ShoppingEdit } from "./State";
+import { Action, LocationState, OperationId, ShoppingEdit, type State } from "./State";
 import { listName } from "./lists/format";
 
 /** Shopping taps that become an optimistic edit before they are written. */
@@ -128,7 +130,7 @@ export const Message = UiSchema.TaggedEnum({
 });
 
 /** What pages show before the first household arrives. */
-export const emptyHousehold: typeof HouseholdSchema.Type = {
+export const emptyHousehold: State["data"] = {
   recipes: [],
   recipesAdded: [],
   meals: [],
@@ -136,7 +138,7 @@ export const emptyHousehold: typeof HouseholdSchema.Type = {
   groceries: [],
   shoppingLists: [],
   shoppingItems: [],
-  shoppingOrder: { aisles: [], items: [] },
+  shoppingOrder: null,
 };
 
 const Snapshot = Schema.Struct({ data: HouseholdSchema, through: Schema.Number });
@@ -275,7 +277,12 @@ const sameRecipe = Schema.toEquivalence(Schema.toEncoded(RecipeSchema));
 
 const mealDraft = draft(MealSchema);
 
-const listDraft = draft(ShoppingListSchema);
+const listDraft = draft(ShoppingListInputSchema);
+
+// The wire record has no revision on create. Only expectedRevision can be null.
+function fields<T extends { readonly revision: string | null }>({ revision: _revision, ...record }: T) {
+  return record;
+}
 
 // `path` labels the write for telemetry and conflict recovery; the client builds the real URL from the API.
 function requestFor(job: typeof Job.Type) {
@@ -286,8 +293,6 @@ function requestFor(job: typeof Job.Type) {
     close = false,
   ) => ({ path, close, toast, call: (client: Client) => Effect.as(call(client), {}) });
 
-  const guard = (record: { readonly revision?: string | undefined }) => record.revision ?? null;
-
   if ("edit" in job) {
     const { edit } = job;
 
@@ -295,7 +300,7 @@ function requestFor(job: typeof Job.Type) {
       return request(
         "shopping-order",
         (h) =>
-          h.shopping.saveShoppingOrder({ payload: { ...edit.order, expectedRevision: guard(edit.order) } }),
+          h.shopping.saveShoppingOrder({ payload: { ...edit.order, expectedRevision: edit.order.revision } }),
         "Store route saved",
       );
     const path = `shopping-lists/${encodeURIComponent(edit.listId)}/items`;
@@ -348,9 +353,9 @@ function requestFor(job: typeof Job.Type) {
         ? request(
             "shopping-items",
             (h) =>
-              Effect.flatMap(grocery(a.item), (item) =>
+              Effect.flatMap(grocery(fields(a.item)), (item) =>
                 h.groceries.saveGroceryToList({
-                  payload: { ...item, listId: extraListId, expectedRevision: guard(item) },
+                  payload: { ...item, listId: extraListId, expectedRevision: a.item.revision },
                 }),
               ),
             `Added ${a.item.name}`,
@@ -359,20 +364,20 @@ function requestFor(job: typeof Job.Type) {
         : request(
             "groceries",
             (h) =>
-              Effect.flatMap(grocery(a.item), (item) =>
-                h.groceries.saveGrocery({ payload: { ...item, expectedRevision: guard(item) } }),
+              Effect.flatMap(grocery(fields(a.item)), (item) =>
+                h.groceries.saveGrocery({ payload: { ...item, expectedRevision: a.item.revision } }),
               ),
             "Grocery item saved",
             !a.nested,
           );
     case "DeletedGrocery":
       return request(
-        `groceries/${encodeURIComponent(a.item.id)}`,
+        `groceries/${encodeURIComponent(a.id)}`,
         (h) =>
-          Effect.flatMap(grocery(a.item), (item) =>
+          Effect.flatMap(draft(GroceryId)(a.id), (id) =>
             h.groceries.deleteGrocery({
-              params: { id: item.id },
-              payload: { expectedRevision: guard(item) },
+              params: { id },
+              payload: { expectedRevision: a.expectedRevision },
             }),
           ),
         "Grocery item deleted",
@@ -383,17 +388,17 @@ function requestFor(job: typeof Job.Type) {
         "collections",
         (h) =>
           h.collections.saveCollection({
-            payload: { ...a.collection, expectedRevision: guard(a.collection) },
+            payload: { ...fields(a.collection), expectedRevision: a.collection.revision },
           }),
         "Collection saved",
       );
     case "DeletedCollection":
       return request(
-        `collections/${encodeURIComponent(a.collection.id)}`,
+        `collections/${encodeURIComponent(a.id)}`,
         (h) =>
           h.collections.deleteCollection({
-            params: { id: a.collection.id },
-            payload: { expectedRevision: guard(a.collection) },
+            params: { id: a.id },
+            payload: { expectedRevision: a.expectedRevision },
           }),
         "Collection deleted; recipes kept",
       );
@@ -406,8 +411,8 @@ function requestFor(job: typeof Job.Type) {
         ? request(
             "meals",
             (h) =>
-              Effect.flatMap(mealDraft({ ...meal, recipe: replacement }), (saved) =>
-                h.meals.saveMeal({ payload: { ...saved, expectedRevision: guard(saved) } }),
+              Effect.flatMap(mealDraft({ ...fields(meal), recipe: replacement }), (saved) =>
+                h.meals.saveMeal({ payload: { ...saved, expectedRevision: meal.revision } }),
               ),
             "Meal saved",
             true,
@@ -416,9 +421,9 @@ function requestFor(job: typeof Job.Type) {
             "recipes",
             (h) =>
               Effect.flatMap(recipeDraft(recipe), (saved) =>
-                h.recipes.saveRecipe({ payload: { ...saved, expectedRevision: guard(saved) } }),
+                h.recipes.saveRecipe({ payload: { ...saved, expectedRevision: a.expectedRevision } }),
               ),
-            a.isNew
+            a.expectedRevision === null
               ? "Recipe saved. Automatic grocery matches appear after refresh."
               : "Recipe saved to your collection",
             true,
@@ -427,12 +432,12 @@ function requestFor(job: typeof Job.Type) {
 
     case "DeletedRecipe":
       return request(
-        `recipes/${encodeURIComponent(a.recipe.id)}`,
+        `recipes/${encodeURIComponent(a.id)}`,
         (h) =>
-          Effect.flatMap(recipeDraft(a.recipe), (recipe) =>
+          Effect.flatMap(draft(RecipeId)(a.id), (id) =>
             h.recipes.deleteRecipe({
-              params: { id: recipe.id },
-              payload: { expectedRevision: guard(recipe) },
+              params: { id },
+              payload: { expectedRevision: a.expectedRevision },
             }),
           ),
         "Recipe deleted",
@@ -442,17 +447,17 @@ function requestFor(job: typeof Job.Type) {
       return request(
         "meals",
         (h) =>
-          Effect.flatMap(mealDraft(a.meal), (meal) =>
-            h.meals.saveMeal({ payload: { ...meal, expectedRevision: guard(meal) } }),
+          Effect.flatMap(mealDraft(fields(a.meal)), (meal) =>
+            h.meals.saveMeal({ payload: { ...meal, expectedRevision: a.meal.revision } }),
           ),
         "Meal plan updated",
         true,
       );
     case "DeletedMeal":
       return request(
-        `meals/${encodeURIComponent(a.meal.id)}`,
+        `meals/${encodeURIComponent(a.id)}`,
         (h) =>
-          h.meals.deleteMeal({ params: { id: a.meal.id }, payload: { expectedRevision: guard(a.meal) } }),
+          h.meals.deleteMeal({ params: { id: a.id }, payload: { expectedRevision: a.expectedRevision } }),
         "Meal removed",
         a.close,
       );
@@ -479,14 +484,14 @@ function requestFor(job: typeof Job.Type) {
         ? request(
             "meals",
             (h) =>
-              Effect.flatMap(mealDraft(meal), (saved) =>
-                h.meals.saveMeal({ payload: { ...saved, recipe, expectedRevision: guard(saved) } }),
+              Effect.flatMap(mealDraft(fields(meal)), (saved) =>
+                h.meals.saveMeal({ payload: { ...saved, recipe, expectedRevision: a.expectedRevision } }),
               ),
             "Grocery item linked",
           )
         : request(
             "recipes",
-            (h) => h.recipes.saveRecipe({ payload: { ...recipe, expectedRevision: guard(recipe) } }),
+            (h) => h.recipes.saveRecipe({ payload: { ...recipe, expectedRevision: a.expectedRevision } }),
             "Grocery item linked",
           );
     }
@@ -495,10 +500,10 @@ function requestFor(job: typeof Job.Type) {
       return request(
         "shopping-lists",
         (h) =>
-          Effect.flatMap(listDraft(a.list), (list) =>
-            h.shopping.saveShoppingList({ payload: { ...list, expectedRevision: guard(list) } }),
+          Effect.flatMap(listDraft(fields(a.list)), (list) =>
+            h.shopping.saveShoppingList({ payload: { ...list, expectedRevision: a.list.revision } }),
           ),
-        a.list.revision ? "List saved" : `Created ${listName(a.list)} list`,
+        a.list.revision === null ? `Created ${listName(a.list)} list` : "List saved",
       );
     case "DeletedList":
       return request(
@@ -506,7 +511,7 @@ function requestFor(job: typeof Job.Type) {
         (h) =>
           h.shopping.deleteShoppingList({
             params: { listId: a.list.id },
-            payload: { expectedRevision: guard(a.list) },
+            payload: { expectedRevision: a.list.revision },
           }),
         `Deleted ${listName(a.list)} list`,
       );

@@ -18,7 +18,10 @@ const { Action } = await import("./State");
 
 const { DateSchema, GroceryId } = await import("../domain");
 
+const data = { ...emptyHousehold, shoppingOrder: { aisles: [], items: [], revision: "order-1" } };
+
 const list = {
+  revision: "list-1",
   id: "6f1c1a52-6f43-4c39-a8f6-1d2d1e0a9b11",
   date: DateSchema.make("2026-12-16"),
   label: "",
@@ -26,7 +29,7 @@ const list = {
 
 const start = () =>
   Story.start(Hearth, { device: "desktop", mobileLayout: false, route: readRoute("#/shopping") })
-    .loaded("household", { data: emptyHousehold, through: 0 })
+    .loaded("household", { data, through: 0 })
     .resolve(Measure, undefined)
     .resolve(Arrive, Component.noop)
     .resolve(Measure, undefined);
@@ -85,7 +88,10 @@ describe("Hearth", () => {
   });
 
   it("does not open a created list on an older read or issue another write on Retry", () => {
-    const s = start().send(dispatch(Action.SubmittedList({ list, operationId: crypto.randomUUID() })));
+    const s = start().send(
+      dispatch(Action.SubmittedList({ list: { ...list, revision: null }, operationId: crypto.randomUUID() })),
+    );
+
     const [job] = jobs(s);
     const answer = receipt(job, "accepted");
     s.resolve(Write, Message.Written({ receipt: answer }))
@@ -93,11 +99,11 @@ describe("Hearth", () => {
       .expectHas(RecordSave.make({ job, receipt: answer, refreshFailed: true }))
       .resolve(RecordSave, undefined);
     const previous = { ...list, id: crypto.randomUUID() };
-    s.loaded("household", { data: { ...emptyHousehold, shoppingLists: [previous] }, through: 0 })
+    s.loaded("household", { data: { ...data, shoppingLists: [previous] }, through: 0 })
       .resolve(Measure, undefined)
       .expectNone();
     s.send(dispatch(Action.Retried())).expectExact(Refresh).resolve(Refresh, Component.noop);
-    s.loaded("household", { data: { ...emptyHousehold, shoppingLists: [previous, list] }, through: 1 });
+    s.loaded("household", { data: { ...data, shoppingLists: [previous, list] }, through: 1 });
     expect(s.pending.find((run) => run.command.name === "ShowAddress")?.command.args).toEqual({
       hash: expect.stringContaining(list.id),
     });

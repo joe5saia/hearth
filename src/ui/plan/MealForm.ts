@@ -1,10 +1,17 @@
 import { Effect, Schema, Stream } from "effect";
 import { Component, Mount, Subscription, UiSchema } from "effect/ui";
 import { Html, HtmlCommand } from "effect/ui/html";
-import { matchesRecipeSearch, MealSchema, quantity, RecipeSchema, snapshotRecipe } from "../../domain";
+import {
+  ExpectedRevisionSchema,
+  matchesRecipeSearch,
+  MealSchema,
+  quantity,
+  RecipeSchema,
+  snapshotRecipe,
+} from "../../domain";
 import { icon } from "../../icons";
 import { Photo } from "../Photo";
-import { Action, type Builder, type State } from "../State";
+import { Action, type Builder, mealDraft, type State } from "../State";
 
 const Message = UiSchema.TaggedEnum({
   ChangedType: { noteOnly: Schema.Boolean },
@@ -36,8 +43,6 @@ const scales = Array.from({ length: 400 }, (_, i) => (i + 1) / 4);
 
 const isSlot = Schema.is(MealSchema.fields.slot);
 
-const mealDraft = Schema.toEncoded(MealSchema);
-
 const Editor = Html.component({
   name: "MealForm",
   props: Schema.Struct({
@@ -50,7 +55,12 @@ const Editor = Html.component({
   model: Schema.Struct({
     // A cleared date and the recipe placeholder are valid while typing, not on submission.
     draft: Schema.toEncoded(
-      Schema.Struct({ ...MealSchema.fields, date: Schema.String, recipeId: Schema.NullOr(Schema.String) }),
+      Schema.Struct({
+        ...MealSchema.fields,
+        revision: ExpectedRevisionSchema,
+        date: Schema.String,
+        recipeId: Schema.NullOr(Schema.String),
+      }),
     ),
     noteOnly: Schema.Boolean,
     search: Schema.String,
@@ -126,7 +136,9 @@ const Editor = Html.component({
           }),
         );
       case "Removed":
-        return $.emit(Action.DeletedMeal({ meal, close: true }));
+        return meal.revision === null
+          ? $.model
+          : $.emit(Action.DeletedMeal({ id: meal.id, expectedRevision: meal.revision, close: true }));
     }
   },
   view: (h, { draft, noteOnly, search, debounced, choosing }) => {

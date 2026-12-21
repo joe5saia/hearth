@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { Schema } from "effect";
-import { HouseholdSchema, ShoppingListSchema, type GroceryDraft, type RecipeDraft } from "../src/domain.ts";
+import { HouseholdSchema, ShoppingListInputSchema, type GroceryDraft, type RecipeDraft } from "../src/domain.ts";
 
 // Real browser, Worker and SQLite; fault injection only at the browser HTTP boundary.
 const url = process.argv[2] ?? "http://localhost:5173";
@@ -16,7 +16,7 @@ const check = (expression: string, message: string) => {
   browser("eval", `(() => { if (!(${expression})) throw new Error(${JSON.stringify(message)}); return true; })()`);
   console.log(`PASS ${message}`);
 };
-const request = async (path: string, method = "GET", value?: GroceryDraft | RecipeDraft | typeof ShoppingListSchema.Encoded | { items: { groceryId: string }[] }) => {
+const request = async (path: string, method = "GET", value?: GroceryDraft | RecipeDraft | typeof ShoppingListInputSchema.Encoded | { items: { groceryId: string }[] }) => {
   // Refresh guards only for intentional fixture setup/restoration, never browser writes.
   let payload = value === undefined ? null : JSON.stringify(value);
   const [resource, id, items] = path.split("/");
@@ -67,7 +67,7 @@ try {
   browser("set", "viewport", "1280", "900", "2");
   if (runs("lists")) {
     // IDs that only survive deletion when the browser encodes the complete ID into one path segment.
-    const lists: (typeof ShoppingListSchema.Encoded)[] = [
+    const lists: (typeof ShoppingListInputSchema.Encoded)[] = [
       { id: `${prefix}?query`, date: "2026-11-01", label: "Deletion query list" },
       { id: prefix, date: "2026-11-01", label: "Deletion plain list" },
       { id: `${prefix}#fragment`, date: "2026-11-01", label: "Deletion fragment list" },

@@ -53,6 +53,7 @@ function act(m: Next, commands: Commands, a: Action) {
         kind: "meal",
         meal: {
           id: crypto.randomUUID(),
+          revision: null,
           recipeId: a.recipeId === undefined ? (data.recipes[0]?.id ?? null) : a.recipeId,
           date: a.date ?? nextDinnerDate(data.meals, route.week),
           slot: "Dinner",

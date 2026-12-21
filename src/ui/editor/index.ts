@@ -303,7 +303,7 @@ const instructions = Editor.view((h, { recipe }) =>
 
 const about = Editor.view((h, { recipe, photoError, meal }) => {
   const uploaded = /^(data:|\/photos\/upload-)/.test(recipe.photo);
-  const imported = h.props.isNew && !meal;
+  const imported = h.props.expectedRevision === null && !meal;
 
   return h.details
     .key("about")
@@ -363,7 +363,7 @@ const Form = Editor.make({
   onPropsChange: ({ result }, previous) =>
     result && result.operationId !== previous.result?.operationId ? Message.ReceivedResult() : undefined,
   view: (h, model) => {
-    const { busy, error, isNew, removable, warnings } = h.props;
+    const { busy, error, expectedRevision, removable, warnings } = h.props;
     const { recipe, meal, importError, confirmDelete } = model;
     const importing = h.isRunning(ImportRecipe);
     const syncing = h.isRunning(Sync);
@@ -378,7 +378,7 @@ const Form = Editor.make({
             .class("recipe-fields-content")
             .disabled(busy || syncing || importing)
             .children(
-              isNew &&
+              expectedRevision === null &&
                 !meal &&
                 h.label.class("recipe-link-field").children(
                   "Paste a recipe link and press Enter to import it",
@@ -460,7 +460,7 @@ export function RecipeForm(h: Builder, state: State) {
   const { modal, data, busy, error, result, editorGeneration } = state;
 
   if (modal?.kind !== "editor") return [];
-  const { recipe, meal, isNew, warnings } = modal;
+  const { recipe, meal, expectedRevision, warnings } = modal;
 
   return [
     Form(h, {
@@ -468,7 +468,7 @@ export function RecipeForm(h: Builder, state: State) {
       props: {
         recipe,
         meal,
-        isNew,
+        expectedRevision,
         warnings,
         collections: data.collections,
         groceries: data.groceries,

@@ -5,14 +5,15 @@ import {
   displayAmount,
   HouseholdSchema,
   ingredientSections,
-  MealSchema,
+  ExpectedRevisionSchema,
+  SavedRecipeSchema,
   quantity,
   RecipeSchema,
 } from "../../domain";
 import { readableDate } from "../../format";
 import { icon } from "../../icons";
 import { Photo } from "../Photo";
-import { Action, type Builder, State } from "../State";
+import { Action, type Builder, mealDraft, State } from "../State";
 import { MealNote } from "./MealNote";
 
 const Steps = Html.ref("RecipeDetail.steps", "section");
@@ -33,9 +34,10 @@ const Message = Schema.Union([Events, Jump]);
 
 const Props = Schema.Struct({
   recipe: RecipeSchema,
-  meal: Schema.optional(Schema.toEncoded(MealSchema)),
+  meal: Schema.optional(mealDraft),
+  expectedRevision: ExpectedRevisionSchema,
   scale: Schema.Number,
-  sourceRecipe: Schema.optional(RecipeSchema),
+  sourceRecipe: Schema.optional(SavedRecipeSchema),
   history: HouseholdSchema.fields.meals,
   groceries: HouseholdSchema.fields.groceries,
   returnToMeal: Schema.Boolean,
@@ -46,7 +48,7 @@ const Props = Schema.Struct({
 
 function Ingredients(
   h: Html.H<typeof Message.Type>,
-  { recipe, meal, scale, groceries, busy, returnToMeal, error }: typeof Props.Type,
+  { recipe, meal, expectedRevision, scale, groceries, busy, returnToMeal, error }: typeof Props.Type,
 ) {
   return h.section(
     h.div.class("ingredients-heading").children(
@@ -105,7 +107,11 @@ function Ingredients(
                         .key(product.id)
                         .attrs({ type: "button", "aria-pressed": `${selected}` })
                         .disabled(busy || returnToMeal)
-                        .on("click", Action.LinkedGrocery({ recipe, meal, index, id: product.id }))
+                        .on("click", () =>
+                          expectedRevision === null
+                            ? undefined
+                            : Action.LinkedGrocery({ recipe, meal, expectedRevision, index, id: product.id }),
+                        )
                         .children(
                           h.span(product.name, h.small(`${displayAmount(product)} per package`)),
                           icon(h, selected ? "Check" : "Plus", 16),
@@ -218,7 +224,12 @@ const Detail = Html.component({
               h.button
                 .class("text-button")
                 .attr("aria-label", editLabel)
-                .on("click", Action.Opened({ modal: { kind: "editor", recipe, meal } }))
+                .on(
+                  "click",
+                  Action.Opened({
+                    modal: { kind: "editor", recipe, meal, expectedRevision: h.props.expectedRevision },
+                  }),
+                )
                 .children(icon(h, "Pencil", 14), ` ${editLabel}`),
           ),
           h.div.class("recipe-section-nav").children(
@@ -310,22 +321,27 @@ export function RecipeDetail(
   if (modal?.kind !== "recipe") return;
   const { returnToMeal = false } = modal;
 
+  // A note no longer owns this recipe. Don't pair the old copy on screen with the note's revision.
   const savedMeal =
-    modal.meal && !returnToMeal ? data.meals.find((entry) => entry.id === modal.meal?.id) : undefined;
+    modal.meal && !returnToMeal
+      ? data.meals.find((entry) => entry.id === modal.meal?.id && entry.recipe)
+      : undefined;
 
   const meal = savedMeal ?? modal.meal;
 
-  const recipe = returnToMeal
-    ? modal.recipe
-    : meal
-      ? (savedMeal?.recipe ?? modal.recipe)
-      : (data.recipes.find((entry) => entry.id === modal.recipe.id) ?? modal.recipe);
+  const book = !modal.meal
+    ? (data.recipes.find((entry) => entry.id === modal.recipe.id) ?? modal.recipe)
+    : undefined;
+
+  const recipe = book ?? savedMeal?.recipe ?? modal.recipe;
+  const expectedRevision = modal.meal ? (savedMeal ?? modal.meal).revision : (book ?? modal.recipe).revision;
 
   return Detail(h, {
     key: `${meal?.id ?? recipe.id}:${editorGeneration}`,
     props: {
       recipe,
       meal,
+      expectedRevision,
       scale: route.scale ?? meal?.scale ?? 1,
       groceries: data.groceries,
       sourceRecipe: meal ? data.recipes.find((entry) => entry.id === meal.recipeId) : undefined,

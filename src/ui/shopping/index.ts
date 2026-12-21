@@ -86,7 +86,7 @@ export function ShoppingPage(h: Builder, state: State) {
   const { data, busy, route, shoppingPending, debouncedBuilderSearch, extra, inlineResult, focus } = state;
   const list = currentList(state);
 
-  if (!list)
+  if (!list || !data.shoppingOrder)
     return h.div.class("empty-state").children(
       icon(h, "ShoppingBasket", 32),
       h.h2("No shopping lists yet"),
@@ -97,7 +97,7 @@ export function ShoppingPage(h: Builder, state: State) {
         .on("click", () =>
           Action.SubmittedList({
             operationId: crypto.randomUUID(),
-            list: { id: crypto.randomUUID(), date: dateKey(new Date()), label: "" },
+            list: { id: crypto.randomUUID(), date: dateKey(new Date()), label: "", revision: null },
           }),
         )
         .children(icon(h, "Plus", 16), " Start a list for today"),

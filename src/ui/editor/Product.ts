@@ -1,12 +1,9 @@
 import { Schema } from "effect";
 import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
-import { GroceryItemSchema } from "../../domain";
 import { Dialog } from "../Dialog";
 import { GroceryForm } from "../groceries";
-import { Action, OperationId } from "../State";
-
-const item = Schema.toEncoded(GroceryItemSchema);
+import { Action, groceryDraft as item, OperationId } from "../State";
 
 const product = Schema.Struct({ index: Schema.Number, item, pending: Schema.optional(OperationId) });
 

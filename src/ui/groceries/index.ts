@@ -1,7 +1,7 @@
 import { Schema } from "effect";
 import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
-import { displayAmount, GroceryItemSchema, RecipeSchema } from "../../domain";
+import { displayAmount, SavedGrocerySchema, SavedRecipeSchema } from "../../domain";
 import { icon } from "../../icons";
 import { Action, aisles, type Builder, OperationId, State } from "../State";
 import { GroceryForm } from "./GroceryForm";
@@ -41,15 +41,18 @@ export function GroceryBody(h: Builder, state: State) {
     onEmit: {
       Submitted: ({ item }) => Action.SubmittedGrocery({ item, operationId: crypto.randomUUID() }),
       Cancelled: () => Action.Closed(),
-      Removed: () => Action.DeletedGrocery({ item: modal.item }),
+      Removed: () =>
+        modal.item.revision === null
+          ? Action.Closed()
+          : Action.DeletedGrocery({ id: modal.item.id, expectedRevision: modal.item.revision }),
     },
   });
 }
 
 const Message = UiSchema.TaggedEnum({
   ChangedSearch: { search: Schema.String },
-  EditedItem: { item: GroceryItemSchema },
-  EditedRecipe: { recipe: RecipeSchema },
+  EditedItem: { item: SavedGrocerySchema },
+  EditedRecipe: { recipe: SavedRecipeSchema },
   RequestedMatch: {},
   CompletedMatch: {},
 });
@@ -58,8 +61,8 @@ const GroceryManager = Html.component({
   name: "GroceryManager",
   restore: false,
   props: Schema.Struct({
-    groceries: Schema.Array(GroceryItemSchema),
-    recipes: Schema.Array(RecipeSchema),
+    groceries: Schema.Array(SavedGrocerySchema),
+    recipes: Schema.Array(SavedRecipeSchema),
     search: Schema.String,
     busy: Schema.Boolean,
     result: State.fields.result,
@@ -80,7 +83,8 @@ const GroceryManager = Html.component({
   update: {
     ChangedSearch: ($, { search }) => $.emit(Action.ChangedRoute({ patch: { search }, replace: true })),
     EditedItem: ($, { item }) => $.emit(Action.Opened({ modal: { kind: "grocery", item } })),
-    EditedRecipe: ($, { recipe }) => $.emit(Action.Opened({ modal: { kind: "editor", recipe } })),
+    EditedRecipe: ($, { recipe }) =>
+      $.emit(Action.Opened({ modal: { kind: "editor", recipe, expectedRevision: recipe.revision } })),
     RequestedMatch: ($) => {
       if ($.props.busy || $.model.matching) return $.model;
       const operationId = crypto.randomUUID();

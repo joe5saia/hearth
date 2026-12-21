@@ -7,7 +7,11 @@ import {
   RecipeFields,
   RecipeId,
   GroceryId,
-  RecipeSchema,
+  SavedRecipeSchema,
+  SavedMealSchema,
+  SavedGrocerySchema,
+  SavedCollectionSchema,
+  SavedShoppingOrderSchema,
   IngredientSchema,
   IdSchema,
   DateSchema,
@@ -123,9 +127,7 @@ const fields = Schema.Struct({
   }),
 });
 
-const recipe = RecipeSchema;
-
-const recipesOutput = Schema.Struct({ recipes: Schema.Array(recipe) });
+const recipesOutput = Schema.Struct({ recipes: Schema.Array(SavedRecipeSchema) });
 
 const getOutput = Schema.Struct({ ...recipesOutput.fields, missingIds: Schema.Array(id) });
 
@@ -139,13 +141,11 @@ const range = Schema.Struct({ start: date, end: date }).check(
 );
 
 // Migration-generated collection IDs can exceed the ID limit for new writes.
-const collection = CollectionSchema.mapFields((fields) => ({ ...fields, id: Schema.String }));
+const collection = SavedCollectionSchema.mapFields((fields) => ({ ...fields, id: Schema.String }));
 
-const grocery = GroceryItemSchema;
+const grocery = SavedGrocerySchema;
 
-const meal = MealSchema;
-
-const order = ShoppingOrderSchema;
+const meal = SavedMealSchema;
 
 // Optional inputs use optionalKey: Schema.optional would advertise null, which the domain rejects.
 const shoppingSource = Schema.Struct({
@@ -655,7 +655,7 @@ export function recipeMcp(
               "Create or rename a collection. Omit id and send expectedRevision null to create; use an existing id and its revision from list_collections to rename. Renaming also updates its recipes. Names must be unique ignoring case. Returns {collection}. Omitted id creates a new ID: read before retrying an ambiguous failure.",
             inputSchema: mcpSchema(
               Schema.Struct({
-                ...collection.fields,
+                ...CollectionSchema.fields,
                 expectedRevision,
                 id: Schema.optionalKey(id),
                 name: CollectionInputSchema.fields.name,
@@ -701,7 +701,7 @@ export function recipeMcp(
               "Create or fully replace a grocery catalog product. Omit id and send expectedRevision null to create; supply its existing ID and its revision from list_groceries to edit. All other fields are required; read list_groceries first and preserve fields you are not changing. quantity/unit describe ONE package. aliases enable exact unambiguous ingredient matching. Returns {grocery}. Read before retrying when id was omitted.",
             inputSchema: mcpSchema(
               Schema.Struct({
-                ...grocery.fields,
+                ...GroceryItemSchema.fields,
                 expectedRevision,
                 id: Schema.optionalKey(grocery.fields.id),
                 name: GroceryInputSchema.fields.name,
@@ -774,7 +774,7 @@ export function recipeMcp(
             description:
               "Add or edit a planned meal. Omit id and send expectedRevision null to add; reuse an existing meal ID with its revision from list_meals to move its date/slot or change its scale/note. recipe is optional: omit to copy the source on creation or recipeId change, or preserve the saved snapshot otherwise. Supply the full recipe (under 1.9 MB, id matching recipeId when nonnull) to edit only this meal, never the source or another meal. After source deletion, keep recipeId null; omit recipe to preserve the snapshot or supply it to edit. All scheduling fields are required; read list_meals before editing. To create a note-only meal set recipeId to null, omit recipe or set it to null, use a nonblank note and scale 1. To convert an existing meal to a note, explicitly set recipeId and recipe to null. Otherwise scale = desired servings / meal.recipe.servings. Multiple meals in one slot are allowed. Returns {meal} with recipe always present, null for notes. Meals do not add shopping items; use add_shopping_items with a source for the meal. Read before retrying when id was omitted.",
             inputSchema: mcpSchema(
-              Schema.Struct({ ...meal.fields, expectedRevision, id: Schema.optionalKey(id) }),
+              Schema.Struct({ ...MealSchema.fields, expectedRevision, id: Schema.optionalKey(id) }),
             ),
             outputSchema: mcpSchema(Schema.Struct({ meal })),
             annotations: {
@@ -804,7 +804,6 @@ export function recipeMcp(
                 lists: Schema.Array(
                   Schema.Struct({
                     ...ShoppingListSchema.fields,
-                    revision: Schema.String,
                     items: Schema.Number,
                     checked: Schema.Number,
                   }),
@@ -900,7 +899,7 @@ export function recipeMcp(
                     checkedAt: ShoppingListItemSchema.fields.checkedAt,
                   }),
                 ),
-                shoppingOrder: order,
+                shoppingOrder: SavedShoppingOrderSchema,
               }),
             ),
             annotations: readAnnotations,
@@ -1061,7 +1060,7 @@ export function recipeMcp(
           {
             description:
               "Replace the household's single saved store route, shared by every shopping list. aisles are exact aisle strings; items are item.key strings from get_shopping_list (NOT groceryId), or JSON.stringify([\"grocery\", id]) using IDs from list_groceries to arrange any catalog products, even when not on a list. Each array must contain unique values. Omitted entries follow the app's default order; empty arrays reset it. Both arrays replace the entire previous order and apply to every list. expectedRevision is shoppingOrder.revision from get_shopping_list or the last set_shopping_order. Does not change list membership. Returns {ok, revision}.",
-            inputSchema: mcpSchema(Schema.Struct({ ...order.fields, expectedRevision })),
+            inputSchema: mcpSchema(Schema.Struct({ ...ShoppingOrderSchema.fields, expectedRevision })),
             outputSchema: mcpSchema(Schema.Struct({ ...ok.fields, revision: Schema.String })),
             annotations: {
               readOnlyHint: false,

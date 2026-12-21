@@ -40,10 +40,8 @@ export const checkRevision = Effect.fn("storage.checkRevision")(function* (
   db: D1Database,
   table: "recipes" | "meals",
   id: string,
-  expectedRevision?: string | null,
+  revision: string | null,
 ) {
-  const revision = yield* requireRevision(expectedRevision);
-
   const valid = yield* database(() =>
     db
       .prepare(`SELECT 1 WHERE
@@ -63,10 +61,8 @@ export const deleteVersion = Effect.fn("storage.deleteVersion")(function* (
   db: D1Database,
   table: "meals" | "shopping_lists" | "collections",
   id: string,
-  expectedRevision?: string | null,
+  revision: string | null,
 ) {
-  const revision = yield* requireRevision(expectedRevision);
-
   const result = yield* database(() =>
     db.prepare(`DELETE FROM ${table} WHERE id=? AND revision=?`).bind(id, revision).run(),
   );

@@ -73,7 +73,7 @@ const Switcher = Html.component({
       const operationId = crypto.randomUUID();
 
       return $.evolve({ pending: operationId }).emit(
-        Action.SubmittedList({ operationId, list: { id, date: $.model.date, label: "" } }),
+        Action.SubmittedList({ operationId, list: { id, date: $.model.date, label: "", revision: null } }),
       );
     },
     Completed: ($, { ok }) => {
@@ -170,6 +170,7 @@ const Lists = UiSchema.TaggedEnum({
   StartedEdit: { list: ShoppingListSchema },
   CanceledEdit: {},
   RequestedDelete: {},
+  KeptList: {},
   ChangedDraft: { editing: Schema.Boolean, field: Schema.Literals(["date", "label"]), value: Schema.String },
   Requested: { action: Action },
   Completed: {},
@@ -199,13 +200,14 @@ const Manager = Html.component({
       $.evolve({ edit: { list, draft: { date: list.date, label: list.label }, deleting: false } }),
     CanceledEdit: ($) => $.evolve({ edit: null }),
     RequestedDelete: ($) => $.evolve({ edit: (edit) => edit && { ...edit, deleting: true } }),
+    KeptList: ($) => $.evolve({ edit: (edit) => edit && { ...edit, deleting: false } }),
     ChangedDraft: ($, { editing, field, value }) =>
       editing
         ? $.evolve({ edit: (edit) => edit && { ...edit, draft: { ...edit.draft, [field]: value } } })
         : $.evolve({ create: (draft) => ({ ...draft, [field]: value }) }),
     Requested: ($, { action }) => {
       if (action._tag !== "SubmittedList" && action._tag !== "DeletedList") return $.emit(action);
-      const creating = action._tag === "SubmittedList" && !action.list.revision;
+      const creating = action._tag === "SubmittedList" && action.list.revision === null;
 
       return $.evolve({ pending: { operationId: action.operationId, creating } }).emit(action);
     },
@@ -230,7 +232,13 @@ const Manager = Html.component({
 
     const selected = currentList(h.props);
     const busy = h.props.busy || h.props.shoppingPending > 0;
-    const { upcoming, earlier } = groupedLists(shoppingLists);
+
+    // Keep the editor mounted across a rename, move or deletion without adopting a newer guard.
+    const visible = edit
+      ? [...shoppingLists.filter((list) => list.id !== edit.list.id), edit.list]
+      : shoppingLists;
+
+    const { upcoming, earlier } = groupedLists(visible);
 
     const form = (draft: typeof Draft.Type, list?: ShoppingList) => {
       const editing = !!list;
@@ -245,7 +253,7 @@ const Manager = Html.component({
             : Lists.Requested({
                 action: Action.SubmittedList({
                   operationId: crypto.randomUUID(),
-                  list: { ...(list ?? { id: crypto.randomUUID() }), date: draft.date, label },
+                  list: { ...(list ?? { id: crypto.randomUUID(), revision: null }), date: draft.date, label },
                 }),
               }),
         )
@@ -323,7 +331,7 @@ const Manager = Html.component({
                       .disabled(busy)
                       .on("click", () =>
                         Lists.Requested({
-                          action: Action.DeletedList({ list, operationId: crypto.randomUUID() }),
+                          action: Action.DeletedList({ list: edit.list, operationId: crypto.randomUUID() }),
                         }),
                       )
                       .children("Delete list"),
@@ -331,7 +339,7 @@ const Manager = Html.component({
                       .attr("type", "button")
                       .class("secondary")
                       .disabled(busy)
-                      .on("click", Lists.StartedEdit({ list }))
+                      .on("click", Lists.KeptList())
                       .children("Keep it"),
                   )
               : form(edit.draft, edit.list),
@@ -422,7 +430,7 @@ const Manager = Html.component({
         error && h.p.attr("role", "alert").class("form-error").children(error),
         section("Upcoming", upcoming),
         section("Earlier", earlier),
-        !shoppingLists.length &&
+        !visible.length &&
           h.p.class("muted").children("No shopping lists yet. Create one for your next shop."),
       );
   },

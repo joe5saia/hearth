@@ -1,7 +1,7 @@
 import { Effect, Queue, Schema, Stream } from "effect";
 import { Mount, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
-import { MealSchema, quantity } from "../../domain";
+import { SavedMealSchema, quantity } from "../../domain";
 import { icon } from "../../icons";
 import { Photo } from "../Photo";
 import { Action } from "../State";
@@ -250,7 +250,7 @@ const TrackGesture = Mount.makeStream("TrackMealGesture", {}, (card: HTMLButtonE
 /** Each keyed card edits or deletes the planned snapshot, never the live recipe. */
 export const MealCard = Html.component({
   name: "MealCard",
-  props: Schema.Struct({ meal: MealSchema, busy: Schema.Boolean }),
+  props: Schema.Struct({ meal: SavedMealSchema, busy: Schema.Boolean }),
   model: Schema.Struct({ ...swipe, menu: Schema.Boolean }),
   message: Message,
   events: Action,
@@ -269,10 +269,16 @@ export const MealCard = Html.component({
       case "DismissedMenu":
         return $.evolve({ menu: false });
       case "Removed":
-        return $.evolve({ menu: false }).emit(Action.DeletedMeal({ meal, close: false }));
+        return $.evolve({ menu: false }).emit(
+          Action.DeletedMeal({ id: meal.id, expectedRevision: meal.revision, close: false }),
+        );
       case "Edited":
         return $.evolve({ menu: false }).emit(
-          Action.Opened({ modal: recipe ? { kind: "editor", recipe, meal } : { kind: "meal", meal } }),
+          Action.Opened({
+            modal: recipe
+              ? { kind: "editor", recipe, meal, expectedRevision: meal.revision }
+              : { kind: "meal", meal },
+          }),
         );
       case "Opened":
         return $.emit(

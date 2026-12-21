@@ -4,6 +4,7 @@ import {
   matchesRecipeSearch,
   RecipeFields,
   RecipeSchema,
+  SavedRecipeSchema,
   RecipeWriteSchema,
   RecipeId,
   type Recipe,
@@ -18,7 +19,6 @@ import {
   ValidationError,
   database,
   decodeStored,
-  requireRevision,
   staleWrite,
   checkRevision,
 } from "./storage";
@@ -36,8 +36,7 @@ export type RecipeRow = Omit<RecipeDraft, "ingredients" | "instructions"> & {
 export const decodeRecipes = decodeStored(
   Schema.Array(
     Schema.Struct({
-      ...RecipeSchema.fields,
-      revision: Schema.NonEmptyString,
+      ...SavedRecipeSchema.fields,
       ingredients: Schema.fromJsonString(RecipeSchema.fields.ingredients),
       instructions: Schema.fromJsonString(RecipeSchema.fields.instructions),
     }),
@@ -45,7 +44,7 @@ export const decodeRecipes = decodeStored(
 );
 
 /** Builds a conditional write; null permits creation only, never replacement. */
-export function recipeStatement(db: D1Database, recipe: Recipe, expectedRevision: string | null = null) {
+export function recipeStatement(db: D1Database, recipe: Recipe, expectedRevision: string | null) {
   return db
     .prepare(`INSERT INTO recipes (id,title,description,servings,minutes,category,photo,source,ingredients,instructions)
     SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10 WHERE ?11 IS NULL OR EXISTS (SELECT 1 FROM recipes WHERE id=?1 AND revision=?11)
@@ -215,7 +214,9 @@ export const createRecipes = Effect.fn("recipes.createRecipes")(function* (
   );
 
   yield* database(() =>
-    db.batch(prepared.flatMap(({ recipe, statements }) => [recipeStatement(db, recipe), ...statements])),
+    db.batch(
+      prepared.flatMap(({ recipe, statements }) => [recipeStatement(db, recipe, null), ...statements]),
+    ),
   );
 
   const saved = yield* getRecipes(
@@ -350,7 +351,7 @@ export function hasStoredSections(db: D1Database, kind: "recipe" | "meal", id: s
 export const saveRecipe = Effect.fn("recipes.saveRecipe")(function* (
   db: D1Database,
   recipe: Recipe,
-  expectedRevision?: string | null,
+  expectedRevision: string | null,
 ) {
   const revision = yield* checkRevision(db, "recipes", recipe.id, expectedRevision);
 
@@ -391,10 +392,8 @@ export const saveRecipe = Effect.fn("recipes.saveRecipe")(function* (
 export const deleteRecipe = Effect.fn("recipes.deleteRecipe")(function* (
   db: D1Database,
   id: RecipeId,
-  expectedRevision?: string | null,
+  revision: string | null,
 ) {
-  const revision = yield* requireRevision(expectedRevision);
-
   const result = yield* database(() =>
     db.prepare("DELETE FROM recipes WHERE id=? AND revision=?").bind(id, revision).run(),
   );

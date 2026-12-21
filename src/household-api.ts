@@ -182,7 +182,7 @@ export const sectionsHeader = "X-Hearth-Ingredient-Sections";
  * revision before the record is validated; the record's own `revision` is the stored value it came from.
  */
 const guarded = <Fields extends Schema.Struct.Fields>(fields: Fields) =>
-  Schema.Struct({ ...fields, expectedRevision: Schema.optional(ExpectedRevisionSchema) });
+  Schema.Struct({ ...fields, expectedRevision: ExpectedRevisionSchema });
 
 /** A guarded delete's body names only the revision being deleted. */
 const RevisionOnly = guarded({});

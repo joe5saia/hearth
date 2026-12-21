@@ -2,8 +2,12 @@ import { Array, Effect, Schema } from "effect";
 import {
   HouseholdSchema,
   CollectionSchema,
+  SavedCollectionSchema,
+  SavedMealSchema,
+  SavedShoppingOrderSchema,
   IdSchema,
   MealSchema,
+  ShoppingListInputSchema,
   ShoppingListSchema,
   ShoppingListItemSchema,
   ShoppingPurchaseSchema,
@@ -18,7 +22,6 @@ import {
   type MealRecipeChange,
   type Collection,
   type Meal,
-  type ShoppingList,
   type ShoppingAddition,
   type ShoppingOrder,
   type CalendarDate,
@@ -31,7 +34,6 @@ import {
   ValidationError,
   MissingReference,
   Conflict,
-  requireRevision,
   staleWrite,
   deleteVersion,
 } from "./storage";
@@ -46,20 +48,13 @@ const validate = <S extends Schema.Constraint>(schema: S, input: S["Encoded"], m
 
 const ok = { ok: true } as const;
 
-const SavedCollectionSchema = Schema.Struct({ ...CollectionSchema.fields, revision: Schema.NonEmptyString });
-
 const decodeCollection = decodeStored(SavedCollectionSchema);
 
 const decodeCollections = decodeStored(Schema.Array(SavedCollectionSchema));
 
 const decodeCollectionNames = decodeStored(Schema.Array(Schema.Struct({ name: Schema.String })));
 
-const SavedShoppingListSchema = Schema.Struct({
-  ...ShoppingListSchema.fields,
-  revision: Schema.NonEmptyString,
-});
-
-const decodeShoppingList = decodeStored(SavedShoppingListSchema);
+const decodeShoppingList = decodeStored(ShoppingListSchema);
 
 const decodePurchases = decodeStored(Schema.Array(ShoppingPurchaseSchema));
 
@@ -76,8 +71,7 @@ const shoppingItemColumns =
   "list_id AS listId,grocery_id AS groceryId,checked,packages,sources,added_at AS addedAt,checked_at AS checkedAt";
 
 const StoredMeal = Schema.Struct({
-  ...MealSchema.fields,
-  revision: Schema.NonEmptyString,
+  ...SavedMealSchema.fields,
   recipe: Schema.NullOr(Schema.fromJsonString(RecipeSchema)),
 });
 
@@ -87,9 +81,9 @@ const decodeHouseholdRows = decodeStored(
   Schema.Struct({
     recipesAdded: Schema.Array(Schema.Struct({ id: RecipeId })),
     meals: Schema.Array(StoredMeal),
-    shoppingLists: Schema.Array(SavedShoppingListSchema),
+    shoppingLists: HouseholdSchema.fields.shoppingLists,
     shoppingOrder: Schema.Struct({
-      revision: Schema.NonEmptyString,
+      revision: SavedShoppingOrderSchema.fields.revision,
       aisles: Schema.fromJsonString(ShoppingOrderSchema.fields.aisles),
       items: Schema.fromJsonString(ShoppingOrderSchema.fields.items),
     }),
@@ -98,7 +92,7 @@ const decodeHouseholdRows = decodeStored(
 
 const decodeHousehold = decodeStored(HouseholdSchema);
 
-const decodeRevision = decodeStored(Schema.Struct({ revision: Schema.String }));
+const decodeRevision = decodeStored(Schema.Struct({ revision: SavedShoppingOrderSchema.fields.revision }));
 
 const decodeMealVersion = decodeStored(
   Schema.NullOr(
@@ -200,7 +194,6 @@ export const listShoppingLists = Effect.fn("household.listShoppingLists")(functi
 
       return {
         ...list,
-        revision: list.revision ?? "",
         items: rows.length,
         checked: rows.filter((item) => item.checked === 1).length,
       };
@@ -220,9 +213,8 @@ export const listCollections = Effect.fn("household.listCollections")(function* 
 export const saveCollection = Effect.fn("household.saveCollection")(function* (
   db: D1Database,
   input: Collection,
-  expectedRevision?: string | null,
+  revision: string | null,
 ) {
-  const revision = yield* requireRevision(expectedRevision);
   const message = "Add a collection name of 100 characters or less.";
   const collection = yield* validate(CollectionSchema, { ...input, name: input.name.trim() }, message);
   yield* validate(IdSchema, collection.id, message);
@@ -251,17 +243,15 @@ export const saveCollection = Effect.fn("household.saveCollection")(function* (
 });
 
 /** Deletes a collection; database triggers leave its recipes uncollected. */
-export const deleteCollection = (db: D1Database, id: string, expectedRevision?: string | null) =>
+export const deleteCollection = (db: D1Database, id: string, expectedRevision: string | null) =>
   deleteVersion(db, "collections", id, expectedRevision);
 
 /** Atomically captures/preserves a meal's independent recipe; explicit edits never update its source. */
 export const saveMeal = Effect.fn("household.saveMeal")(function* (
   db: D1Database,
   meal: Meal,
-  expectedRevision?: string | null,
+  revision: string | null,
 ) {
-  const revision = yield* requireRevision(expectedRevision);
-
   const row = yield* database(() =>
     db
       .prepare("SELECT revision,recipeId,recipe IS NOT NULL AS hasRecipe FROM meals WHERE id=?")
@@ -321,7 +311,7 @@ export const saveMeal = Effect.fn("household.saveMeal")(function* (
 });
 
 /** Deletes only the observed meal version. */
-export const deleteMeal = (db: D1Database, id: string, expectedRevision?: string | null) =>
+export const deleteMeal = (db: D1Database, id: string, expectedRevision: string | null) =>
   deleteVersion(db, "meals", id, expectedRevision);
 
 /** Compares only the note, preserving concurrent schedule and recipe edits. */
@@ -345,18 +335,14 @@ export const patchMealNote = Effect.fn("household.patchMealNote")(function* (
 /** Creates or edits a list's date and label; a null expectation is create-only. */
 export const saveShoppingList = Effect.fn("household.saveShoppingList")(function* (
   db: D1Database,
-  input: ShoppingList,
-  expectedRevision?: string | null,
+  input: typeof ShoppingListInputSchema.Type,
+  revision: string | null,
 ) {
-  const revision = yield* requireRevision(expectedRevision);
-
-  const decoded = yield* validate(
-    ShoppingListSchema,
+  const list = yield* validate(
+    ShoppingListInputSchema,
     input,
     "Choose a list date and a label of 100 characters or less.",
   );
-
-  const list = { ...decoded, label: decoded.label.trim() };
 
   const [write, rows] = yield* database(() =>
     db.batch([
@@ -377,7 +363,7 @@ export const saveShoppingList = Effect.fn("household.saveShoppingList")(function
 });
 
 /** Deletes the observed list version together with every item on it. */
-export const deleteShoppingList = (db: D1Database, id: string, expectedRevision?: string | null) =>
+export const deleteShoppingList = (db: D1Database, id: string, expectedRevision: string | null) =>
   deleteVersion(db, "shopping_lists", id, expectedRevision);
 
 const missingList = () =>
@@ -584,9 +570,8 @@ export const removeShoppingItems = Effect.fn("household.removeShoppingItems")(fu
 export const setShoppingOrder = Effect.fn("household.setShoppingOrder")(function* (
   db: D1Database,
   input: ShoppingOrder,
-  expectedRevision?: string | null,
+  revision: string | null,
 ) {
-  const revision = yield* requireRevision(expectedRevision);
   const order = yield* validate(ShoppingOrderSchema, input, "Shopping order must contain unique strings.");
 
   const [result, saved] = yield* database(() =>
@@ -644,14 +629,18 @@ export const addDemoData = Effect.fn("household.addDemoData")(function* (
 
   yield* database(() =>
     db.batch([
-      ...additions.map((grocery) => groceryStatement(db, grocery)),
+      ...additions.map((grocery) => groceryStatement(db, grocery, null)),
       ...linkedSamples.map((recipe) =>
-        recipeStatement(db, {
-          ...recipe,
-          category: namesInStorage.some((collection) => collection.name === recipe.category)
-            ? recipe.category
-            : "",
-        }),
+        recipeStatement(
+          db,
+          {
+            ...recipe,
+            category: namesInStorage.some((collection) => collection.name === recipe.category)
+              ? recipe.category
+              : "",
+          },
+          null,
+        ),
       ),
       ...meals,
       db.prepare("INSERT INTO shopping_lists(id,date) VALUES('sample-list',?)").bind(weekStart(today)),

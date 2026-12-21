@@ -1,15 +1,8 @@
 import { Effect, Schema } from "effect";
-import {
-  Conflict,
-  MissingReference,
-  ValidationError,
-  database,
-  decodeStored,
-  requireRevision,
-  staleWrite,
-} from "./storage";
+import { Conflict, MissingReference, ValidationError, database, decodeStored, staleWrite } from "./storage";
 import {
   GroceryItemSchema,
+  SavedGrocerySchema,
   RenameAisleSchema,
   type GroceryItem,
   type GroceryDraft,
@@ -20,7 +13,7 @@ import {
 const normalize = (name: string) => name.trim().replace(/\s+/g, " ").toLowerCase();
 
 /** Browser-safe exact name/alias matching; ambiguous or blank names have no match. */
-export function matchGrocery(name: string, groceries: readonly GroceryItem[]): GroceryItem | undefined {
+export function matchGrocery<T extends GroceryItem>(name: string, groceries: readonly T[]): T | undefined {
   const key = normalize(name);
 
   if (!key) return undefined;
@@ -36,8 +29,7 @@ export function matchGrocery(name: string, groceries: readonly GroceryItem[]): G
 export type GroceryRow = Omit<GroceryDraft, "aliases"> & { aliases: string };
 
 const StoredGrocery = Schema.Struct({
-  ...GroceryItemSchema.fields,
-  revision: Schema.NonEmptyString,
+  ...SavedGrocerySchema.fields,
   aliases: Schema.fromJsonString(GroceryItemSchema.fields.aliases),
 });
 
@@ -97,9 +89,8 @@ const validGrocery = (item: GroceryItem) =>
 export const saveGrocery = Effect.fn("groceries.saveGrocery")(function* (
   db: D1Database,
   item: GroceryItem,
-  expectedRevision?: string | null,
+  revision: string | null,
 ) {
-  const revision = yield* requireRevision(expectedRevision);
   const grocery = yield* validGrocery(item);
 
   const [write, rows] = yield* database(() =>
@@ -119,9 +110,8 @@ export const saveGroceryToList = Effect.fn("groceries.saveGroceryToList")(functi
   db: D1Database,
   item: GroceryItem,
   listId: string,
-  expectedRevision?: string | null,
+  revision: string | null,
 ) {
-  const revision = yield* requireRevision(expectedRevision);
   const grocery = yield* validGrocery(item);
 
   const list = yield* database(() =>
@@ -162,12 +152,8 @@ export const saveGroceryToList = Effect.fn("groceries.saveGroceryToList")(functi
   return { grocery: yield* decodeGrocery(rows.results[0]) };
 });
 
-/** Builds a guarded write; internal omitted guard means create-only, never replacement. */
-export function groceryStatement(
-  db: D1Database,
-  grocery: GroceryItem,
-  expectedRevision: string | null = null,
-) {
+/** A catalog insert must explicitly supply null; an edit must identify the observed version. */
+export function groceryStatement(db: D1Database, grocery: GroceryItem, expectedRevision: string | null) {
   return db
     .prepare(`INSERT INTO groceries(id,name,url,aisle,quantity,unit,aliases) SELECT ?1,?2,?3,?4,?5,?6,?7
         WHERE ?8 IS NULL OR EXISTS (SELECT 1 FROM groceries WHERE id=?1 AND revision=?8)
@@ -229,10 +215,8 @@ export const renameAisle = Effect.fn("groceries.renameAisle")(function* (
 export const deleteGrocery = Effect.fn("groceries.deleteGrocery")(function* (
   db: D1Database,
   id: GroceryId,
-  expectedRevision?: string | null,
+  revision: string | null,
 ) {
-  const revision = yield* requireRevision(expectedRevision);
-
   // Database triggers unlink ingredients; the list-item foreign key removes its list rows.
   const result = yield* database(() =>
     db.prepare("DELETE FROM groceries WHERE id=? AND revision=?").bind(id, revision).run(),

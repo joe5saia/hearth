@@ -4,7 +4,8 @@ import { Html, HtmlCommand, HtmlFiles } from "effect/ui/html";
 import { draft as recipeFrom, explained, failureText, HouseholdClient } from "../../api";
 import {
   CollectionSchema,
-  GroceryItemSchema,
+  ExpectedRevisionSchema,
+  SavedGrocerySchema,
   ingredientSections,
   MatchReportSchema,
   MealSchema,
@@ -12,7 +13,7 @@ import {
   UnitSchema,
   type RecipeDraft,
 } from "../../domain";
-import { Action, State } from "../State";
+import { Action, groceryDraft, mealDraft, State } from "../State";
 import { Product, RecipeEditor } from "./Product";
 import { importMessages, importRecipe } from "./RecipeImport";
 
@@ -35,6 +36,7 @@ const row = Schema.Struct({
 
 const meal = Schema.Struct({
   ...MealSchema.fields,
+  revision: ExpectedRevisionSchema,
   date: text,
   scale: text,
   recipeId: Schema.NullOr(text),
@@ -85,7 +87,7 @@ export const Message = UiSchema.TaggedEnum({
   EditedQuantity: { index, value: text },
   EditedUnit: { index, unit: UnitSchema },
   SelectedGrocery: { index, id: Schema.NullishOr(text) },
-  OpenedProduct: { index, item: Schema.toEncoded(GroceryItemSchema) },
+  OpenedProduct: { index, item: groceryDraft },
   ReceivedResult: {},
   AddedIngredient: { index },
   RemovedIngredient: { index },
@@ -194,11 +196,11 @@ export const Editor = Html.component({
   restore: false,
   props: Schema.Struct({
     recipe: Schema.toEncoded(RecipeSchema),
-    meal: Schema.optional(Schema.toEncoded(MealSchema)),
-    isNew: Schema.optional(Schema.Boolean),
+    meal: Schema.optional(mealDraft),
+    expectedRevision: ExpectedRevisionSchema,
     warnings: Schema.optional(Schema.Array(text)),
     collections: Schema.Array(CollectionSchema),
-    groceries: Schema.Array(GroceryItemSchema),
+    groceries: Schema.Array(SavedGrocerySchema),
     busy: Schema.Boolean,
     error: text,
     removable: Schema.Boolean,
@@ -396,7 +398,7 @@ export const update = Editor.update(($, message) => {
         Action.Opened({
           modal: {
             kind: "editor",
-            isNew: true,
+            expectedRevision: null,
             recipe: { ...message.recipe, category: message.recipe.category || recipe.category },
             warnings: message.warnings,
           },
@@ -405,13 +407,23 @@ export const update = Editor.update(($, message) => {
     case "FailedImport":
       return $.evolve({ importError: message.error });
     case "RequestedDelete":
+      if ($.props.expectedRevision === null) return $.model;
+
       return $.props.meal
-        ? $.emit(Action.DeletedMeal({ meal: $.props.meal, close: true }))
+        ? $.emit(
+            Action.DeletedMeal({
+              id: $.props.meal.id,
+              expectedRevision: $.props.expectedRevision,
+              close: true,
+            }),
+          )
         : $.evolve({ confirmDelete: true });
     case "KeptRecipe":
       return $.evolve({ confirmDelete: false });
     case "ConfirmedDelete":
-      return $.emit(Action.DeletedRecipe({ recipe: $.props.recipe }));
+      return $.props.expectedRevision === null
+        ? $.model
+        : $.emit(Action.DeletedRecipe({ id: $.props.recipe.id, expectedRevision: $.props.expectedRevision }));
     case "Submitted": {
       const draft = toDraft(recipe);
 
@@ -426,7 +438,7 @@ export const update = Editor.update(($, message) => {
             ingredients: ingredientSections(trimmed).flatMap(({ items }) => items.map(({ item }) => item)),
           },
           meal: meal && { ...meal, scale: Number(meal.scale) },
-          isNew: $.props.isNew,
+          expectedRevision: $.props.expectedRevision,
         }),
       );
     }

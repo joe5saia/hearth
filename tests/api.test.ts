@@ -1044,7 +1044,28 @@ describe("real Worker with disposable SQLite D1", () => {
     expect((await raw("shopping-order", "PUT", { ...order, expectedRevision: first.revision })).status).toBe(
       409,
     );
-    expect((await read()).shoppingOrder.aisles).toEqual(["2"]);
+    const household = await read();
+    expect(household.shoppingOrder.aisles).toEqual(["2"]);
+
+    // A malformed response must fail before a saved record can enter a create-capable editor.
+    for (const key of [
+      "shoppingLists",
+      "meals",
+      "recipes",
+      "groceries",
+      "collections",
+      "shoppingOrder",
+    ] as const) {
+      const value = household[key];
+      const record = "revision" in value ? value : value[0];
+      expect(record.revision).toBeTruthy();
+
+      for (const revision of [undefined, "", null]) {
+        const invalid = { ...record, revision };
+        const response = { ...household, [key]: "revision" in value ? invalid : [invalid] };
+        expect(Schema.is(HouseholdSchema)(response), key).toBe(false);
+      }
+    }
   });
 
   it("merges note-only intent with newer meal structure and never resurrects deleted meals or shopping lists", async () => {
@@ -1978,6 +1999,7 @@ describe("real Worker with disposable SQLite D1", () => {
           id: "bad",
           ingredients: [{ ...recipe.ingredients[0], groceryItemId: "missing" }],
         }),
+        null,
       ).run(),
     ).rejects.toThrow();
     await legacyRecipeStatement(
@@ -4038,6 +4060,12 @@ describe("real Worker with disposable SQLite D1", () => {
     ).toEqual({ count: 0 });
     // The catalog grocery itself survives list deletion.
     expect(after.groceries.map((item) => item.id)).toEqual(["milk"]);
+    const opened = before.shoppingLists.find((list) => list.id === "doomed");
+
+    if (!opened) throw new Error("Expected the renamed list before deletion");
+    const edit = { ...opened, expectedRevision: opened.revision, label: "Stale edit" };
+    expect((await send("shopping-lists", "PUT", JSON.stringify(edit))).status).toBe(409);
+    expect(await read()).toEqual(after);
     // The deleted list cannot be revived by item writes.
     expect(
       (await send("shopping-lists/doomed/items", "POST", JSON.stringify({ items: [{ groceryId: "milk" }] })))

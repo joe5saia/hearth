@@ -4,6 +4,7 @@ import type { Html } from "effect/ui/html";
 import {
   CollectionSchema,
   DateSchema,
+  ExpectedRevisionSchema,
   GroceryId,
   GroceryItemSchema,
   HouseholdSchema,
@@ -13,7 +14,9 @@ import {
   ShoppingAdditionsSchema,
   ShoppingListItemSchema,
   ShoppingListSchema,
-  ShoppingOrderSchema,
+  SavedGrocerySchema,
+  SavedShoppingOrderSchema,
+  SavedRecipeSchema,
   defaultShoppingList,
 } from "../domain";
 import { FeedbackInputSchema } from "../feedback-contract";
@@ -25,11 +28,26 @@ const { page, mode, sort, list: text, collection, search, week, ...detail } = Lo
 
 const recipeDraft = Schema.toEncoded(RecipeSchema);
 
-const groceryDraft = Schema.toEncoded(GroceryItemSchema);
+/** A creation is explicit. A missing guard must never turn an edit into an insert. */
+export const groceryDraft = Schema.toEncoded(
+  Schema.Struct({ ...GroceryItemSchema.fields, revision: ExpectedRevisionSchema }),
+);
 
-const mealDraft = Schema.toEncoded(MealSchema);
+/** Meal drafts keep the revision of the whole meal, independent of private recipe metadata. */
+export const mealDraft = Schema.toEncoded(
+  Schema.Struct({ ...MealSchema.fields, revision: ExpectedRevisionSchema }),
+);
 
-const listDraft = Schema.toEncoded(ShoppingListSchema);
+const listDraft = Schema.toEncoded(
+  Schema.Struct({ ...ShoppingListSchema.fields, revision: ExpectedRevisionSchema }),
+);
+
+/** A new collection starts with a blank name. */
+export const collectionDraft = Schema.Struct({
+  ...CollectionSchema.fields,
+  name: Schema.String,
+  revision: ExpectedRevisionSchema,
+});
 
 const modal = Schema.Union([
   Schema.Struct({
@@ -41,19 +59,25 @@ const modal = Schema.Union([
     item: groceryDraft,
     addToList: Schema.optionalKey(Schema.Boolean),
   }),
-  Schema.Struct({ kind: Schema.Literal("collection"), collection: CollectionSchema }),
+  Schema.Struct({ kind: Schema.Literal("collection"), collection: collectionDraft }),
   Schema.Struct({ kind: Schema.Literal("meal"), meal: mealDraft }),
   Schema.Struct({
     kind: Schema.Literal("recipe"),
+    recipe: SavedRecipeSchema,
+    meal: Schema.optionalKey(Schema.Never),
+    returnToMeal: Schema.optionalKey(Schema.Never),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("recipe"),
     recipe: RecipeSchema,
-    meal: Schema.optional(mealDraft),
+    meal: mealDraft,
     returnToMeal: Schema.optionalKey(Schema.Boolean),
   }),
   Schema.Struct({
     kind: Schema.Literal("editor"),
     recipe: recipeDraft,
     meal: Schema.optional(mealDraft),
-    isNew: Schema.optionalKey(Schema.Boolean),
+    expectedRevision: ExpectedRevisionSchema,
     warnings: Schema.optional(Schema.Array(Schema.String)),
   }),
 ]);
@@ -63,7 +87,7 @@ export type Modal = typeof modal.Type;
 
 /** Queued changes are scoped to the chosen list except for the household-wide store order. */
 export const ShoppingEdit = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal("order"), order: ShoppingOrderSchema }),
+  Schema.Struct({ kind: Schema.Literal("order"), order: SavedShoppingOrderSchema }),
   Schema.Struct({
     kind: Schema.Literal("item"),
     listId: Schema.String,
@@ -81,6 +105,8 @@ export const ShoppingEdit = Schema.Union([
 
 /** An editor can claim its own submission before handing it to the queue. */
 export const OperationId = Schema.String.check(Schema.isUUID(4));
+
+const deletion = { id: Schema.String, expectedRevision: Schema.NonEmptyString };
 
 /** Messages from either family to the same household provider. */
 export const Action = UiSchema.TaggedEnum({
@@ -108,7 +134,7 @@ export const Action = UiSchema.TaggedEnum({
   StartedRecipe: {},
   Jumped: { date: DateSchema },
   SubmittedMeal: { meal: mealDraft },
-  DeletedMeal: { meal: mealDraft, close: Schema.Boolean },
+  DeletedMeal: { ...deletion, close: Schema.Boolean },
   SubmittedNote: {
     operationId: OperationId,
     meal: mealDraft,
@@ -118,23 +144,24 @@ export const Action = UiSchema.TaggedEnum({
   SubmittedRecipe: {
     recipe: recipeDraft,
     meal: Schema.optional(mealDraft),
-    isNew: Schema.optional(Schema.Boolean),
+    expectedRevision: ExpectedRevisionSchema,
   },
-  DeletedRecipe: { recipe: recipeDraft },
+  DeletedRecipe: deletion,
   LinkedGrocery: {
     recipe: RecipeSchema,
+    expectedRevision: Schema.NonEmptyString,
     meal: Schema.optional(mealDraft),
     index: Schema.Number,
     id: GroceryId,
   },
-  SubmittedCollection: { collection: CollectionSchema },
-  DeletedCollection: { collection: CollectionSchema },
+  SubmittedCollection: { collection: collectionDraft },
+  DeletedCollection: deletion,
   SubmittedGrocery: {
     item: groceryDraft,
     nested: Schema.optionalKey(Schema.Boolean),
     operationId: OperationId,
   },
-  DeletedGrocery: { item: groceryDraft },
+  DeletedGrocery: deletion,
   RecoveredGrocery: { id: Schema.String, operationId: OperationId },
   RequestedMatch: { operationId: OperationId },
   EditedExtra: { value: Schema.String },
@@ -153,7 +180,7 @@ export const Action = UiSchema.TaggedEnum({
     packages: Schema.Number,
     operationId: OperationId,
   },
-  Reordered: { order: ShoppingOrderSchema },
+  Reordered: { order: SavedShoppingOrderSchema },
   RenamedAisle: { from: Schema.String, to: Schema.String, operationId: OperationId },
   Undid: {},
 });
@@ -169,7 +196,7 @@ export const State = Schema.Struct({
   device: Schema.Literals(["desktop", "touch"]),
   mobileLayout: Schema.Boolean,
   route: LocationState,
-  data: HouseholdSchema,
+  data: Schema.Struct({ ...HouseholdSchema.fields, shoppingOrder: Schema.NullOr(SavedShoppingOrderSchema) }),
   loaded: Schema.Boolean,
   busy: Schema.Boolean,
   modal: Schema.NullOr(modal),
@@ -195,7 +222,7 @@ export const State = Schema.Struct({
       action: Schema.Literals(Record.keys(Action.cases)),
       ok: Schema.Boolean,
       report: Schema.optional(MatchReportSchema),
-      grocery: Schema.optional(GroceryItemSchema),
+      grocery: Schema.optional(SavedGrocerySchema),
       operationId: OperationId,
     }),
   ),

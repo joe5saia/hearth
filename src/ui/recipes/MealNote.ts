@@ -1,9 +1,8 @@
 import { Schema } from "effect";
 import { Command, UiSchema } from "effect/ui";
 import { Html, HtmlCommand } from "effect/ui/html";
-import { MealSchema } from "../../domain";
 import { icon } from "../../icons";
-import { Action, OperationId, State } from "../State";
+import { Action, mealDraft, OperationId, State } from "../State";
 
 const Note = Html.ref("MealNote.note", "textarea");
 
@@ -19,7 +18,7 @@ const Message = UiSchema.TaggedEnum({
 export const MealNote = Html.component({
   name: "MealNote",
   props: Schema.Struct({
-    meal: Schema.toEncoded(MealSchema),
+    meal: mealDraft,
     editable: Schema.Boolean,
     busy: Schema.Boolean,
     result: State.fields.result,

@@ -2,9 +2,8 @@ import { Option, Schema } from "effect";
 import { Command, UiSchema, Validation } from "effect/ui";
 import { Html, HtmlCommand } from "effect/ui/html";
 import { Field, Form } from "effect/ui/kit";
-import { CollectionSchema } from "../../domain";
 import { icon } from "../../icons";
-import { Action, type Builder, type State } from "../State";
+import { Action, type Builder, collectionDraft, type State } from "../State";
 
 /** Counts saved recipes by collection name, excluding independent meal snapshots. */
 export function Collections(h: Builder, { data }: State) {
@@ -35,7 +34,7 @@ export function Collections(h: Builder, { data }: State) {
       .class("primary")
       .on("click", () =>
         Action.Opened({
-          modal: { kind: "collection", collection: { id: crypto.randomUUID(), name: "" } },
+          modal: { kind: "collection", collection: { id: crypto.randomUUID(), name: "", revision: null } },
         }),
       )
       .children(icon(h, "Plus", 16), " Add collection"),
@@ -65,7 +64,7 @@ const Message = UiSchema.TaggedEnum({
 const Editor = Html.component({
   name: "CollectionForm",
   props: Schema.Struct({
-    collection: Schema.Struct({ ...CollectionSchema.fields, name: Schema.String }),
+    collection: collectionDraft,
     editorGeneration: Schema.Number,
     removable: Schema.Boolean,
     busy: Schema.Boolean,
@@ -100,8 +99,14 @@ const Editor = Html.component({
     },
     RequestedDelete: ($) => $.evolve({ confirmDelete: true }),
     CancelledDelete: ($) => $.evolve({ confirmDelete: false }),
-    ConfirmedDelete: ($) =>
-      $.props.removable ? $.emit(Action.DeletedCollection({ collection: $.props.collection })) : $.model,
+    ConfirmedDelete: ($) => {
+      const { collection, removable } = $.props;
+      const { revision } = collection;
+
+      return removable && revision !== null
+        ? $.emit(Action.DeletedCollection({ id: collection.id, expectedRevision: revision }))
+        : $.model;
+    },
   },
   view: (h, { form, confirmDelete }) => {
     const { collection, busy, error, removable } = h.props;

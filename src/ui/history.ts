@@ -178,7 +178,7 @@ export function open(m: Next, commands: Commands, modal: Modal | null) {
       if (modal.returnToMeal && modal.meal) m.drafts = { ...m.drafts, [m.index]: modal.meal };
       break;
     case "editor":
-      if (!modal.isNew) patch.id = modal.recipe.id;
+      if (modal.expectedRevision !== null) patch.id = modal.recipe.id;
       patch.meal = modal.meal?.id;
       break;
     case "meal":

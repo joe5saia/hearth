@@ -1,10 +1,9 @@
 import { Effect, Queue, Schema, Stream } from "effect";
 import { Component, Mount, UiSchema, UiStruct } from "effect/ui";
 import { Html, HtmlCommand } from "effect/ui/html";
-import { GroceryItemSchema, units, UnitSchema } from "../../domain";
+import { units, UnitSchema } from "../../domain";
 import { icon } from "../../icons";
-
-const Draft = Schema.toEncoded(GroceryItemSchema);
+import { groceryDraft as Draft } from "../State";
 
 const Events = UiSchema.TaggedEnum({ Submitted: { item: Draft }, Cancelled: {}, Removed: {} });
 

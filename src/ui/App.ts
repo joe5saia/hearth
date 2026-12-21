@@ -229,7 +229,7 @@ const Shell = Html.component({
         modal.kind === "collections" ||
         modal.kind === "collection" ||
         modal.kind === "import" ||
-        (modal.kind === "editor" && !modal.isNew));
+        (modal.kind === "editor" && modal.expectedRevision !== null));
 
     const focused = page === "shopping" && (mode === "focus" || mode === "builder");
 

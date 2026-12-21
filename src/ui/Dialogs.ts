@@ -28,13 +28,17 @@ export function Dialogs(h: Builder, state: State) {
       return RecipeEditor(h, {
         view: () =>
           Dialog(h, {
-            title: modal.meal ? "Edit meal" : modal.isNew ? "Add a recipe" : "Edit recipe",
+            title: modal.meal
+              ? "Edit meal"
+              : modal.expectedRevision === null
+                ? "Add a recipe"
+                : "Edit recipe",
             close,
             fullScreen,
             wide: true,
-            shareable: !modal.isNew,
+            shareable: modal.expectedRevision !== null,
             loading,
-            timer: !modal.isNew && TimersPanel(h, state),
+            timer: modal.expectedRevision !== null && TimersPanel(h, state),
             recover: conflictPath === "groceries" ? undefined : recover,
             children: RecipeForm(h, state),
           }),
