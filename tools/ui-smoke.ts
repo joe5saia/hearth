@@ -283,6 +283,7 @@ async function commonNavigation(page: Page, touch: boolean, label: string, captu
   });
 
   await check(label, page.context().browser()?.browserType().name() ?? "webkit", `${viewport.width}×${viewport.height}`, "planned meal opens fullscreen details and cancels independent edits", async () => {
+    await page.goto(`${root}/#/plan`); await settle(page);
     // Pin the card by day and title: the timeline may load earlier weeks above it, changing `.first()`.
     const first = page.locator(".meal-card:not(.note-only-card)").first();
     const title = await first.locator("h3").textContent();
@@ -589,6 +590,7 @@ async function shoppingAndTimers(page: Page, touch: boolean, label: string, capt
 
   await check(label, page.context().browser()?.browserType().name() ?? "webkit", `${viewport.width}×${viewport.height}`, "catalog package size, product disclosure, and no single-item grips", async () => {
     const unlist = await listEveryGrocery();
+    await page.goto(`${root}/${shoppingHash}`); await settle(page);
     await page.reload(); await settle(page);
     await page.locator(".purchase-row").first().waitFor();
     const counts = await page.locator(".purchase-group").evaluateAll((groups: Element[]) => groups.map(group => ({

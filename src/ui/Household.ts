@@ -1,4 +1,4 @@
-import { Context, Effect, Layer, Option, Predicate, Schema } from "effect";
+import { Context, Effect, Layer, Option, Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { Command, Query, UiSchema } from "effect/ui";
 import { ApiError, ApiUnavailable, draft, explained, HouseholdClient } from "../api";
@@ -12,6 +12,7 @@ import {
   RecipeSchema,
   ShoppingListSchema,
 } from "../domain";
+import { ShoppingAdditionResultSchema } from "../household-api";
 import { applyShoppingEdit } from "./Optimistic";
 import { Action, LocationState, ShoppingEdit } from "./State";
 import { listName } from "./lists/format";
@@ -84,7 +85,7 @@ export const Job = Schema.Union([
     ...queued,
     action: ShoppingAction,
     edit: ShoppingEdit,
-    notice: Schema.optional(Schema.String),
+    destination: Schema.optional(Schema.String),
   }),
   Schema.Struct({ ...queued, action: Mutation, extraListId: Schema.optional(Schema.String) }),
 ]);
@@ -100,6 +101,7 @@ const receipt = Schema.Struct({
   status: Schema.optional(Schema.Number),
   error: Schema.String,
   report: Schema.optional(MatchReportSchema),
+  additions: Schema.optional(ShoppingAdditionResultSchema),
 });
 
 /** Only the provider accepts I/O completions and browser notifications. */
@@ -278,7 +280,7 @@ function requestFor(job: typeof Job.Type) {
     call: (household: Client) => Effect.Effect<unknown, unknown>,
     toast = "",
     close = false,
-  ) => ({ path, call, toast, close });
+  ) => ({ path, close, toast, call: (client: Client) => Effect.as(call(client), {}) });
 
   const guard = (record: { readonly revision?: string | undefined }) => record.revision ?? null;
 
@@ -297,7 +299,16 @@ function requestFor(job: typeof Job.Type) {
 
     switch (edit.kind) {
       case "add":
-        return request(path, (h) => h.shopping.addShoppingItems({ params, payload: { items: edit.items } }));
+        return {
+          path,
+          close: false,
+          toast: "",
+          call: (h: Client) =>
+            Effect.map(
+              h.shopping.addShoppingItems({ params, payload: { items: edit.items } }),
+              (additions) => ({ additions }),
+            ),
+        };
       case "remove":
         return request(path, (h) =>
           h.shopping.removeShoppingItems({ params, payload: { groceryIds: edit.groceryIds } }),
@@ -322,7 +333,12 @@ function requestFor(job: typeof Job.Type) {
         "Your sample week is ready",
       );
     case "RequestedMatch":
-      return request("groceries/match", (h) => h.groceries.matchGroceries());
+      return {
+        path: "groceries/match",
+        close: false,
+        toast: "",
+        call: (h: Client) => Effect.map(h.groceries.matchGroceries(), ({ report }) => ({ report })),
+      };
     case "SubmittedGrocery":
       return extraListId
         ? request(
@@ -539,16 +555,17 @@ export class Write extends Command.Service<Write>()("Hearth/Write", {
             // Set once the server has answered and before the run ends, so only the refetch it invalidates
             // repeats it.
             Effect.ensuring(Effect.sync(() => (last.operationId = operationId))),
-            Effect.map((result) =>
-              Predicate.hasProperty(result, "report") && Schema.is(MatchReportSchema)(result.report)
-                ? result.report
-                : undefined,
-            ),
             Effect.matchEffect({
-              onSuccess: (report) =>
+              onSuccess: (feedback) =>
                 Effect.succeed(
                   Message.Written({
-                    receipt: { ...start, acknowledged: true, written: performance.now(), error: "", report },
+                    receipt: {
+                      ...start,
+                      ...feedback,
+                      acknowledged: true,
+                      written: performance.now(),
+                      error: "",
+                    },
                   }),
                 ),
               onFailure: (failure) => {

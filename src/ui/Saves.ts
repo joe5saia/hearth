@@ -50,7 +50,7 @@ function shoppingChange(m: Next, action: ShoppingAction) {
   const listId = list?.id;
   const entries = m.data.shoppingItems.filter((item) => item.listId === listId);
   let edit: typeof ShoppingEdit.Type | undefined;
-  let notice: string | undefined;
+  let destination: string | undefined;
 
   switch (action._tag) {
     case "Undid":
@@ -84,7 +84,7 @@ function shoppingChange(m: Next, action: ShoppingAction) {
       edit = { kind: "remove", listId, groceryIds: [groceryId] };
       m.undo = {
         message: `Removed ${action.name}`,
-        edit: { kind: "add", listId, items: [{ groceryId, packages, checked, sources, replace: true }] },
+        edit: { kind: "add", listId, items: [{ groceryId, packages, checked, sources }] },
       };
       m.toast = "";
       break;
@@ -97,7 +97,7 @@ function shoppingChange(m: Next, action: ShoppingAction) {
       const entry = entries.find((item) => item.groceryId === groceryId);
 
       if (action._tag === "AddedExisting") {
-        toast(m, entry ? `${name} is ${entry.checked ? "back" : "already"} on this list` : `Added ${name}`);
+        if (entry) toast(m, `${name} is ${entry.checked ? "back" : "already"} on this list`);
         m.extra = "";
 
         if (entry && !entry.checked) return;
@@ -111,15 +111,7 @@ function shoppingChange(m: Next, action: ShoppingAction) {
     }
 
     case "AddedFromMeals": {
-      const count = action.additions.filter(
-        (item) =>
-          item.replace ||
-          !m.data.shoppingItems.some(
-            (entry) => entry.listId === action.list.id && entry.groceryId === item.groceryId,
-          ),
-      ).length;
-
-      notice = `${count} ${count === 1 ? "item" : "items"} added to ${listName(action.list)}`;
+      destination = listName(action.list);
       edit = { kind: "add", listId: action.list.id, items: action.additions };
       break;
     }
@@ -138,12 +130,43 @@ function shoppingChange(m: Next, action: ShoppingAction) {
 
       if (!items.length) return;
       edit = { kind: "add", listId: list.id, items };
-      notice = `Added ${items.length} ${items.length === 1 ? "item" : "items"} from ${listName(action.from)} to ${listName(list)}`;
+      destination = listName(list);
       break;
     }
   }
 
-  return edit && { action, edit, notice };
+  return edit && { action, edit, destination };
+}
+
+function additionNotice(job: typeof Job.Type, result: NonNullable<Receipt["additions"]>) {
+  const { action } = job;
+  const added = result.added.length;
+  const updated = result.updated.length;
+  const conflicts = result.conflicts.length;
+  const items = (n: number) => `${n} ${n === 1 ? "item" : "items"}`;
+
+  const kept =
+    conflicts === 1
+      ? "1 conflict: kept the existing item"
+      : conflicts
+        ? `${conflicts} conflicts: kept existing items`
+        : "";
+
+  if ("destination" in job && job.destination) {
+    const summary =
+      action._tag === "CarriedOver"
+        ? `Added ${items(added)} from ${listName(action.from)} to ${job.destination}`
+        : !added && updated
+          ? `${items(updated)} updated on ${job.destination}`
+          : `${items(added)} added to ${job.destination}`;
+
+    return [summary, added && updated && `${items(updated)} updated`, kept].filter(Boolean).join(" · ");
+  }
+
+  if (action._tag === "AddedExisting")
+    return added ? `Added ${action.item.name}` : `${action.item.name} is already on this list`;
+
+  return kept;
 }
 
 /** Queue a household write; a grocery added from a list keeps that list even if navigation changes it. */
@@ -262,7 +285,7 @@ export function written(m: Next, commands: Commands, receipt: Receipt, refreshFa
         : "Your change was saved, but the latest household data is unavailable. Refresh the list before making further changes.";
   }
 
-  const notice = ("notice" in job ? job.notice : undefined) ?? receipt.toast;
+  const notice = receipt.additions ? additionNotice(job, receipt.additions) : receipt.toast;
 
   if (acknowledged && notice) toast(m, notice);
   m.result = {

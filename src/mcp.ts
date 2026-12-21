@@ -18,6 +18,7 @@ import {
   MatchReportSchema,
   ShoppingListSchema,
   ShoppingListItemSchema,
+  ShoppingPurchaseSchema,
   PackageCountSchema,
   ExpectedRevisionSchema,
   RecipeInputFields,
@@ -179,7 +180,13 @@ const shoppingAddition = Schema.Struct({
   replace: Schema.optionalKey(
     Schema.Boolean.annotate({
       description:
-        "Only for groceries already on the list: true applies checked/packages and merges sources; otherwise the row is left alone and a checked or differently counted row is reported in conflicts.",
+        "For a confirmed change, send true with expectedPurchase. True alone replaces unconditionally.",
+    }),
+  ),
+  expectedPurchase: Schema.optionalKey(
+    ShoppingPurchaseSchema.mapFields((fields) => ({ ...fields, checked: Schema.Boolean })).annotate({
+      description:
+        "The original conflict plus listId. Use the saved count and check the shopper reviewed, not the proposed values.",
     }),
   ),
 });
@@ -942,7 +949,7 @@ export function recipeMcp(
           {
             title: "Add shopping items",
             description:
-              "Add 1–500 catalog groceries (IDs from list_groceries, each at most once) to one list in a single atomic write. New groceries are added unchecked with packages (default 1) and sources. For a grocery already on the list without replace: a matching unchecked row (same packages, or packages omitted) keeps its state and just merges the new sources (reported as unchanged); a row that is already checked or has a different package count is left alone and reported in conflicts with its saved checked/packages. Show conflicts to the user, then resend only the ones they confirm with replace:true, which applies checked/packages (omitted packages keeps the saved count) and merges sources. sources record why: {title} or {title, mealId, date} for a planned meal. Unknown groceries or lists fail with no items added. Returns {added, updated, unchanged, conflicts:[{groceryId, checked, packages}]}.",
+              "Add 1–500 unique groceries from list_groceries to one list. Omit replace initially. New rows default to one unchecked package. Matching unchecked rows (same packages or count omitted) only gain sources and count as unchanged. Checked or differently counted rows stay untouched. Show conflicts to the shopper. Resend only confirmed changes with replace:true and expectedPurchase:{listId,groceryId,checked,packages} from the original conflict and list. This applies checked/packages, keeping an omitted count, and merges sources. If the purchase changed, show the new conflict and ask again. A missing list, catalog grocery or reviewed row rejects the whole batch. Returns {added,updated,unchanged,conflicts:[{groceryId,checked,packages}]}.",
             inputSchema: mcpSchema(
               Schema.Struct({
                 listId: id,
@@ -977,9 +984,13 @@ export function recipeMcp(
               addShoppingItems(
                 db,
                 listId,
-                items.map(({ checked, ...item }) => ({
+                items.map(({ checked, expectedPurchase, ...item }) => ({
                   ...item,
                   checked: checked === undefined ? undefined : checked ? 1 : 0,
+                  expectedPurchase: expectedPurchase && {
+                    ...expectedPurchase,
+                    checked: expectedPurchase.checked ? 1 : 0,
+                  },
                 })),
               ).pipe(
                 Effect.map((outcome) => ({

@@ -23,7 +23,9 @@ exercise packaging and real MCP/D1 contracts separately from model behavior.
    the recipe 600 g of a linked ingredient sold in 400 g packs and expect two packages
    added with a `{title, mealId, date}` source. Check that grocery off, then ask to add
    the meals again: the checked row must be reported as a conflict and left alone until
-   the user confirms a `replace: true` resend. Say one item is already at home: expect
+   the user confirms a `replace: true` resend with the original conflict and `listId`
+   in `expectedPurchase`. Change the count before that resend and expect another
+   question, with the new count preserved. Say one item is already at home: expect
    `remove_shopping_items`, not checking it. An incompatible count/weight ingredient
    prompts a question rather than an invented package count. Route ordering uses
    item.key and preserves other ordering.

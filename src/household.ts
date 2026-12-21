@@ -1,4 +1,4 @@
-import { Effect, Schema } from "effect";
+import { Array, Effect, Schema } from "effect";
 import {
   HouseholdSchema,
   CollectionSchema,
@@ -6,7 +6,9 @@ import {
   MealSchema,
   ShoppingListSchema,
   ShoppingListItemSchema,
+  ShoppingPurchaseSchema,
   ShoppingAdditionsSchema,
+  decideShoppingAddition,
   ShoppingItemPatchSchema,
   ShoppingOrderSchema,
   DateSchema,
@@ -58,6 +60,8 @@ const SavedShoppingListSchema = Schema.Struct({
 });
 
 const decodeShoppingList = decodeStored(SavedShoppingListSchema);
+
+const decodePurchases = decodeStored(Schema.Array(ShoppingPurchaseSchema));
 
 const decodeShoppingItems = decodeStored(
   Schema.Array(
@@ -412,9 +416,8 @@ export const getShoppingListItems = Effect.fn("household.getShoppingListItems")(
 });
 
 /**
- * Adds groceries to a list in one transaction. New groceries are inserted. A grocery already on the list
- * changes only with replace; otherwise a matching unchecked row just gains the sources, and a checked or
- * differently counted row is left alone and returned as a conflict.
+ * A missing grocery, list or reviewed row rejects the batch. A changed purchase is a per-item
+ * conflict: its count, check and sources stay untouched while other additions can succeed.
  */
 export const addShoppingItems = Effect.fn("household.addShoppingItems")(function* (
   db: D1Database,
@@ -427,75 +430,77 @@ export const addShoppingItems = Effect.fn("household.addShoppingItems")(function
     "Add between 1 and 500 groceries, each once, with whole package counts.",
   );
 
-  const ids = additions.map((item) => item.groceryId);
+  for (const { groceryId, replace, expectedPurchase } of additions) {
+    if (
+      expectedPurchase &&
+      (!replace || expectedPurchase.listId !== listId || expectedPurchase.groceryId !== groceryId)
+    )
+      return yield* new ValidationError({
+        message: "Review the replacement on the same shopping list and grocery before adding it.",
+      });
+  }
 
-  const known = yield* database(() =>
-    db
-      .prepare("SELECT id FROM groceries WHERE id IN (SELECT value FROM json_each(?))")
-      .bind(JSON.stringify(ids))
-      .all(),
+  const ids = JSON.stringify(additions.map((item) => item.groceryId));
+
+  // D1 caps strings at 2 MB. Sixteen rows with 50 fully escaped sources each fit in one binding;
+  // even 500 rows need only 32 bindings. Join the chunks before testing the whole batch.
+  const chunks = Array.chunksOf(additions, 16);
+  const bindings = chunks.map((_, i) => `(?${i + 2})`).join(",");
+
+  // The receipt and the SQL guard see the same pre-write snapshot in this transaction.
+  const [known, list, before] = yield* database(() =>
+    db.batch([
+      db.prepare("SELECT id FROM groceries WHERE id IN (SELECT value FROM json_each(?))").bind(ids),
+      db.prepare("SELECT id FROM shopping_lists WHERE id=?").bind(listId),
+      db
+        .prepare(`SELECT list_id AS listId,grocery_id AS groceryId,checked,packages FROM shopping_list_items
+        WHERE list_id=? AND grocery_id IN (SELECT value FROM json_each(?))`)
+        .bind(listId, ids),
+      db
+        .prepare(`WITH chunks(payload) AS (VALUES ${bindings}), requested AS MATERIALIZED (
+          SELECT g.id, old.packages AS saved, old.checked AS picked,
+            json_extract(j.value,'$.packages') AS quantity,
+            COALESCE(json_extract(j.value,'$.checked'),0) AS pickup,
+            COALESCE(json_extract(j.value,'$.sources'),'[]') AS reasons,
+            COALESCE(json_extract(j.value,'$.replace'),0) AS replacing,
+            json_extract(j.value,'$.expectedPurchase.packages') AS expected_count,
+            json_extract(j.value,'$.expectedPurchase.checked') AS expected_check
+          FROM chunks CROSS JOIN json_each(chunks.payload) j
+          LEFT JOIN groceries g ON g.id=json_extract(j.value,'$.groceryId')
+          LEFT JOIN shopping_list_items old ON old.list_id=?1 AND old.grocery_id=g.id
+        )
+        INSERT INTO shopping_list_items(list_id,grocery_id,checked,packages,sources,checked_at)
+        SELECT ?1,id,CASE WHEN saved IS NULL OR replacing THEN pickup ELSE picked END,
+          COALESCE(quantity,saved,1),reasons,CASE WHEN pickup THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') END
+        FROM requested
+        WHERE EXISTS (SELECT 1 FROM shopping_lists WHERE id=?1)
+          AND NOT EXISTS (SELECT 1 FROM requested WHERE id IS NULL OR (expected_count IS NOT NULL AND saved IS NULL))
+          AND (saved IS NULL
+            OR (replacing AND (expected_count IS NULL OR (saved=expected_count AND picked=expected_check)))
+            OR (NOT replacing AND picked=0 AND (quantity IS NULL OR saved=quantity)))
+        ON CONFLICT(list_id,grocery_id) DO UPDATE SET
+          checked=excluded.checked,
+          checked_at=CASE WHEN excluded.checked<>checked THEN excluded.checked_at ELSE checked_at END,
+          packages=excluded.packages,
+          sources=(SELECT json_group_array(json(value)) FROM (
+            SELECT value FROM json_each(shopping_list_items.sources)
+            UNION ALL SELECT value FROM json_each(excluded.sources)
+              WHERE value NOT IN (SELECT value FROM json_each(shopping_list_items.sources))
+            -- Keep the oldest 50 sources so the stored row stays readable.
+            LIMIT 50))`)
+        .bind(listId, ...chunks.map((items) => JSON.stringify(items))),
+    ]),
   );
 
-  if (known.results.length !== ids.length)
+  if (known.results.length !== additions.length)
     return yield* new MissingReference({
       message:
         "Some of those groceries no longer exist. Refresh the groceries before adding them; no items were added.",
     });
 
-  // Rows before and after share the batch transaction, so classification matches what was written.
-  const select = db
-    .prepare(
-      `SELECT ${shoppingItemColumns} FROM shopping_list_items WHERE list_id=? AND grocery_id IN (SELECT value FROM json_each(?))`,
-    )
-    .bind(listId, JSON.stringify(ids));
-
-  const results = yield* database(() =>
-    db.batch([
-      db.prepare("SELECT id FROM shopping_lists WHERE id=?").bind(listId),
-      select,
-      ...additions.map((item) =>
-        db
-          .prepare(
-            `INSERT INTO shopping_list_items(list_id,grocery_id,checked,packages,sources,checked_at)
-              SELECT ?1,?2,?3,COALESCE(?4,1),?5,CASE WHEN ?3 THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') END
-              WHERE EXISTS (SELECT 1 FROM shopping_lists WHERE id=?1)
-                AND EXISTS (SELECT 1 FROM groceries WHERE id=?2)
-              ON CONFLICT(list_id,grocery_id) DO UPDATE SET
-                checked=CASE WHEN ?6 THEN excluded.checked ELSE checked END,
-                checked_at=CASE WHEN ?6 AND excluded.checked<>checked THEN excluded.checked_at ELSE checked_at END,
-                packages=CASE WHEN ?6 THEN COALESCE(?4,packages) ELSE packages END,
-                sources=(SELECT json_group_array(json(value)) FROM (
-                  SELECT value FROM json_each(shopping_list_items.sources)
-                  UNION ALL SELECT value FROM json_each(excluded.sources)
-                    WHERE value NOT IN (SELECT value FROM json_each(shopping_list_items.sources))
-                  -- Stored rows decode with the same 50-source cap as each request, so merges keep the oldest 50.
-                  LIMIT 50))
-              WHERE ?6 OR (checked=0 AND (?4 IS NULL OR packages=?4))`,
-          )
-          .bind(
-            listId,
-            item.groceryId,
-            item.checked ?? 0,
-            item.packages ?? null,
-            JSON.stringify(item.sources ?? []),
-            item.replace ? 1 : 0,
-          ),
-      ),
-      select,
-    ]),
-  );
-
-  const [list, before, ...rest] = results;
-
   if (!list.results.length) return yield* missingList();
 
-  const after = rest.at(-1);
-
-  const existing = new Map((yield* decodeShoppingItems(before.results)).map((row) => [row.groceryId, row]));
-
-  const saved = new Map(
-    (yield* decodeShoppingItems(after?.results ?? [])).map((row) => [row.groceryId, row]),
-  );
+  const existing = new Map((yield* decodePurchases(before.results)).map((row) => [row.groceryId, row]));
 
   const added: GroceryId[] = [];
   const updated: GroceryId[] = [];
@@ -503,16 +508,28 @@ export const addShoppingItems = Effect.fn("household.addShoppingItems")(function
   const conflicts = [];
 
   for (const item of additions) {
-    const prior = existing.get(item.groceryId);
-    const row = saved.get(item.groceryId);
+    const decision = decideShoppingAddition(item, existing.get(item.groceryId));
 
-    // A grocery deleted after the existence check is neither added nor reported.
-    if (!prior) {
-      if (row) added.push(item.groceryId);
-    } else if (item.replace) updated.push(item.groceryId);
-    else if (prior.checked === 0 && (item.packages === undefined || prior.packages === item.packages))
-      unchanged.push(item.groceryId);
-    else if (row) conflicts.push({ groceryId: row.groceryId, checked: row.checked, packages: row.packages });
+    switch (decision.kind) {
+      case "insert":
+        added.push(item.groceryId);
+        break;
+      case "replace":
+        updated.push(item.groceryId);
+        break;
+      case "sources":
+        unchanged.push(item.groceryId);
+        break;
+      case "conflict": {
+        if (!decision.prior)
+          return yield* new MissingReference({
+            message: "A reviewed grocery is no longer on this list. Refresh the list; no items were added.",
+          });
+        const { groceryId, checked, packages } = decision.prior;
+        conflicts.push({ groceryId, checked, packages });
+        break;
+      }
+    }
   }
 
   return { added, updated, unchanged, conflicts };

@@ -1,6 +1,8 @@
 import { beforeAll, beforeEach, afterEach, expect, it } from "vitest";
 import { convertV4MiniflareOptions } from "miniflare";
 import { TestWorker as Miniflare } from "./fixtures/test-worker";
+import { shoppingRace } from "./fixtures/shopping-race";
+import { recipeMcp } from "../src/mcp";
 import { sentrySink } from "./fixtures/sentry";
 import { sentryMaps } from "../tools/sentry-maps";
 import { rolldown } from "rolldown";
@@ -163,7 +165,7 @@ async function login(scope = scopes, tamper = false, identity = assertion) {
 
 type Json = string | number | boolean | null | readonly Json[] | { readonly [key: string]: Json | undefined };
 
-async function rpc(method: string, params: { name?: string; arguments?: Json } = {}, bearer = token) {
+function rpcRequest(method: string, params: { name?: string; arguments?: Json }, bearer: string) {
   const headers = new Headers({
     Authorization: `Bearer ${bearer}`,
     "Content-Type": "application/json",
@@ -174,11 +176,15 @@ async function rpc(method: string, params: { name?: string; arguments?: Json } =
 
   if (params.name) headers.set("Mcp-Name", params.name);
 
-  const response = await request("/mcp", {
+  return {
     method: "POST",
     headers: Object.fromEntries(headers),
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: { ...params, _meta: metadata } }),
-  });
+  };
+}
+
+async function rpc(method: string, params: { name?: string; arguments?: Json } = {}, bearer = token) {
+  const response = await request("/mcp", rpcRequest(method, params, bearer));
 
   expect(response.status, await response.clone().text()).toBe(200);
 
@@ -783,6 +789,10 @@ it("publishes all 31 code-mode-friendly schemas with the single recipes scope", 
   expect(tool("create_shopping_list").annotations?.idempotentHint).toBe(false);
   expect(tool("add_shopping_items").inputSchema).toHaveProperty(
     "properties.items.items.properties.checked.type",
+    "boolean",
+  );
+  expect(tool("add_shopping_items").inputSchema).toHaveProperty(
+    "properties.items.items.properties.expectedPurchase.properties.checked.type",
     "boolean",
   );
   expect(tool("add_shopping_items").outputSchema).toHaveProperty(
@@ -1589,6 +1599,68 @@ it("manages a collection, matched products, inclusive meal plan and shopping lif
   expect((await success("get_recipes", { ids: [a.id, b.id] })).missingIds).toEqual([a.id, b.id]);
   expect((await shopping()).items).toEqual([]);
   await success("delete_shopping_list", { id: list.id });
+});
+
+it("rejects both shopping additions when one grocery disappears before the MCP batch", async () => {
+  const { racingDb, input, snapshot } = await shoppingRace(await worker.getD1Database("DB"));
+  const init = rpcRequest("tools/call", { name: "add_shopping_items", arguments: input }, token);
+  const response = await recipeMcp(racingDb).fetch(new Request(`${origin}/mcp`, init));
+  const rpc = JSONRPCResponseSchema.parse(await response.json());
+
+  if (!("result" in rpc)) throw new Error("Unexpected protocol failure");
+  const result = CallToolResultSchema.parse(rpc.result);
+  expect({ isError: result.isError, ...(await snapshot()) }).toEqual({
+    isError: true,
+    catalog: [{ id: "rice" }],
+    items: [],
+  });
+  expect(result.content).toEqual([
+    {
+      type: "text",
+      text: "Some of those groceries no longer exist. Refresh the groceries before adding them; no items were added.",
+    },
+  ]);
+});
+
+it("only replaces the reviewed purchase over MCP", async () => {
+  const { grocery } = await success("save_grocery", {
+    name: "Rice",
+    url: "",
+    aisle: "",
+    quantity: 1,
+    unit: "each",
+    aliases: [],
+  });
+
+  const { list } = await success("create_shopping_list", { date: "2036-03-01" });
+  const target = { listId: list.id, groceryId: grocery.id };
+  await success("add_shopping_items", { listId: list.id, items: [{ groceryId: grocery.id, packages: 3 }] });
+
+  const replace = (packages: number, checked: boolean) =>
+    success("add_shopping_items", {
+      listId: list.id,
+      items: [
+        {
+          groceryId: grocery.id,
+          packages: 2,
+          replace: true,
+          expectedPurchase: { ...target, packages, checked },
+        },
+      ],
+    });
+
+  await success("set_shopping_item", { ...target, packages: 5, checked: true });
+  expect((await replace(3, false)).conflicts).toEqual([
+    { groceryId: grocery.id, packages: 5, checked: true },
+  ]);
+  expect((await replace(5, false)).conflicts).toEqual([
+    { groceryId: grocery.id, packages: 5, checked: true },
+  ]);
+  expect((await replace(5, true)).updated).toEqual([grocery.id]);
+  expect((await success("get_shopping_list", { listId: list.id })).items[0]).toMatchObject({
+    packages: 2,
+    checked: false,
+  });
 });
 
 it("manages dated shopping lists by ID: sources, conflicts, replace, checks, removal and guards", async () => {

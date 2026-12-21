@@ -1,4 +1,4 @@
-import type { Household, ShoppingListItem } from "../domain";
+import { decideShoppingAddition, type Household, type ShoppingListItem } from "../domain";
 import type { ShoppingEdit } from "./State";
 
 type ShoppingState = Pick<Household, "shoppingOrder" | "shoppingItems">;
@@ -45,30 +45,36 @@ export function applyShoppingEdit(state: ShoppingState, edit: typeof ShoppingEdi
 
   for (const addition of edit.items) {
     const index = items.findIndex((entry) => onList(entry) && entry.groceryId === addition.groceryId);
-    const prior = items[index];
+    const decision = decideShoppingAddition(addition, items[index]);
     const sources = addition.sources ?? [];
 
-    if (!prior)
+    if (decision.kind === "conflict") {
+      if (!decision.prior) return state;
+      continue;
+    }
+
+    if (decision.kind === "insert") {
       items.push({
         listId: edit.listId,
         groceryId: addition.groceryId,
-        checked: addition.checked ?? 0,
-        packages: addition.packages ?? 1,
+        checked: decision.checked,
+        packages: decision.packages,
         sources,
         addedAt: now,
-        checkedAt: addition.checked ? now : null,
+        checkedAt: decision.checked ? now : null,
       });
-    else if (addition.replace)
-      items[index] = {
-        ...prior,
-        checked: addition.checked ?? 0,
-        checkedAt:
-          (addition.checked ?? 0) === prior.checked ? prior.checkedAt : addition.checked ? now : null,
-        packages: addition.packages ?? prior.packages,
-        sources: mergeSources(prior.sources, sources),
-      };
-    else if (!prior.checked && (addition.packages === undefined || addition.packages === prior.packages))
-      items[index] = { ...prior, sources: mergeSources(prior.sources, sources) };
+      continue;
+    }
+
+    const { prior } = decision;
+    const { checked, packages } = decision.kind === "replace" ? decision : prior;
+    items[index] = {
+      ...prior,
+      checked,
+      checkedAt: checked === prior.checked ? prior.checkedAt : checked ? now : null,
+      packages,
+      sources: mergeSources(prior.sources, sources),
+    };
   }
 
   return { ...state, shoppingItems: items };

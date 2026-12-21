@@ -341,6 +341,72 @@ try {
           }
         } finally { for (const entry of edgeMeals) await api("meals", "PUT", entry); }
       });
+      for (const refresh of [false, true]) await check(`replacement approval keeps 5 ${refresh ? "with" : "without"} refresh`, async () => {
+        const path = `shopping-lists/${list.id}/items`;
+        const dinner = { ...recipe, id: id(), title: "Two bags of lentils", ingredients: [{ ...recipe.ingredients[0], quantity: 1000 }] };
+        try {
+          await api("recipes", "PUT", dinner);
+          await api(path, "POST", { items: [{ groceryId: grocery.id, packages: 3 }] });
+          await open(`#/shopping?list=${list.id}&view=shopping-recipes`);
+          await dialog().getByRole("checkbox", { name: /Two bags of lentils/ }).check();
+          await dialog().getByRole("button", { name: "Review items", exact: true }).click();
+          const row = dialog().locator(".shopping-review-item").filter({ hasText: grocery.name });
+          await expect(row).toContainText("On this list as 3");
+          await row.getByRole("checkbox").check();
+          await expect(row.getByRole("spinbutton")).toHaveValue("2");
+          await api(`${path}/${grocery.id}`, "PATCH", { packages: 5 });
+          if (refresh) {
+            await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+            await expect(row).toContainText("On this list as 5");
+            await shot("replacement-refreshed");
+            assert.equal(await row.getByRole("checkbox").isChecked(), false, "Approval must lapse when 3 becomes 5");
+            await expect(row.getByRole("spinbutton")).toBeDisabled();
+            await expect(dialog().locator(".primary")).toBeDisabled();
+          } else {
+            await dialog().getByRole("button", { name: "Add 1 item", exact: true }).click();
+            await expect(dialog()).toHaveCount(0);
+          }
+          const state = Schema.decodeUnknownSync(HouseholdSchema)(await (await fetch(`${root}/api/household`)).json());
+          assert.equal(listItems(state).find(entry => entry.groceryId === grocery.id)?.packages, 5);
+          if (!refresh) {
+            await expect(page.locator(".toast")).toContainText("1 conflict");
+          } else {
+            // Seeing the original count again must not revive a lapsed decision.
+            await api(`${path}/${grocery.id}`, "PATCH", { packages: 3 });
+            await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+            await expect(row).toContainText("On this list as 3");
+            await expect(row.getByRole("checkbox")).not.toBeChecked();
+            await row.getByRole("checkbox").check();
+            await dialog().getByRole("button", { name: "Unselect all" }).click();
+            await expect(row.getByRole("checkbox")).not.toBeChecked();
+            await expect(dialog().locator(".primary")).toBeDisabled();
+            await row.getByRole("checkbox").check();
+            await dialog().getByRole("button", { name: "Add 1 item", exact: true }).click();
+            await expect(dialog()).toHaveCount(0);
+            await expect(page.locator(".toast")).toContainText("1 item updated");
+            const saved = Schema.decodeUnknownSync(HouseholdSchema)(await (await fetch(`${root}/api/household`)).json());
+            assert.equal(listItems(saved).find(entry => entry.groceryId === grocery.id)?.packages, 2);
+          }
+        } finally {
+          await api(path, "DELETE", { groceryIds: [grocery.id] });
+          await api(`recipes/${dinner.id}`, "DELETE");
+        }
+      });
+      await check("undo removal preserves a purchase another shopper added back", async () => {
+        const path = `shopping-lists/${list.id}/items`;
+        try {
+          await api(path, "POST", { items: [{ groceryId: grocery.id, packages: 3 }] });
+          await open(`#/shopping?list=${list.id}`);
+          await page.getByRole("button", { name: `Remove ${grocery.name} from this list`, exact: true }).click();
+          await expect(page.locator(".shopping-save-status")).toHaveCount(0);
+          await api(path, "POST", { items: [{ groceryId: grocery.id, packages: 5 }] });
+          await page.getByRole("button", { name: "Undo", exact: true }).click();
+          await expect(page.locator(".shopping-save-status")).toHaveCount(0);
+          const saved = Schema.decodeUnknownSync(HouseholdSchema)(await (await fetch(`${root}/api/household`)).json());
+          assert.equal(listItems(saved).find(entry => entry.groceryId === grocery.id)?.packages, 5);
+          await expect(page.locator(".toast")).toContainText("1 conflict");
+        } finally { await api(path, "DELETE", { groceryIds: [grocery.id] }); }
+      });
       await check("recipe review normalizes totals, retains pantry edits and preserves an intervening client's count", async () => {
         const prototypeId = ["__proto__", "constructor", "toString"].find(candidate => !original.groceries.some(item => item.id === candidate));
         assert(prototypeId, "An unused prototype-key ID is needed for the disposable grocery fixture");
@@ -396,6 +462,8 @@ try {
           await api(`shopping-lists/${list.id}/items`, "POST", { items: [1, 3].map(index => ({ groceryId: products[index].id, packages: 5 })) });
           await dialog().getByRole("button", { name: "Add 6 items", exact: true }).click();
           await expect(dialog()).toHaveCount(0);
+          await expect(page.locator(".toast")).toHaveText(/4 items added to .*2 conflicts/);
+          await shot("recipe-review-notice");
           await expect(page.locator(".purchase-row").filter({ hasText: products[1].name })).toContainText("5 × 250 ml");
           await expect(page.locator(".purchase-row").filter({ hasText: products[3].name })).toContainText("5 × 100 g");
           await page.reload();

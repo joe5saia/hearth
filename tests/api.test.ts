@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, expectTypeOf, it } from "vitest";
 import { convertV4MiniflareOptions } from "miniflare";
 import { TestWorker as Miniflare, type JsonBody } from "./fixtures/test-worker";
+import { shoppingRace } from "./fixtures/shopping-race";
 import { rolldown } from "rolldown";
 import { readFile, readdir } from "node:fs/promises";
 import { createHash, createHmac } from "node:crypto";
@@ -3469,6 +3470,128 @@ describe("real Worker with disposable SQLite D1", () => {
       date: "2026-09-27",
       label: "",
     });
+  });
+
+  it("rejects both shopping additions when one grocery disappears before the batch", async () => {
+    const { racingDb, input, snapshot } = await shoppingRace(await worker.getD1Database("DB"));
+    // SAFETY: This LOCAL_DEV request needs only DB, as in the household snapshot race above.
+    const env = { DB: racingDb, LOCAL_DEV: "true" } as WebsiteEnv;
+
+    const response = await server.fetch(
+      new Request(`http://localhost/api/shopping-lists/${input.listId}/items`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ items: input.items }),
+      }),
+      env,
+    );
+
+    expect({ status: response.status, ...(await snapshot()) }).toEqual({
+      status: 400,
+      catalog: [{ id: "rice" }],
+      items: [],
+    });
+    expect(await response.json()).toEqual({
+      error:
+        "Some of those groceries no longer exist. Refresh the groceries before adding them; no items were added.",
+    });
+  });
+
+  it("only replaces the reviewed purchase, including its checked state", async () => {
+    const db = await worker.getD1Database("DB");
+    await db.batch([
+      db.prepare("INSERT INTO shopping_lists(id,date,label) VALUES('trip','2026-11-01','')"),
+      db.prepare(
+        "INSERT INTO groceries(id,name,url,aisle,quantity,unit,aliases) VALUES('rice','Rice','','',1,'each','[]')",
+      ),
+    ]);
+    const path = "shopping-lists/trip/items";
+    const add = (item: JsonBody) => send(path, "POST", JSON.stringify({ items: [item] }));
+    const purchase = { listId: "trip", groceryId: "rice", packages: 3, checked: 0 };
+
+    const approval = {
+      groceryId: "rice",
+      packages: 2,
+      replace: true,
+      expectedPurchase: purchase,
+      sources: [{ title: "Dinner" }],
+    };
+
+    expect((await add({ groceryId: "rice", packages: 3 })).status).toBe(200);
+
+    for (const [packages, checked] of [
+      [5, 0],
+      [3, 1],
+    ]) {
+      expect((await send(`${path}/rice`, "PATCH", JSON.stringify({ packages, checked }))).status).toBe(200);
+      const result = await (await add(approval)).json();
+
+      const row = await db
+        .prepare("SELECT packages,checked,sources FROM shopping_list_items WHERE grocery_id='rice'")
+        .first();
+
+      expect({ result, row }).toEqual({
+        result: {
+          added: [],
+          updated: [],
+          unchanged: [],
+          conflicts: [{ groceryId: "rice", packages, checked }],
+        },
+        row: { packages, checked, sources: "[]" },
+      });
+    }
+
+    const current = { ...purchase, checked: 1 };
+
+    for (const wrong of [{ listId: "other" }, { groceryId: "other" }])
+      expect((await add({ ...approval, expectedPurchase: { ...current, ...wrong } })).status).toBe(400);
+    expect(await (await add({ ...approval, expectedPurchase: current })).json()).toEqual({
+      added: [],
+      updated: ["rice"],
+      unchanged: [],
+      conflicts: [],
+    });
+    expect(
+      await db.prepare("SELECT packages,checked,sources,checked_at FROM shopping_list_items").first(),
+    ).toEqual({
+      packages: 2,
+      checked: 0,
+      sources: JSON.stringify(approval.sources),
+      checked_at: null,
+    });
+    await send(path, "DELETE", JSON.stringify({ groceryIds: ["rice"] }));
+    expect((await add(approval)).status).toBe(400);
+    expect(await db.prepare("SELECT * FROM shopping_list_items").first()).toBeNull();
+  });
+
+  it("guards all 500 shopping additions together even with over 2 MB of sources", async () => {
+    const db = await worker.getD1Database("DB");
+    const ids = Array.from({ length: 500 }, (_, n) => `item-${n}`);
+    const sources = Array.from({ length: 25 }, (_, n) => ({ title: `Recipe ${n}`.padEnd(180, "x") }));
+    const body = JSON.stringify({ items: ids.map((groceryId) => ({ groceryId, sources })) });
+    expect(Buffer.byteLength(body)).toBeGreaterThan(2_000_000);
+
+    const seed = (products: string[]) =>
+      db
+        .prepare(`INSERT INTO groceries(id,name,url,aisle,quantity,unit,aliases)
+      SELECT value,value,'','',1,'each','[]' FROM json_each(?)`)
+        .bind(JSON.stringify(products));
+
+    await db.batch([
+      db.prepare("INSERT INTO shopping_lists(id,date,label) VALUES('trip','2026-11-01','')"),
+      seed(ids.slice(0, -1)),
+    ]);
+    const add = () => send("shopping-lists/trip/items", "POST", body);
+    expect((await add()).status).toBe(400);
+    expect(await db.prepare("SELECT * FROM shopping_list_items LIMIT 1").first()).toBeNull();
+    await seed(ids.slice(-1)).run();
+    expect(await (await add()).json()).toEqual({ added: ids, updated: [], unchanged: [], conflicts: [] });
+    expect(
+      await db
+        .prepare("SELECT COUNT(*) AS n FROM shopping_list_items WHERE sources=?")
+        .bind(JSON.stringify(sources))
+        .first(),
+    ).toEqual({ n: 500 });
   });
 
   it("classifies list additions and writes nothing for rejected batches", async () => {

@@ -252,12 +252,17 @@ export type ShoppingSource = typeof ShoppingSourceSchema.Type;
 /** Source attributions per list item are bounded to keep household snapshots small. */
 export const ShoppingSourcesSchema = Schema.Array(ShoppingSourceSchema).check(Schema.isMaxLength(50));
 
-/** A grocery on one list; deleting the row removes it, checked only means picked up. */
-export const ShoppingListItemSchema = Schema.Struct({
+/** Only the purchase the shopper saw can authorize a reviewed replacement. */
+export const ShoppingPurchaseSchema = Schema.Struct({
   listId: IdSchema,
   groceryId: GroceryId,
   checked: Schema.Literals([0, 1]),
   packages: PackageCountSchema,
+});
+
+/** A grocery on one list; deleting the row removes it, checked only means picked up. */
+export const ShoppingListItemSchema = Schema.Struct({
+  ...ShoppingPurchaseSchema.fields,
   sources: ShoppingSourcesSchema,
   addedAt: Schema.String,
   checkedAt: Schema.NullOr(Schema.String),
@@ -277,9 +282,9 @@ export const ShoppingAdditionSchema = Schema.Struct({
   }),
   sources: Schema.optional(ShoppingSourcesSchema),
   replace: Schema.optional(Schema.Boolean).annotate({
-    description:
-      "When the grocery is already on the list, true applies checked/packages and merges sources; otherwise the existing row is left alone and reported.",
+    description: "Apply checked/packages to an existing purchase and merge its sources.",
   }),
+  expectedPurchase: Schema.optional(ShoppingPurchaseSchema),
 });
 
 /**
@@ -300,6 +305,40 @@ export const ShoppingAdditionsSchema = Schema.Array(ShoppingAdditionSchema).chec
 
 /** Validated bulk list additions. */
 export type ShoppingAddition = typeof ShoppingAdditionSchema.Type;
+
+/** A new source alone doesn't invalidate a decision about quantity or pickup. */
+export function samePurchase(a: typeof ShoppingPurchaseSchema.Type, b: typeof ShoppingPurchaseSchema.Type) {
+  return (
+    a.listId === b.listId &&
+    a.groceryId === b.groceryId &&
+    a.packages === b.packages &&
+    a.checked === b.checked
+  );
+}
+
+/** Predict or report one addition against the target list's row, never reviving a removed review target. */
+export function decideShoppingAddition<P extends typeof ShoppingPurchaseSchema.Type>(
+  item: ShoppingAddition,
+  prior: P | undefined,
+) {
+  if (item.expectedPurchase && (!prior || !samePurchase(item.expectedPurchase, prior)))
+    return { kind: "conflict", prior } as const;
+
+  if (!prior) return { kind: "insert", checked: item.checked ?? 0, packages: item.packages ?? 1 } as const;
+
+  if (item.replace)
+    return {
+      kind: "replace",
+      prior,
+      checked: item.checked ?? 0,
+      packages: item.packages ?? prior.packages,
+    } as const;
+
+  if (!prior.checked && (item.packages === undefined || prior.packages === item.packages))
+    return { kind: "sources", prior } as const;
+
+  return { kind: "conflict", prior } as const;
+}
 
 /** Field-scoped change to a grocery already on a list; omitted fields stay unchanged. */
 export const ShoppingItemPatchSchema = Schema.Struct({

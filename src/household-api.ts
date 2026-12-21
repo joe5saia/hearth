@@ -17,6 +17,7 @@ import {
   ShoppingItemPatchSchema,
   ShoppingListInputSchema,
   ShoppingListSchema,
+  ShoppingPurchaseSchema,
   ShoppingRemovalSchema,
   ShoppingOrderSchema,
 } from "./domain";
@@ -206,7 +207,11 @@ export const ShoppingAdditionResultSchema = Schema.Struct({
   updated: Schema.Array(GroceryId),
   unchanged: Schema.Array(GroceryId),
   conflicts: Schema.Array(
-    Schema.Struct({ groceryId: GroceryId, checked: Schema.Literals([0, 1]), packages: Schema.Number }),
+    ShoppingPurchaseSchema.mapFields(({ groceryId, checked, packages }) => ({
+      groceryId,
+      checked,
+      packages,
+    })),
   ),
 });
 

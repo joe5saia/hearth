@@ -3,12 +3,15 @@ import { Component, UiSchema } from "effect/ui";
 import { Html, HtmlCommand } from "effect/ui/html";
 import {
   addDays,
+  decideShoppingAddition,
   displayAmount,
   GroceryId,
   type Ingredient,
   PackageCountSchema,
+  samePurchase,
   type ShoppingAddition,
   ShoppingListSchema,
+  ShoppingPurchaseSchema,
   type ShoppingSource,
   weekStart,
 } from "../../domain";
@@ -19,7 +22,9 @@ import { listName, textRuns } from "./format";
 
 const Message = UiSchema.TaggedEnum({
   ChangedRecipe: { key: Schema.String, checked: Schema.Boolean },
-  ChangedItem: { id: GroceryId, checked: Schema.Boolean, conflict: Schema.Boolean },
+  ChangedItem: { id: GroceryId, checked: Schema.Boolean },
+  ReviewedPurchase: { purchase: ShoppingPurchaseSchema, checked: Schema.Boolean },
+  RefreshedPurchases: {},
   ChangedPackages: { id: GroceryId, value: Schema.String },
   UnselectedRecipes: {},
   UnselectedItems: { ids: Schema.Array(GroceryId) },
@@ -65,7 +70,7 @@ const Form = Html.component({
     selected: Schema.ReadonlySet(Schema.String),
     reviewing: Schema.Boolean,
     excluded: Schema.ReadonlySet(GroceryId),
-    updates: Schema.ReadonlySet(GroceryId),
+    updates: Schema.ReadonlyMap(GroceryId, ShoppingPurchaseSchema),
     packageCounts: Schema.ReadonlyMap(GroceryId, Schema.String),
   }),
 }).make({
@@ -74,20 +79,49 @@ const Form = Html.component({
       selected: new Set<string>(),
       reviewing: false,
       excluded: new Set<GroceryId>(),
-      updates: new Set<GroceryId>(),
+      updates: new Map<GroceryId, typeof ShoppingPurchaseSchema.Type>(),
       packageCounts: new Map<GroceryId, string>(),
     }).run(focusHeading),
+  onPropsChange: (next, previous) =>
+    next.list.id !== previous.list.id || next.data.shoppingItems !== previous.data.shoppingItems
+      ? Message.RefreshedPurchases()
+      : undefined,
   update: {
     ChangedRecipe: ($, { key, checked }) =>
       $.evolve({ selected: (current) => membership(current, key, checked) }),
-    ChangedItem: ($, { id, checked, conflict }) =>
-      conflict
-        ? $.evolve({ updates: (current) => membership(current, id, checked) })
-        : $.evolve({ excluded: (current) => membership(current, id, !checked) }),
+    ChangedItem: ($, { id, checked }) =>
+      $.evolve({ excluded: (current) => membership(current, id, !checked) }),
+    ReviewedPurchase: ($, { purchase, checked }) => {
+      const updates = new Map($.model.updates);
+
+      if (checked) updates.set(purchase.groceryId, purchase);
+      else updates.delete(purchase.groceryId);
+
+      return $.evolve({ updates });
+    },
+    RefreshedPurchases: ($) => {
+      if (!$.model.updates.size) return $.model;
+      const updates = new Map($.model.updates);
+      const excluded = new Set($.model.excluded);
+
+      for (const [id, purchase] of updates) {
+        const entry = $.props.data.shoppingItems.find(
+          (item) => item.listId === $.props.list.id && item.groceryId === id,
+        );
+
+        if (!entry || !samePurchase(purchase, entry)) updates.delete(id);
+
+        // A removed purchase must not turn into a preselected new addition.
+        if (!entry) excluded.add(id);
+      }
+
+      return $.evolve({ updates, excluded });
+    },
     ChangedPackages: ($, { id, value }) =>
       $.evolve({ packageCounts: (current) => new Map(current).set(id, value) }),
-    UnselectedRecipes: ($) => $.evolve({ selected: new Set<string>() }),
-    UnselectedItems: ($, { ids }) => $.evolve({ excluded: (current) => new Set([...current, ...ids]) }),
+    UnselectedRecipes: ($) => $.evolve({ selected: new Set<string>(), updates: new Map() }),
+    UnselectedItems: ($, { ids }) =>
+      $.evolve({ excluded: (current) => new Set([...current, ...ids]), updates: new Map() }),
     ChangedStep: ($, { reviewing }) => $.evolve({ reviewing }).run(focusHeading),
     Submitted: ($, { action }) => $.emit(action),
     Canceled: ($) => $.emit(Action.Closed()),
@@ -153,18 +187,33 @@ const Form = Html.component({
     for (const row of linked) {
       const entry = entries.get(row.item.id);
 
-      if (!entry) missing.push(row);
-      else if (entry.checked || (row.packages !== null && row.packages !== entry.packages))
-        conflicts.push(row);
+      const decision = decideShoppingAddition(
+        { groceryId: row.item.id, packages: row.packages ?? undefined },
+        entry,
+      );
+
+      if (decision.kind === "insert") missing.push(row);
+      else if (decision.kind === "conflict") conflicts.push(row);
       else same.push(row);
     }
+
+    const approval = (id: GroceryId) => {
+      const purchase = updates.get(id);
+      const entry = entries.get(id);
+
+      return purchase && entry && samePurchase(purchase, entry) ? purchase : undefined;
+    };
 
     const toAdd = [
       ...missing.filter(
         (row) => !excluded.has(row.item.id) && !(countFor(row).trim() && Number(countFor(row)) === 0),
       ),
-      ...conflicts.filter((row) => updates.has(row.item.id)),
-    ].map((row) => ({ id: row.item.id, packages: Number(countFor(row)) }));
+      ...conflicts.filter((row) => approval(row.item.id)),
+    ].map((row) => ({
+      id: row.item.id,
+      packages: Number(countFor(row)),
+      expectedPurchase: approval(row.item.id),
+    }));
 
     const invalidCounts = new Set(
       toAdd.flatMap(({ id, packages }) => (Schema.is(PackageCountSchema)(packages) ? [] : [id])),
@@ -221,12 +270,13 @@ const Form = Html.component({
 
       // Only explicitly selected conflicts are reset. Matching rows gain sources without changing counts.
       const additions: ShoppingAddition[] = [
-        ...toAdd.map(({ id, packages }) => ({
+        ...toAdd.map(({ id, packages, expectedPurchase }) => ({
           groceryId: id,
           packages,
           sources: sourcesFor(id),
           checked: 0 as const,
-          replace: entries.has(id),
+          replace: !!expectedPurchase,
+          expectedPurchase,
         })),
         ...same.map(({ item }) => ({ groceryId: item.id, sources: sourcesFor(item.id) })),
       ];
@@ -237,7 +287,7 @@ const Form = Html.component({
     const reviewItem = (row: Row) => {
       const { item } = row;
       const entry = entries.get(item.id);
-      const checked = entry ? updates.has(item.id) : !excluded.has(item.id);
+      const checked = entry ? !!approval(item.id) : !excluded.has(item.id);
 
       return h.div
         .key(item.id)
@@ -248,7 +298,19 @@ const Form = Html.component({
               .attr("type", "checkbox")
               .checked(checked)
               .disabled(busy)
-              .on("input", ({ checked }) => Message.ChangedItem({ id: item.id, checked, conflict: !!entry })),
+              .on("input", ({ checked }) =>
+                entry
+                  ? Message.ReviewedPurchase({
+                      checked,
+                      purchase: {
+                        listId: entry.listId,
+                        groceryId: entry.groceryId,
+                        packages: entry.packages,
+                        checked: entry.checked,
+                      },
+                    })
+                  : Message.ChangedItem({ id: item.id, checked }),
+              ),
             h.span(
               h.strong(item.name),
               entry &&

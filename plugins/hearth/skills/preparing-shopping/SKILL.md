@@ -56,8 +56,10 @@ order: name, product details, `checked`, `packages`, `sources`, and `key`.
    the same count and only gained the new sources. **`conflicts` were left alone**:
    that grocery is already checked off or has a different package count. Show each
    conflict (saved checked/packages versus what you proposed) and ask. Resend only
-   the confirmed ones with `replace: true`, which applies `checked`/`packages` and
-   merges sources; `updated` reports them.
+   the confirmed ones with `replace: true` and `expectedPurchase: {listId, groceryId, checked, packages}`.
+   Copy the original conflict and its list ID into `expectedPurchase`. Keep the proposed
+   values outside it. If the purchase changed, show the new conflict and ask again.
+   `updated` reports confirmed changes, including merged sources.
 5. Ask what is already at home. Use `remove_shopping_items` for those groceries:
    removing is how "we already have it" or "not needed" is recorded. Never mark such
    items checked.
