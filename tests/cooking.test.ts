@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, beforeEach, expect, it } from "vitest";
 import { convertV4MiniflareOptions } from "miniflare";
 import { TestWorker as Miniflare, type JsonBody } from "./fixtures/test-worker";
-import { lateAnswer, waitForRetry } from "./fixtures/webhook";
+import { checkReplay, lateAnswer, waitForRetry } from "./fixtures/webhook";
 import { rolldown } from "rolldown";
 import { readFile, readdir } from "node:fs/promises";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
@@ -9,6 +9,7 @@ import { exportJWK, generateKeyPair, SignJWT, type JSONWebKeySet } from "jose";
 import { Schema } from "effect";
 import { CallToolResultSchema, JSONRPCResponseSchema, OAuthTokensSchema } from "@modelcontextprotocol/core";
 import { HouseholdSchema } from "../src/domain";
+import { recipeMcp } from "../src/mcp";
 import { CookingDayStateSchema } from "../src/household-api";
 import { clock, draftOf, reconcileDraft, stepsOf, type CookingDay } from "../src/cooking-contract";
 import server from "../src/server";
@@ -1171,14 +1172,14 @@ async function login() {
   return OAuthTokensSchema.parse(await tokens.json()).access_token;
 }
 
-async function rpc(
+function rpcInit(
   token: string,
   method: string,
   params: { name?: string } & { readonly [key: string]: JsonBody | undefined } = {},
 ) {
   const name = params.name;
 
-  const response = await worker.dispatchFetch(`${mcpOrigin}/mcp`, {
+  return {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -1201,8 +1202,11 @@ async function rpc(
         },
       },
     }),
-  });
+  };
+}
 
+async function rpc(...args: Parameters<typeof rpcInit>) {
+  const response = await worker.dispatchFetch(`${mcpOrigin}/mcp`, rpcInit(...args));
   const text = await response.text();
   expect(response.status, text).toBe(200);
 
@@ -1943,6 +1947,18 @@ it("lists every open step's latest start for a harness, however many are already
   expect(overview.checkpoints.filter((point) => point.overdue)).toHaveLength(14);
 });
 
+it("applies one replay cutoff to fresh and lapsed cooking subscriptions", async () => {
+  const token = await login();
+  const db = await worker.getD1Database("DB", "mcp");
+  await setUpSalmon();
+
+  for (const task of ["boil", "season", "yogurt"]) await act("joe", sunday, task, { type: "complete" });
+  await db.prepare("UPDATE cooking_events SET occurred_at=1577836800000 WHERE seq<=2").run();
+  await checkReplay(db, "cooking_event_outbox", (maxAgeMs) =>
+    subscribe(token, sunday, { cursor: "0", ...(maxAgeMs !== undefined && { maxAgeMs }) }),
+  );
+});
+
 it("delivers cooking changes only to a callback on a named host and under its path", async () => {
   const token = await login();
   const db = await worker.getD1Database("DB", "mcp");
@@ -2001,10 +2017,65 @@ it("delivers cooking changes only to a callback on a named host and under its pa
   expect(await count()).toBe(2);
 
   // One grant holds at most five subscriptions to one day; renewing one of them and another day are fine.
-  for (const name of ["a", "b", "c"])
+  for (const name of ["a", "b"])
     expect("result" in (await to(`https://bare.example.com/${name}`))).toBe(true);
 
-  const sixth = await to("https://bare.example.com/d");
+  // Let the other registration take the last slot after any preflight reads, just before the write batch.
+  const principal = await db
+    .prepare("SELECT principal FROM event_subscriptions LIMIT 1")
+    .first<string>("principal");
+
+  if (!principal) throw new Error("Missing subscription principal");
+  let raced = false;
+
+  const racingDb: D1Database = {
+    prepare: db.prepare.bind(db),
+    exec: db.exec.bind(db),
+    dump: db.dump.bind(db),
+    withSession: db.withSession.bind(db),
+    async batch<T>(statements: D1PreparedStatement[]) {
+      if (!raced) {
+        raced = true;
+        expect("result" in (await to("https://bare.example.com/c"))).toBe(true);
+      }
+
+      return db.batch<T>(statements);
+    },
+  };
+
+  const mcp = recipeMcp(
+    racingDb,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    {},
+    {
+      household: true,
+      cooking: {
+        principal,
+        env: { COOKING_WEBHOOK_PREFIXES: "https://bare.example.com" },
+        delivered: () => {},
+      },
+    },
+  );
+
+  const race = await mcp.fetch(
+    new Request(
+      `${mcpOrigin}/mcp`,
+      rpcInit(token, "events/subscribe", {
+        name: "cooking_day.changed",
+        arguments: { date: sunday },
+        delivery: { mode: "webhook", url: "https://bare.example.com/d", secret },
+      }),
+    ),
+  );
+
+  expect.soft(await count()).toBe(5);
+  expect(await race.json()).toMatchObject({
+    error: { message: expect.stringContaining("already has 5 subscriptions") },
+  });
+  const sixth = await to("https://bare.example.com/e");
   expect("error" in sixth && sixth.error.message).toContain("already has 5 subscriptions");
   expect("result" in (await to("https://bare.example.com/a"))).toBe(true);
   expect("result" in (await to("https://bare.example.com/d", "2026-12-14"))).toBe(true);

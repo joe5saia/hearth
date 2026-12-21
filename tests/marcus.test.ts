@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, beforeEach, expect, it } from "vitest";
 import { convertV4MiniflareOptions } from "miniflare";
 import { TestWorker as Miniflare } from "./fixtures/test-worker";
-import { lateAnswer, waitForRetry } from "./fixtures/webhook";
+import { checkReplay, lateAnswer, waitForRetry } from "./fixtures/webhook";
 import { rolldown } from "rolldown";
 import { readFile, readdir } from "node:fs/promises";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
@@ -487,6 +487,30 @@ it("delivers a signed event for each new household message and lets Marcus reply
 
   const after = await tool(token, "support_messages", { after: 1 });
   expect(JSON.stringify(after.structuredContent)).toContain('"author":{"id":"joe-sub","name":"Joe"}');
+});
+
+it("applies one replay cutoff to fresh and lapsed support subscriptions", async () => {
+  const { token } = await login(marcusClient, ["support"]);
+
+  if (!token) throw new Error("No support token");
+  const db = await worker.getD1Database("DB", "mcp");
+
+  for (const text of ["First", "Second", "Third", "Fourth"]) {
+    expect(
+      (await site("joe", "/api/marcus/tickets", { ticketId: randomUUID(), messageId: randomUUID(), text }))
+        .status,
+    ).toBe(200);
+  }
+
+  await db.prepare("UPDATE marcus_messages SET created_at='2020-01-01T00:00:00.000Z' WHERE seq<=2").run();
+  await checkReplay(db, "event_outbox", (maxAgeMs) =>
+    result(token, "events/subscribe", {
+      name: "support.message",
+      delivery: { mode: "webhook", url: hookUrl, secret },
+      cursor: "0",
+      maxAgeMs,
+    }),
+  );
 });
 
 it("keeps a late subscriber out of an opening retry but honors explicit cursor replay", async () => {

@@ -95,43 +95,21 @@ async function subscriptionId(principal: string, url: string, name: string, args
 
 const decodeCursor = decodeStored(Schema.Struct({ cursor: Schema.Number }));
 
-/**
- * The safe-to-persist cursor for a subscription: every human message at or before it was delivered or
- * abandoned. With nothing pending, it is the newest human message.
- */
-const watermark = Effect.fn("events.watermark")(function* (db: D1Database, id: string) {
-  const row = yield* database(() =>
-    db
-      .prepare(
-        `SELECT COALESCE((SELECT MIN(seq)-1 FROM event_outbox WHERE subscription_id=? AND state='pending'),
-                         (SELECT MAX(seq) FROM marcus_messages), 0) AS cursor`,
-      )
-      .bind(id)
-      .first(),
-  );
-
-  return String((yield* decodeCursor(row)).cursor);
-});
-
-/**
- * The same for a cooking day, whose cursor is a position in that day's own change sequence: every change at
- * or before it was delivered or abandoned. Zero before the day has an agenda.
- */
-const cookingWatermark = Effect.fn("events.cookingWatermark")(function* (
-  db: D1Database,
-  id: string,
-  date: string,
-) {
-  const row = yield* database(() =>
-    db
-      .prepare(
-        `SELECT COALESCE(
+/** The safe cursor precedes the oldest pending delivery, or covers the entire message log or cooking day. */
+const cursorQuery = (db: D1Database, id: string, date?: string) =>
+  date === undefined
+    ? db
+        .prepare(`SELECT COALESCE((SELECT MIN(seq)-1 FROM event_outbox WHERE subscription_id=? AND state='pending'),
+                         (SELECT MAX(seq) FROM marcus_messages), 0) AS cursor`)
+        .bind(id)
+    : db
+        .prepare(`SELECT COALESCE(
            (SELECT MIN(seq)-1 FROM cooking_event_outbox WHERE subscription_id=? AND state='pending'),
-           (SELECT seq FROM cooking_days WHERE date=?), 0) AS cursor`,
-      )
-      .bind(id, date)
-      .first(),
-  );
+           (SELECT seq FROM cooking_days WHERE date=?), 0) AS cursor`)
+        .bind(id, date);
+
+const watermark = Effect.fn("events.watermark")(function* (db: D1Database, id: string, date?: string) {
+  const row = yield* database(() => cursorQuery(db, id, date).first());
 
   return String((yield* decodeCursor(row)).cursor);
 });
@@ -141,7 +119,6 @@ const decodeSubscription = Schema.decodeUnknownSync(
   Schema.NullOr(
     Schema.Struct({
       active: Schema.Number,
-      expires_at: Schema.Number,
       last_delivery_at: Schema.NullOr(Schema.Number),
       last_error: Schema.NullOr(Schema.String),
       failed_since: Schema.NullOr(Schema.Number),
@@ -149,7 +126,10 @@ const decodeSubscription = Schema.decodeUnknownSync(
   ),
 );
 
-const decodeOthers = Schema.decodeUnknownSync(Schema.Struct({ others: Schema.Number }));
+// A pending retry keeps its webhook ID, attempts and lease even if it also falls within the replay window.
+const replayConflict = `ON CONFLICT(subscription_id,seq) DO UPDATE SET
+  state='pending', attempts=0, next_attempt_at=0, leased_until=0, webhook_id=excluded.webhook_id
+  WHERE state<>'pending'`;
 
 const cursorSeq = (cursor: string) => {
   if (!/^\d{1,15}$/.test(cursor)) throw invalid("cursor is not one this server issued.");
@@ -351,41 +331,25 @@ export function attachEvents(
     const ttl = Math.min(Math.max(params.ttlMs ?? DAY, 60_000), DAY);
     const expiresAt = now + ttl;
 
-    const previous = decodeSubscription(
-      await db
-        .prepare(
-          "SELECT active,expires_at,last_delivery_at,last_error,failed_since FROM event_subscriptions WHERE id=?",
-        )
-        .bind(id)
-        .first(),
-    );
-
-    const live = previous !== null && previous.active === 1 && previous.expires_at > now;
-
-    if (date !== undefined) {
-      const { others } = decodeOthers(
-        await db
-          .prepare(
-            `SELECT COUNT(*) AS others FROM event_subscriptions
-             WHERE principal=? AND name=? AND json_extract(arguments,'$.date')=? AND expires_at > ? AND id<>?`,
-          )
-          .bind(principal, name, date, now, id)
-          .first(),
-      );
-
-      if (others >= COOKING_SUBSCRIPTIONS_PER_DAY)
-        throw invalid(
-          `This grant already has ${COOKING_SUBSCRIPTIONS_PER_DAY} subscriptions to that cooking day. Unsubscribe one before adding another.`,
-        );
-    }
-
     const replayFrom = params.cursor == null ? undefined : cursorSeq(params.cursor);
+    const floor = params.maxAgeMs === undefined ? null : now - params.maxAgeMs;
 
+    // The two writes are exclusive: a live renewal spends no slot and ignores the cursor. Only the
+    // second write admits new, lapsed or suspended grants and authorizes the immediately following replay.
     const statements = [
+      db
+        .prepare("SELECT active,last_delivery_at,last_error,failed_since FROM event_subscriptions WHERE id=?")
+        .bind(id),
+      db
+        .prepare(`UPDATE event_subscriptions SET secret=?,expires_at=?,failed_since=NULL
+                  WHERE id=? AND active=1 AND expires_at>?`)
+        .bind(secret, expiresAt, id, now),
       db
         .prepare(
           `INSERT INTO event_subscriptions(id,principal,name,arguments,url,secret,expires_at,active)
-           VALUES(?,?,?,?,?,?,?,1)
+           SELECT ?1,?2,?3,?4,?5,?6,?7,1 WHERE changes()=0 AND (?8 IS NULL OR
+             (SELECT COUNT(*) FROM event_subscriptions WHERE principal=?2 AND name=?3
+              AND json_extract(arguments,'$.date')=?8 AND expires_at>?9 AND id<>?1) < ?10)
            ON CONFLICT(id) DO UPDATE SET secret=excluded.secret, expires_at=excluded.expires_at, active=1,
              failed_since=NULL`,
         )
@@ -397,67 +361,61 @@ export function attachEvents(
           url,
           secret,
           expiresAt,
+          date ?? null,
+          now,
+          COOKING_SUBSCRIPTIONS_PER_DAY,
         ),
-      // A refresh restarts suspended retries immediately.
-      db
-        .prepare(
-          `UPDATE ${date === undefined ? "event_outbox" : "cooking_event_outbox"} SET next_attempt_at=0
-           WHERE subscription_id=? AND state='pending'`,
-        )
-        .bind(id),
     ];
 
-    // A new, lapsed or suspended subscription replays everything after the client's cursor. Hearth keeps
-    // every message, so replay never truncates; a live subscription treats the cursor as a no-op.
-    if (!live && replayFrom !== undefined && date !== undefined) {
-      // The same for a cooking day, whose change log is kept whole and whose cursor counts its changes.
-      const floor = params.maxAgeMs === undefined ? null : now - params.maxAgeMs;
+    if (replayFrom !== undefined && date !== undefined) {
       statements.push(
         db
           .prepare(
-            `UPDATE cooking_event_outbox SET state='pending', attempts=0, next_attempt_at=0,
-               webhook_id='msg_' || lower(hex(randomblob(16)))
-             WHERE subscription_id=? AND state<>'pending' AND seq > ?`,
-          )
-          .bind(id, replayFrom),
-        db
-          .prepare(
-            `INSERT OR IGNORE INTO cooking_event_outbox(subscription_id,day_id,seq,webhook_id)
+            `INSERT INTO cooking_event_outbox(subscription_id,day_id,seq,webhook_id)
              SELECT ?, e.day_id, e.seq, 'msg_' || lower(hex(randomblob(16)))
              FROM cooking_events e JOIN cooking_days d ON d.id=e.day_id
-             WHERE d.date=? AND e.seq > ? AND (? IS NULL OR e.occurred_at >= ?)`,
+             WHERE changes()=1 AND d.date=? AND e.seq > ? AND (? IS NULL OR e.occurred_at >= ?)
+             ${replayConflict}`,
           )
           .bind(id, date, replayFrom, floor, floor),
       );
-    } else if (!live && replayFrom !== undefined) {
-      const floor = params.maxAgeMs === undefined ? undefined : new Date(now - params.maxAgeMs).toISOString();
+    } else if (replayFrom !== undefined) {
+      const since = floor === null ? null : new Date(floor).toISOString();
       statements.push(
         db
           .prepare(
-            `UPDATE event_outbox SET state='pending', attempts=0, next_attempt_at=0,
-               webhook_id='msg_' || lower(hex(randomblob(16)))
-             WHERE subscription_id=? AND state<>'pending' AND seq > ?`,
-          )
-          .bind(id, replayFrom),
-        db
-          .prepare(
-            `INSERT OR IGNORE INTO event_outbox(subscription_id,seq,webhook_id)
+            `INSERT INTO event_outbox(subscription_id,seq,webhook_id)
              SELECT ?, seq, 'msg_' || lower(hex(randomblob(16))) FROM marcus_messages
-             WHERE seq > ? AND (? IS NULL OR created_at >= ?)`,
+             WHERE changes()=1 AND seq > ? AND (? IS NULL OR created_at >= ?)
+             ${replayConflict}`,
           )
-          .bind(id, replayFrom, floor ?? null, floor ?? null),
+          .bind(id, replayFrom, since, since),
       );
     }
 
-    await db.batch(statements);
+    statements.push(
+      db
+        .prepare(`UPDATE ${date === undefined ? "event_outbox" : "cooking_event_outbox"} SET next_attempt_at=0
+        WHERE subscription_id=?1 AND state='pending' AND next_attempt_at<>0
+        AND EXISTS (SELECT 1 FROM event_subscriptions WHERE id=?1 AND active=1 AND expires_at>?2)`)
+        .bind(id, now),
+      cursorQuery(db, id, date),
+    );
+    const results = await db.batch(statements);
+    const [before, renewed, admitted] = results;
+
+    if (!renewed.meta.changes && !admitted.meta.changes)
+      throw invalid(
+        `This grant already has ${COOKING_SUBSCRIPTIONS_PER_DAY} subscriptions to that cooking day. Unsubscribe one before adding another.`,
+      );
+    const previous = decodeSubscription(before.results[0] ?? null);
+    const { cursor } = await Effect.runPromise(decodeCursor(results.at(-1)?.results[0]));
     onChange();
 
     return {
       id,
       refreshBefore: new Date(expiresAt).toISOString(),
-      cursor: await Effect.runPromise(
-        date === undefined ? watermark(db, id) : cookingWatermark(db, id, date),
-      ),
+      cursor: String(cursor),
       truncated: false,
       ...(previous && {
         deliveryStatus: {
@@ -830,7 +788,7 @@ export const deliverEvents = Effect.fn("events.deliver")(function* (env: EventsE
           ...(event.previous_ends_at !== null && { previousEndsAt: iso(event.previous_ends_at) }),
           ...(event.own === 1 && { own: true }),
         },
-        cursor: yield* cookingWatermark(db, event.subscription_id, event.date),
+        cursor: yield* watermark(db, event.subscription_id, event.date),
       }),
     );
   });
