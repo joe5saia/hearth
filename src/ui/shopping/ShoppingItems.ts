@@ -46,7 +46,7 @@ const Draft = UiSchema.TaggedEnum({
 const Message = UiSchema.TaggedEnum({
   Edited: { draft: Draft },
   Canceled: {},
-  Completed: {},
+  Reconciled: {},
   Dispatched: { action: Action },
   Moved: { source: Schema.String, target: Schema.String },
 });
@@ -216,7 +216,7 @@ function amountEditor(
 ) {
   const locked = !!draft.saving || props.busy;
   const packages = Number(draft.value);
-  const disabled = locked || !validCount(packages);
+  const disabled = locked || !item.entry || !validCount(packages);
 
   return h.form
     .class("purchase-amount-editor")
@@ -254,7 +254,13 @@ function amountEditor(
           .onMount(FocusInput())
           .on("input", ({ value }) => Message.Edited({ draft: { ...draft, value } })),
       ),
-      h.span.class("field-hint").children(`${displayAmount(item.grocery)} per package`),
+      h.span
+        .class("field-hint")
+        .children(
+          item.entry
+            ? `${displayAmount(item.grocery)} per package`
+            : "This item is no longer on the list. Cancel to return to List Builder.",
+        ),
       h.div(
         h.button
           .class("primary")
@@ -417,7 +423,17 @@ function groups(h: Builder, props: typeof Props.Type, draft: typeof Draft.cases.
     );
 }
 
-/** Only the submission made by this draft can close it or return it for correction. */
+// A filtered row has no Cancel button. List Builder can still show a removed item's draft for recovery.
+function visibleDraft(props: typeof Props.Type, draft: typeof Draft.Type | null) {
+  if (!draft) return null;
+
+  if (draft._tag === "Aisle")
+    return props.groceries.some((item) => item.aisle === draft.aisle) ? draft : null;
+
+  return props.items.some((item) => item.key === draft.key) ? draft : null;
+}
+
+/** A list and mode own one visible editor. Only its own result can settle a pending submission. */
 export const ShoppingItems = Html.component({
   name: "ShoppingItems",
   props: Props,
@@ -427,22 +443,18 @@ export const ShoppingItems = Html.component({
   restore: false,
 }).make({
   init: () => ({ draft: null }),
-  onPropsChange: (next, previous) => {
-    if (next.mode !== previous.mode || next.list.id !== previous.list.id) return Message.Canceled();
-
-    if (next.result?.operationId !== previous.result?.operationId) return Message.Completed();
-  },
+  onPropsChange: () => Message.Reconciled(),
   update: {
     Edited: ($, { draft }) => $.evolve({ draft }),
     Canceled: ($) => $.evolve({ draft: null }),
-    Completed: ($) => {
+    Reconciled: ($) => {
       const { result } = $.props;
-      const { draft } = $.model;
+      const draft = visibleDraft($.props, $.model.draft);
 
       if (draft && result && draft.saving === result.operationId)
         return $.evolve({ draft: result.ok ? null : { ...draft, saving: undefined } });
 
-      return $.model;
+      return draft === $.model.draft ? $.model : $.evolve({ draft });
     },
     Dispatched: ($, { action }) => {
       const { draft } = $.model;
@@ -455,8 +467,9 @@ export const ShoppingItems = Html.component({
     Moved: ($, { source, target }) =>
       $.emit(Action.Reordered({ order: movedOrder($.props, source, target) })),
   },
-  view: (h, { draft }) => {
+  view: (h, model) => {
     const { mode, items, order, busy } = h.props;
+    const draft = visibleDraft(h.props, model.draft);
     const aisles = mode === "arrange" ? storeAisles(h.props) : null;
     const keys = aisles ?? items.map((item) => item.key);
 

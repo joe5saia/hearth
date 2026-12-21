@@ -85,6 +85,67 @@ try {
       await run(); count++; console.log(`PASS ${profile}: ${name}`);
     };
     try {
+      for (const race of ["removal", "filter", "aisle", "builder removal"]) {
+        await check(`inline owner disappears via ${race}`, async () => {
+          const path = `shopping-lists/${ids.list}/items`;
+          const beans = crypto.randomUUID(), oil = crypto.randomUUID();
+          const product = { quantity: 1, unit: "each", url: "", aliases: [], expectedRevision: null };
+          const builder = race === "filter" || race === "builder removal";
+          const aisle = race === "aisle";
+          const mode = aisle ? "arrange" : builder ? "builder" : "list";
+          try {
+            await write("groceries", "PUT", { ...product, id: beans, name: "Beans", aisle: "Canned goods" });
+            await write("groceries", "PUT", { ...product, id: oil, name: "Oil", aisle: "Oils" });
+            await write(path, "POST", { items: [{ groceryId: beans, packages: 3 }, { groceryId: oil }] });
+            await open(b, `#/shopping?list=${ids.list}&mode=${mode}`);
+            const trigger = b.getByLabel(aisle ? "Rename Aisle Canned goods" : "Edit amount for Beans", { exact: true });
+            const other = b.getByLabel(aisle ? "Rename Aisle Oils" : "Edit amount for Oil", { exact: true });
+            const editor = b.locator(aisle ? ".aisle-rename" : ".purchase-amount-editor");
+            const filter = b.getByLabel("Search grocery items", { exact: true });
+            await trigger.click();
+            await editor.locator("input").fill(aisle ? "Tins" : "2");
+            await expect(other).toBeDisabled();
+            if (race === "filter") await filter.fill("Oil");
+            else {
+              if (aisle) {
+                const item = (await household()).groceries.find(item => item.id === beans);
+                assert(item);
+                await write("groceries", "PUT", { ...item, aisle: "Oils", expectedRevision: item.revision });
+              } else await write(path, "DELETE", { groceryIds: [beans] });
+              await resume(b);
+            }
+            if (race === "builder removal") {
+              await expect(b.getByLabel("Add Beans to this list")).toBeVisible();
+              console.log(`builder removal: save=${await editor.locator(".primary").isEnabled()} cancel=${await editor.locator(".secondary").isEnabled()}`);
+              await expect(editor.locator(".primary")).toBeDisabled();
+              await b.screenshot({ path: `${artifacts}/builder-removed-${profile}.png` });
+              await editor.locator(".secondary").click();
+            } else {
+              await expect(editor).toHaveCount(0);
+              const remove = b.getByLabel("Remove Oil from this list");
+              console.log(`${race}: editors=${await editor.count()} nextEdit=${await other.isEnabled()}${aisle ? "" : ` remove=${await remove.isEnabled()}`}`);
+              await expect(other).toBeEnabled();
+              if (!aisle) await expect(remove).toBeEnabled();
+            }
+            if (race === "filter") {
+              await filter.fill("");
+              await expect(trigger).toBeVisible();
+              await expect(editor).toHaveCount(0);
+            }
+            await other.click();
+            await expect(editor.locator("input")).toHaveValue(aisle ? "Oils" : "1");
+            await editor.locator(".secondary").click();
+            const rows = (await household()).shoppingItems.filter(item => item.listId === ids.list);
+            assert.equal(rows.find(item => item.groceryId === beans)?.packages, race.includes("removal") ? undefined : 3);
+            assert.equal(rows.find(item => item.groceryId === oil)?.packages, 1);
+          } finally {
+            for (const id of [beans, oil]) {
+              const item = (await household()).groceries.find(item => item.id === id);
+              if (item) await write(`groceries/${id}`, "DELETE", { expectedRevision: item.revision });
+            }
+          }
+        });
+      }
       for (const race of ["check", "count", "count after refresh"]) {
         await check(`inline amount edit against a competing ${race}`, async () => {
           const path = `shopping-lists/${ids.list}/items/${ids.grocery}`;

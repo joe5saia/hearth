@@ -140,6 +140,7 @@ export function ShoppingPage(h: Builder, state: State) {
     .attr("aria-label", "Grocery shopping list")
     .children(
       ShoppingItems(h, {
+        key: JSON.stringify([list.id, route.mode]),
         props: {
           items,
           groceries,
