@@ -1,4 +1,4 @@
-import { dateKey, shoppingList } from "../../domain";
+import { dateKey, shoppingList, type ShoppingList } from "../../domain";
 import { icon } from "../../icons";
 import { Action, currentList, type Builder, type State } from "../State";
 import { ListSwitcher } from "../lists";
@@ -6,7 +6,7 @@ import { Extras } from "./Extras";
 import { ShoppingItems } from "./ShoppingItems";
 import "../../shopping.css";
 
-function summary(h: Builder, state: State, total: number, completed: number) {
+function summary(h: Builder, state: State, list: ShoppingList, total: number, completed: number) {
   const {
     device,
     route: { mode },
@@ -64,7 +64,7 @@ function summary(h: Builder, state: State, total: number, completed: number) {
           .class("secondary")
           .attr("aria-label", touch ? "Add from meals" : undefined)
           .disabled(busy || saving)
-          .on("click", Action.Opened({ modal: { kind: "shopping-recipes" } }))
+          .on("click", Action.Opened({ modal: { kind: "shopping-recipes", list } }))
           .children(
             touch
               ? h.span
@@ -188,7 +188,7 @@ export function ShoppingPage(h: Builder, state: State) {
 
   return [
     !builder && route.mode !== "focus" && ListSwitcher(h, state),
-    summary(h, state, listed.length, listed.filter((item) => item.entry?.checked === 1).length),
+    summary(h, state, list, listed.length, listed.filter((item) => item.entry?.checked === 1).length),
     builder &&
       h.div.class("builder-toolbar").children(
         h.p

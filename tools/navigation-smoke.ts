@@ -341,6 +341,63 @@ try {
           }
         } finally { for (const entry of edgeMeals) await api("meals", "PUT", entry); }
       });
+      for (const change of ["list", "recipe"]) await check(`review owns its choice after ${change} refresh`, async () => {
+        const alpha = { ...list, id: id(), label: "Alpha" };
+        const beta = { ...list, id: id(), label: "Beta", date: new Date().toISOString().slice(0, 10) };
+        const path = `shopping-lists/${alpha.id}/items`;
+        const beans = { ...grocery, id: id(), name: "Beans", aliases: [] }, oil = { ...beans, id: id(), name: "Oil" };
+        const dinner = { ...recipe, id: id(), title: "Roasted beans", ingredients: [
+          { name: beans.name, groceryItemId: beans.id, quantity: 1000, unit: "g" },
+          { name: oil.name, groceryItemId: oil.id, quantity: 500, unit: "g" },
+        ] };
+        try {
+          for (const target of [alpha, beta]) await api("shopping-lists", "PUT", target);
+          for (const product of [beans, oil]) await api("groceries", "PUT", product);
+          await api("recipes", "PUT", dinner);
+          if (change === "recipe") await api(path, "POST", { items: [{ groceryId: oil.id, packages: 3 }] });
+          await open(`#/shopping?list=${alpha.id}&view=shopping-recipes`);
+          await dialog().getByRole("checkbox", { name: /Roasted beans/ }).check();
+          await dialog().getByRole("button", { name: "Review items" }).click();
+          await expect(dialog().locator(".shopping-target")).toContainText("Alpha");
+          await dialog().getByLabel("Packages to buy for Beans").fill("4");
+          const row = dialog().locator(".shopping-review-item").filter({ hasText: "Oil" });
+          if (change === "list") await api(`shopping-lists/${alpha.id}`, "DELETE");
+          else {
+            await row.getByRole("checkbox").check();
+            await expect(row.getByRole("spinbutton")).toHaveValue("1");
+            await api("recipes", "PUT", { ...dinner, ingredients: dinner.ingredients.map(line => ({ ...line, quantity: 4000 })) });
+          }
+          await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+          if (change === "list") await expect(page.locator(".list-switcher summary")).toContainText("Beta");
+          else await expect(row).toContainText("Recipes need 4 kg");
+          await shot(`review-${change}-refresh`);
+          const submit = dialog().locator(".primary");
+          const enabled = await submit.isEnabled();
+          if (enabled) {
+            const response = page.waitForResponse(r => r.url().endsWith("/items") && r.request().method() === "POST");
+            await submit.click();
+            assert.equal((await response).status(), 200);
+          }
+          const { shoppingItems } = Schema.decodeUnknownSync(HouseholdSchema)(await (await fetch(`${root}/api/household`)).json());
+          const saved = (product: typeof oil) => shoppingItems.find(item => item.listId === alpha.id && item.groceryId === product.id)?.packages;
+          const betaRows = shoppingItems.filter(item => item.listId === beta.id).length;
+          console.log(`refresh=${change} enabled=${enabled} Beta rows=${betaRows} Alpha beans=${saved(beans)} oil=${saved(oil)}`);
+          assert.equal(betaRows, 0);
+          if (change === "list") {
+            assert(!enabled);
+            await dialog().getByRole("button", { name: "Cancel" }).click();
+            await page.getByRole("button", { name: "Add from meals" }).click();
+            await expect(dialog().getByRole("checkbox", { name: /Roasted beans/ })).not.toBeChecked();
+          } else {
+            assert.equal(saved(beans), 4);
+            assert.equal(saved(oil), 1);
+          }
+        } finally {
+          for (const target of [alpha, beta]) await api(`shopping-lists/${target.id}`, "DELETE");
+          await api(`recipes/${dinner.id}`, "DELETE");
+          for (const product of [beans, oil]) await api(`groceries/${product.id}`, "DELETE");
+        }
+      });
       for (const refresh of [false, true]) await check(`removed rice stays off ${refresh ? "with" : "without"} refresh`, async () => {
         const path = `shopping-lists/${list.id}/items`;
         const rice = { ...grocery, id: id(), name: "Rice", aliases: [] }, oil = { ...rice, id: id(), name: "Oil" };

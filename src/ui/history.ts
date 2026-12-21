@@ -170,6 +170,9 @@ export function open(m: Next, commands: Commands, modal: Modal | null) {
   const patch: Partial<Route> = { ...base, view: modal.kind };
 
   switch (modal.kind) {
+    case "shopping-recipes":
+      patch.list = modal.list.id;
+      break;
     case "recipe":
       patch.id = modal.recipe.id;
 

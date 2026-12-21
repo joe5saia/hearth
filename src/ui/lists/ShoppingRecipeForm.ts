@@ -14,15 +14,16 @@ import {
   weekStart,
 } from "../../domain";
 import { ingredientResolver, ingredientTotals } from "../../ingredient-totals";
-import { Action, type Builder, currentList, State } from "../State";
+import { Action, type Builder, State } from "../State";
 import { listName, textRuns } from "./format";
+
+const Choice = Schema.Struct({ value: Schema.String, purchase: Schema.NullOr(ShoppingPurchaseSchema) });
 
 const Message = UiSchema.TaggedEnum({
   ChangedRecipe: { key: Schema.String, checked: Schema.Boolean },
   ChangedItem: { id: GroceryId, checked: Schema.Boolean },
-  ReviewedPurchase: { purchase: ShoppingPurchaseSchema, checked: Schema.Boolean },
   RefreshedPurchases: {},
-  ChangedPackages: { id: GroceryId, value: Schema.String },
+  ChangedPackages: { id: GroceryId, choice: Choice },
   UnselectedRecipes: {},
   UnselectedItems: { ids: Schema.Array(GroceryId) },
   ChangedStep: { reviewing: Schema.Boolean },
@@ -58,6 +59,22 @@ function purchases({ data, list }: { data: State["data"]; list: typeof ShoppingL
   );
 }
 
+// Lapsing an approval leaves the count editable, but seeing the old purchase again cannot revive it.
+function reconcile(
+  choices: ReadonlyMap<GroceryId, typeof Choice.Type>,
+  entries?: ReturnType<typeof purchases>,
+) {
+  const next = new Map(choices);
+
+  for (const [id, { purchase, value }] of choices) {
+    const entry = entries?.get(id);
+
+    if (purchase && (!entry || !samePurchase(purchase, entry))) next.set(id, { value, purchase: null });
+  }
+
+  return next;
+}
+
 const Form = Html.component({
   name: "ShoppingRecipeForm",
   props: Schema.Struct({
@@ -73,8 +90,7 @@ const Form = Html.component({
     selected: Schema.ReadonlySet(Schema.String),
     reviewing: Schema.Boolean,
     excluded: Schema.ReadonlySet(GroceryId),
-    updates: Schema.ReadonlyMap(GroceryId, ShoppingPurchaseSchema),
-    packageCounts: Schema.ReadonlyMap(GroceryId, Schema.String),
+    choices: Schema.ReadonlyMap(GroceryId, Choice),
   }),
 }).make({
   init: ($) =>
@@ -82,14 +98,10 @@ const Form = Html.component({
       selected: new Set<string>(),
       reviewing: false,
       excluded: new Set(purchases($.props).keys()),
-      updates: new Map<GroceryId, typeof ShoppingPurchaseSchema.Type>(),
-      packageCounts: new Map<GroceryId, string>(),
+      choices: new Map<GroceryId, typeof Choice.Type>(),
     }).run(focusHeading),
   onPropsChange: (next, previous) =>
-    !next.busy &&
-    (previous.busy ||
-      next.list.id !== previous.list.id ||
-      next.data.shoppingItems !== previous.data.shoppingItems)
+    !next.busy && (previous.busy || next.data.shoppingItems !== previous.data.shoppingItems)
       ? Message.RefreshedPurchases()
       : undefined,
   update: {
@@ -97,38 +109,25 @@ const Form = Html.component({
       $.evolve({ selected: (current) => membership(current, key, checked) }),
     ChangedItem: ($, { id, checked }) =>
       $.evolve({ excluded: (current) => membership(current, id, !checked) }),
-    ReviewedPurchase: ($, { purchase, checked }) => {
-      const updates = new Map($.model.updates);
-
-      if (checked) updates.set(purchase.groceryId, purchase);
-      else updates.delete(purchase.groceryId);
-
-      return $.evolve({ updates });
-    },
     RefreshedPurchases: ($) => {
-      const updates = new Map($.model.updates);
-
       const entries = purchases($.props);
 
-      for (const [id, purchase] of updates) {
-        const entry = entries.get(id);
-
-        if (!entry || !samePurchase(purchase, entry)) updates.delete(id);
-      }
-
       // Existing purchases never confer permission to buy a missing item. Ignore our own optimistic rows.
-      return $.evolve({ updates, excluded: (current) => new Set([...current, ...entries.keys()]) });
+      return $.evolve({
+        choices: reconcile($.model.choices, entries),
+        excluded: (current) => new Set([...current, ...entries.keys()]),
+      });
     },
-    ChangedPackages: ($, { id, value }) =>
-      $.evolve({ packageCounts: (current) => new Map(current).set(id, value) }),
-    UnselectedRecipes: ($) => $.evolve({ selected: new Set<string>(), updates: new Map() }),
+    ChangedPackages: ($, { id, choice }) =>
+      $.evolve({ choices: (current) => new Map(current).set(id, choice) }),
+    UnselectedRecipes: ($) => $.evolve({ selected: new Set<string>(), choices: reconcile($.model.choices) }),
     UnselectedItems: ($, { ids }) =>
-      $.evolve({ excluded: (current) => new Set([...current, ...ids]), updates: new Map() }),
+      $.evolve({ excluded: (current) => new Set([...current, ...ids]), choices: reconcile($.model.choices) }),
     ChangedStep: ($, { reviewing }) => $.evolve({ reviewing }).run(focusHeading),
     Submitted: ($, { action }) => $.emit(action),
     Canceled: ($) => $.emit(Action.Closed()),
   },
-  view: (h, { selected, reviewing, excluded, updates, packageCounts }) => {
+  view: (h, { selected, reviewing, excluded, choices }) => {
     const {
       data: { recipes, meals, groceries },
       list,
@@ -174,9 +173,11 @@ const Form = Html.component({
     type Row = (typeof linked)[number];
 
     const entries = purchases(h.props);
+    const current = reconcile(choices, entries);
+    const approval = (id: GroceryId) => current.get(id)?.purchase ?? undefined;
 
     const countFor = (row: Row) =>
-      packageCounts.get(row.item.id) ??
+      current.get(row.item.id)?.value ??
       (row.packages === null ? (entries.get(row.item.id)?.packages.toString() ?? "") : String(row.packages));
 
     const missing: Row[] = [];
@@ -192,16 +193,9 @@ const Form = Html.component({
       );
 
       if (decision.kind === "insert") missing.push(row);
-      else if (decision.kind === "conflict") conflicts.push(row);
+      else if (decision.kind === "conflict" || approval(row.item.id)) conflicts.push(row);
       else same.push(row);
     }
-
-    const approval = (id: GroceryId) => {
-      const purchase = updates.get(id);
-      const entry = entries.get(id);
-
-      return purchase && entry && samePurchase(purchase, entry) ? purchase : undefined;
-    };
 
     const toAdd = [
       ...missing.filter(
@@ -230,17 +224,19 @@ const Form = Html.component({
 
     const blockedReason = busy
       ? "Adding items. Please wait."
-      : reviewing
-        ? !toAdd.length
-          ? "Select at least one item with a quantity greater than zero to add."
-          : invalidCounts.size
-            ? "Enter a whole-number quantity from 1 to 1,000,000 for each highlighted item, or unselect it. Use 0 to skip an item."
-            : ""
-        : !selected.size
-          ? "Select at least one recipe to review its items."
-          : !linked.length
-            ? `No linked grocery items. ${linkingHelp}`
-            : "";
+      : !h.props.data.shoppingLists.some((item) => item.id === list.id)
+        ? "This shopping list no longer exists. Cancel and choose another list."
+        : reviewing
+          ? !toAdd.length
+            ? "Select at least one item with a quantity greater than zero to add."
+            : invalidCounts.size
+              ? "Enter a whole-number quantity from 1 to 1,000,000 for each highlighted item, or unselect it. Use 0 to skip an item."
+              : ""
+          : !selected.size
+            ? "Select at least one recipe to review its items."
+            : !linked.length
+              ? `No linked grocery items. ${linkingHelp}`
+              : "";
 
     const submit = () => {
       if (blockedReason) return;
@@ -279,13 +275,18 @@ const Form = Html.component({
               .disabled(busy)
               .on("input", ({ checked }) =>
                 entry
-                  ? Message.ReviewedPurchase({
-                      checked,
-                      purchase: {
-                        listId: entry.listId,
-                        groceryId: entry.groceryId,
-                        packages: entry.packages,
-                        checked: entry.checked,
+                  ? Message.ChangedPackages({
+                      id: item.id,
+                      choice: {
+                        value: countFor(row),
+                        purchase: checked
+                          ? {
+                              listId: entry.listId,
+                              groceryId: entry.groceryId,
+                              packages: entry.packages,
+                              checked: entry.checked,
+                            }
+                          : null,
                       },
                     })
                   : Message.ChangedItem({ id: item.id, checked }),
@@ -318,7 +319,12 @@ const Form = Html.component({
               })
               .value(countFor(row))
               .disabled(busy || !checked)
-              .on("input", ({ value }) => Message.ChangedPackages({ id: item.id, value })),
+              .on("input", ({ value }) =>
+                Message.ChangedPackages({
+                  id: item.id,
+                  choice: { value, purchase: approval(item.id) ?? null },
+                }),
+              ),
           ),
         );
     };
@@ -506,11 +512,8 @@ const Form = Html.component({
 });
 
 /** Reviews scaled meal snapshots and unplanned recipes for the list selected on the shopping tab. */
-export function ShoppingRecipeForm(h: Builder, state: State) {
-  const list = currentList(state);
+export function ShoppingRecipeForm(h: Builder, state: State, list: typeof ShoppingListSchema.Type) {
   const { data, busy, error } = state;
 
-  if (!list) return h.text("");
-
-  return Form(h, { props: { list, data, busy, error }, onEmit: (action) => action });
+  return Form(h, { key: list.id, props: { list, data, busy, error }, onEmit: (action) => action });
 }

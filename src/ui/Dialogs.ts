@@ -54,7 +54,7 @@ export function Dialogs(h: Builder, state: State) {
         title: "Add from meals",
         close,
         fullScreen,
-        children: ShoppingRecipeForm(h, state),
+        children: ShoppingRecipeForm(h, state, modal.list),
       });
     case "grocery":
       return Dialog(h, {

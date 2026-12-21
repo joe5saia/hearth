@@ -1,4 +1,4 @@
-import { newGrocery, nextDinnerDate, snapshotRecipe } from "../domain";
+import { defaultShoppingList, newGrocery, nextDinnerDate, snapshotRecipe } from "../domain";
 import type { Route } from "../navigation";
 import type { Modal, State, mealDraft } from "./State";
 
@@ -115,9 +115,14 @@ export function resolveModal(
     case "shopping-lists":
       return { kind: next.view };
 
-    // Add from meals always targets the list chosen on the shopping tab, so it needs one to exist.
-    case "shopping-recipes":
-      return household.shoppingLists.length ? { kind: next.view } : null;
+    case "shopping-recipes": {
+      const list = next.list
+        ? household.shoppingLists.find((item) => item.id === next.list)
+        : defaultShoppingList(household.shoppingLists);
+
+      return list ? { kind: next.view, list } : next.list ? missing() : null;
+    }
+
     default:
       return null;
   }

@@ -53,8 +53,9 @@ export const collectionDraft = Schema.Struct({
 
 const modal = Schema.Union([
   Schema.Struct({
-    kind: Schema.Literals(["collections", "shopping-recipes", "shopping-lists", "chatgpt", "import"]),
+    kind: Schema.Literals(["collections", "shopping-lists", "chatgpt", "import"]),
   }),
+  Schema.Struct({ kind: Schema.Literal("shopping-recipes"), list: ShoppingListSchema }),
   Schema.Struct({ kind: Schema.Literal("feedback"), context: FeedbackInputSchema.fields.context }),
   Schema.Struct({
     kind: Schema.Literal("grocery"),
