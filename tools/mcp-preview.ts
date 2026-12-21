@@ -6,9 +6,9 @@ import { pathToFileURL } from "node:url";
 import { bindings, type WorkerConfig } from "cf/config";
 import { z } from "zod";
 import { workerRuntime } from "../cloudflare.config.ts";
-import { Cloudflare, previewName, appInventorySchema, sourceAuthSchema, hooksTokenBindings } from "./preview.ts";
+import { Cloudflare, previewName, appInventorySchema, sourceAuthSchema, previewHooks } from "./preview.ts";
 import { ampIdentity } from "./mcp-eval.ts";
-import { initializePreviewSeed, previewSeedPending, seedPreview } from "./production-data.ts";
+import { initializePreviewSeed, preparePreviewData } from "./production-data.ts";
 import { waitForAbsence } from "./readiness.ts";
 
 const directory = resolve(".wrangler/mcp-preview");
@@ -103,7 +103,6 @@ async function main() {
     Object.assign(state, { db: shared[0].uuid, dbName: shared[0].name, sharedDb: true });
     await save(state);
   }
-  const newDatabase = !state.db;
   if (!state.db) {
     state.db = (await api.request("/d1/database", z.object({ uuid: z.string() }), "POST", { name: `hearth-${name}` })).uuid;
     state.seedIntent = option === "--empty" ? "empty" : "pending";
@@ -140,9 +139,8 @@ async function main() {
   if (state.sharedDb && !supportClient) throw new Error("Set MARCUS_OAUTH_CLIENT_ID to Marcus's OAuth client metadata URL.");
   const marcus = state.sharedDb
     ? {
-        EVENTS_WEBHOOK_URLS: bindings.text("https://marcus-hooks.joesaia.trade/hooks/mcp-events/hearth-preview"),
         SUPPORT_CLIENT_ID: bindings.text(supportClient),
-        ...hooksTokenBindings(),
+        ...previewHooks(),
       }
     : {};
   const config: WorkerConfig = {
@@ -152,7 +150,7 @@ async function main() {
       MCP_ORIGIN: bindings.text(state.url), ACCESS_AUD: bindings.text(state.aud), PREVIEW_CLIENT_ID: bindings.text(state.client_id),
       AMP_EVAL_PROJECT_ID: bindings.text(identity.project_id), AMP_EVAL_USER_ID: bindings.text(identity.user_id),
       // Only an eval thread's own Amp plugin webhook can receive this Preview's cooking_day.changed events.
-      COOKING_WEBHOOK_PREFIXES: bindings.text("https://ampcode.com/api/plugin-triggers/webhooks/"),
+      COOKING_WEBHOOK_PREFIXES: bindings.text(workerRuntime.cookingWebhookPrefixes),
       AI: bindings.ai(), DB: bindings.d1({ id: state.db, name: state.dbName ?? `hearth-${name}` }), OAUTH_KV: bindings.kv({ id: state.kv }),
       ...marcus,
     },
@@ -160,10 +158,8 @@ async function main() {
   const configPath = resolve(directory, "worker.json");
   await writeFile(configPath, JSON.stringify(config), { mode: 0o600 });
   run(["d1", "migrations", "apply", state.db, "--dir", resolve("migrations"), "--table", "d1_migrations"]);
-  // The website Preview seeds and owns a shared database.
-  const pendingSeed = state.sharedDb ? false : await previewSeedPending(api, state.db, option === "--empty" || option === "--reseed");
-  if (pendingSeed && option === "--empty") throw new Error("Preview seed is incomplete; retry up or tear down before empty-fixture testing.");
-  if (option === "--reseed" || pendingSeed || (newDatabase && option !== "--empty")) await seedPreview(api, state.db, `hearth-${name}`);
+  const mode = state.sharedDb ? "shared" : option === "--empty" ? "empty" : option === "--reseed" ? "reseed" : "production";
+  await preparePreviewData(api, state.db, state.dbName ?? `hearth-${name}`, mode);
   // Keep REST precreation with ignore_base_config=true; cf does not expose that option.
   run(["previews", "deploy", "--preview-name", name, "--mode", "cf-mcp-preview"], { HEARTH_PREVIEW_CONFIG: configPath });
   console.log(JSON.stringify({ url: state.url, mcp: `${state.url}/mcp`, eval: `${state.url}/eval/mcp`, name,

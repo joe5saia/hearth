@@ -10,7 +10,7 @@ import { rolldown } from "rolldown";
 import { Schema } from "effect";
 import { z } from "zod";
 import { HouseholdSchema } from "../src/domain.ts";
-import { exportProduction, productionApi, productionDatabase, seedPreview, seedSql } from "./production-data.ts";
+import { exportProduction, preparePreviewData, productionApi, productionDatabase, seedSql } from "./production-data.ts";
 
 // Live production READ/export only. All writes go to throwaway local Worker/D1 or
 // temporary lifecycle checkouts. Do not log assertion values or household exports.
@@ -21,7 +21,7 @@ let worker: Miniflare | undefined;
 try {
   const api = productionApi();
   const production = await productionDatabase(api);
-  await assert.rejects(seedPreview(api, production, "hearth-preview-p261021-1111111111"), /Refusing production database/);
+  await assert.rejects(preparePreviewData(api, production, "hearth-preview-p261021-1111111111", "reseed"), /Refusing production database/);
   const dump = await exportProduction(api);
   source.exec(dump);
   const { batches, counts } = await seedSql(dump);
@@ -79,8 +79,13 @@ try {
     }
     assert.equal(mappedPaths.size, migratedPhotos.length, "Every migrated photo is copied");
     for (const table of Object.keys(counts)) {
-      const expected = source.prepare(`SELECT * FROM "${table}" ORDER BY 1`).all();
       const actual = (await db.prepare(`SELECT * FROM "${table}" ORDER BY 1`).all()).results;
+      if (["event_subscriptions", "event_outbox", "cooking_event_outbox"].includes(table)) {
+        assert.equal(actual.length, 0, `${table}: no production delivery state`);
+        assert.equal(counts[table], 0);
+        continue;
+      }
+      const expected = source.prepare(`SELECT * FROM "${table}" ORDER BY 1`).all();
       const revisions = namedRows.parse(source.prepare(`PRAGMA table_info("${table}")`).all()).some(column => column.name === "revision")
         ? new Map(z.array(revisionRow).parse(expected).map(row => [row.id, row.revision]))
         : undefined;
@@ -124,7 +129,7 @@ try {
     assert.equal(household.recipes.length, counts.recipes);
     assert.equal(household.groceries.length, counts.groceries);
     assert.equal(household.meals.length, counts.meals);
-    console.log(JSON.stringify({ check: "Live export → real workerd/D1 → actual household API; all app table hashes match; production destination refused", counts }));
+    console.log(JSON.stringify({ check: "Live export → real workerd/D1 → actual household API; household hashes match; delivery tables empty; production destination refused", counts }));
   } finally { schema.close(); }
 
   const checkout = async (name: string) => {

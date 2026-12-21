@@ -7,7 +7,7 @@ import { bindings, type WorkerConfig } from "cf/config";
 import { z } from "zod";
 import { workerRuntime } from "../cloudflare.config.ts";
 import { publicInstallPaths } from "../src/install-assets.ts";
-import { initializePreviewSeed, previewSeedPending, seedPreview } from "./production-data.ts";
+import { initializePreviewSeed, preparePreviewData } from "./production-data.ts";
 import { readyGet, readyInstallMethod, waitForAbsence } from "./readiness.ts";
 
 const prefix = "hearth-preview-";
@@ -126,8 +126,9 @@ export class Cloudflare {
 /** Secrets Store holding the Access service token for Marcus's hooks endpoint. */
 export const hooksSecretsStore = "a15bf441bafa4232b22a677786fa710e";
 
-/** Access service token bindings Hearth presents when it delivers events to Marcus's hooks. */
-export const hooksTokenBindings = () => ({
+/** Both Workers on a shared Preview must authorize the same destinations when draining its queues. */
+export const previewHooks = () => ({
+  EVENTS_WEBHOOK_URLS: bindings.text("https://marcus-hooks.joesaia.trade/hooks/mcp-events/hearth-preview"),
   MARCUS_HOOKS_ACCESS_CLIENT_ID: bindings.secretsStoreSecret({ storeId: hooksSecretsStore, secretName: "MARCUS_HOOKS_ACCESS_CLIENT_ID" }),
   MARCUS_HOOKS_ACCESS_CLIENT_SECRET: bindings.secretsStoreSecret({ storeId: hooksSecretsStore, secretName: "MARCUS_HOOKS_ACCESS_CLIENT_SECRET" }),
 });
@@ -152,7 +153,8 @@ export function previewConfig(worker: string, db: Database, audience: string, cl
       AI: bindings.ai(),
       DB: bindings.d1({ name: db.name, id: db.uuid }),
       ASSETS: bindings.assets(),
-      ...hooksTokenBindings(),
+      ...previewHooks(),
+      COOKING_WEBHOOK_PREFIXES: bindings.text(workerRuntime.cookingWebhookPrefixes),
     },
     observability: { enabled: true, logs: { enabled: true, invocationLogs: true } },
   };
@@ -337,11 +339,7 @@ export async function up(
     const configPath = resolve(directory, "worker.json");
     await save(configPath, config);
     runCommand("npx", ["cf", "d1", "migrations", "apply", db.uuid, "--dir", resolve("migrations"), "--table", "d1_migrations"]);
-    const pendingSeed = await previewSeedPending(manager.api, db.uuid, seedMode !== "production");
-    if (pendingSeed && seedMode === "empty") throw new Error("Preview seed is incomplete; retry up or tear down before empty-fixture testing.");
-    if (seedMode === "reseed" || pendingSeed || (seedMode === "production" && !before.databases.some((d) => d.uuid === db.uuid))) {
-      await seedPreview(manager.api, db.uuid, resourceName);
-    }
+    await preparePreviewData(manager.api, db.uuid, resourceName, seedMode);
     // Precreation above must retain ignore_base_config=true: cf has no equivalent CLI flag.
     runCommand(
       "npx",

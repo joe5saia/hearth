@@ -193,6 +193,24 @@ const under = (url: URL, prefix: URL) =>
   (url.pathname === prefix.pathname ||
     url.pathname.startsWith(prefix.pathname.endsWith("/") ? prefix.pathname : `${prefix.pathname}/`));
 
+// Registrations can outlive a destination's authorization. Apply the same policy at POST time.
+function destinations(env: EventsEnv) {
+  const support = listed(env.EVENTS_WEBHOOK_URLS);
+  const prefixes = cookingPrefixes(env);
+
+  return {
+    support: (url: string) => url.startsWith("https://") && support.includes(url),
+    cooking: (address: string) => {
+      const target = callback(address);
+
+      return {
+        url: target?.href ?? address,
+        verified: target !== undefined && prefixes.some((prefix) => under(target, prefix)),
+      };
+    },
+  };
+}
+
 /** Whether this environment names a callback host for cooking events; without one they are not served. */
 export const cookingEventsEnabled = (env: Pick<EventsEnv, "COOKING_WEBHOOK_PREFIXES">) =>
   cookingPrefixes(env).length > 0;
@@ -264,8 +282,7 @@ export function attachEvents(
 ) {
   const server = mcp.server;
   const db = env.DB;
-  const allowed = listed(env.EVENTS_WEBHOOK_URLS);
-  const prefixes = cookingPrefixes(env);
+  const allowed = destinations(env);
 
   /**
    * The subscription a request names, refusing a type this grant is not served and arguments it does not
@@ -284,7 +301,7 @@ export function attachEvents(
         name,
         date: undefined,
         url: address,
-        verified: allowed.includes(address),
+        verified: allowed.support(address),
       };
     }
 
@@ -297,15 +314,14 @@ export function attachEvents(
         throw invalid(`${name} takes one argument: date, as YYYY-MM-DD.`);
 
       // Cooking changes go only to the harness routes the owner named, never to a support endpoint.
-      const target = callback(address);
-      const url = target?.href ?? address;
+      const { url, verified } = allowed.cooking(address);
 
       return {
         id: await subscriptionId(principal, url, name, { date }),
         name,
         date,
         url,
-        verified: target !== undefined && prefixes.some((prefix) => under(target, prefix)),
+        verified,
       };
     }
 
@@ -573,8 +589,7 @@ export const deliverEvents = Effect.fn("events.deliver")(function* (env: EventsE
   const accessId = yield* Effect.promise(() => secretValue(env.MARCUS_HOOKS_ACCESS_CLIENT_ID));
   const accessSecret = yield* Effect.promise(() => secretValue(env.MARCUS_HOOKS_ACCESS_CLIENT_SECRET));
   const client = (yield* HttpClient.HttpClient).pipe(HttpClient.withScope);
-  // The Access service token opens Marcus's callback host; it is never sent to any other subscriber.
-  const trusted = listed(env.EVENTS_WEBHOOK_URLS);
+  const allowed = destinations(env);
 
   // A cooking change is claimed only when every earlier one for its subscription is claimed with it, so a
   // change that is being sent or is waiting to be retried holds back the ones after it.
@@ -614,6 +629,11 @@ export const deliverEvents = Effect.fn("events.deliver")(function* (env: EventsE
     const timestamp = String(Math.floor(Date.now() / 1000));
 
     const { outcome, error } = yield* Effect.gen(function* () {
+      const verified =
+        table === "event_outbox" ? allowed.support(row.url) : allowed.cooking(row.url).verified;
+
+      if (!verified) return { outcome: "abandoned", error: "unverified_destination" } satisfies Delivery;
+
       const signature = yield* Effect.tryPromise(() =>
         sign(row.secret, `${row.webhook_id}.${timestamp}.${body}`),
       );
@@ -627,8 +647,7 @@ export const deliverEvents = Effect.fn("events.deliver")(function* (env: EventsE
             "X-MCP-Subscription-Id": row.subscription_id,
             ...(accessId &&
               accessSecret &&
-              table === "event_outbox" &&
-              trusted.includes(row.url) && {
+              table === "event_outbox" && {
                 "CF-Access-Client-Id": accessId,
                 "CF-Access-Client-Secret": accessSecret,
               }),

@@ -135,6 +135,7 @@ export const Website = Cloudflare.Worker(
             ...telemetry,
             SENTRY_DSN: process.env.SENTRY_WEB_DSN ?? "",
             ...hooksToken(),
+            COOKING_WEBHOOK_PREFIXES: workerRuntime.cookingWebhookPrefixes,
             AI: Cloudflare.Workers.AI(),
           },
     } as const;
@@ -220,7 +221,7 @@ export const Mcp = Cloudflare.Worker(
         // Joe's Amp account: its threads sign in to /amp/mcp with Amp workload identity, as a `recipes` grant.
         AMP_USER_IDS: "user_01JT10C8QGGPETCT6FTHWJ524K",
         // Amp plugin webhooks, so a `recipes` grant may watch a cooking day from an Amp thread.
-        COOKING_WEBHOOK_PREFIXES: "https://ampcode.com/api/plugin-triggers/webhooks/",
+        COOKING_WEBHOOK_PREFIXES: workerRuntime.cookingWebhookPrefixes,
       },
     } as const;
   }),

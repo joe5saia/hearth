@@ -95,8 +95,13 @@ credentials, signed export URLs, or SQL dumps into logs, Git, screenshots, or pu
 Exports are decoded in memory; private import batches/ownership metadata live under gitignored
 `.hearth-data/` (directory 0700, files 0600). SQLite and infrastructure/import state are under
 gitignored `.alchemy/`; Preview credentials remain under `.wrangler/`. Keep **all three** private,
-including backups and orb snapshots. Every app table is copied, including cache/revision and
-shopping state, with text/photos/IDs/links intact. Cloudflare internals and migration bookkeeping
+including backups and orb snapshots. Household history is copied, including support messages,
+cooking events, cache/revision and shopping state, with text/photos/IDs/links intact.
+Subscriptions, webhook secrets and both delivery queues stay out of new seeds. Restart a local
+Worker or run the owning Preview's `up` to upgrade an existing copy before using it. The first
+upgrade clears all registrations on a legacy copy because their origin is unknown. Register test
+subscribers again after upgrading. Later updates preserve those registrations. A Preview created
+empty and never seeded needs no reset. Cloudflare internals and migration bookkeeping
 are not household data: each destination maintains its own migration history and schema/triggers.
 Bounded import batches reconstruct large photo/JSON values without truncation. Production OAuth
 KV, API tokens and Access credentials are not copied into the household seed.
@@ -114,8 +119,8 @@ checks. `--empty` skips seeding **only for a new D1**, never clears existing dat
 existing Preview first if the test requires emptiness. Run fixture/demo tools against those
 isolated environments, not the production-shaped household, and clean them up afterward.
 
-`npx task data:smoke` verifies a real production export against every row/column in disposable
-local workerd/D1, exercises the actual household API, and runs `.agents/resume` in temporary
+`npx task data:smoke` verifies the household rows and empty delivery tables from a real production
+export in disposable local workerd/D1, exercises the household API, and runs `.agents/resume` in temporary
 fresh and copied-snapshot checkouts. It checks same-owner preservation without cloud credentials,
 new-owner freshness, missing-access failure, explicit reseeding, and refusal to target production.
 It creates no Amp threads, writes no production/remote SQL, logs only counts/check results, and

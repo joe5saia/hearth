@@ -6,6 +6,7 @@ import { z } from "zod";
 export const workerRuntime = {
   main: "src/server.ts",
   compatibilityDate: "2026-09-08",
+  cookingWebhookPrefixes: "https://ampcode.com/api/plugin-triggers/webhooks/",
   assets: {
     directory: "./dist",
     binding: "ASSETS",

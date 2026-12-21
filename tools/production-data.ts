@@ -61,7 +61,9 @@ export async function exportProduction(api: Cloudflare): Promise<string> {
   throw new Error("Production export timed out; no local data changed.");
 }
 
-/** Validates an export privately and builds data-only replacement batches for the checkout's migrated schema, preserving cells and restoring triggers. */
+const isolationFile = resolve("tools/isolate-deliveries.sql");
+
+/** Copies household history, never subscriptions, signing secrets or delivery queues. */
 export async function seedSql(dump: string): Promise<{ batches: string[]; counts: Record<string, number> }> {
   const source = new DatabaseSync(":memory:");
   const target = new DatabaseSync(":memory:");
@@ -109,6 +111,11 @@ export async function seedSql(dump: string): Promise<{ batches: string[]; counts
       const columns = z.array(namedRowSchema).parse(source.prepare(`PRAGMA table_info(${quote(name)})`).all()).map((row) => row.name);
       const targetColumns = z.array(namedRowSchema).parse(target.prepare(`PRAGMA table_info(${quote(name)})`).all()).map((row) => row.name);
       if (JSON.stringify(columns) !== JSON.stringify(targetColumns)) throw new Error(`Schema mismatch in ${name}; no import performed.`);
+      // Keep the destination DELETEs on reseed, but never serialize these rows into private seed files.
+      if (["event_subscriptions", "event_outbox", "cooking_event_outbox"].includes(name)) {
+        counts[name] = 0;
+        continue;
+      }
       const statement = source.prepare(`SELECT * FROM ${quote(name)}`);
       statement.setReadBigInts(true);
       const rows = statement.all();
@@ -199,23 +206,25 @@ export async function localImportFiles(): Promise<string[] | undefined> {
   if (process.env.HEARTH_EMPTY_DB === "1") return;
   const seed = await localSeed();
   if (!seed || seed.owner !== (process.env.AMP_THREAD_ID ?? "local")) throw new Error("Run npx task data:prepare before local development. Cached seed belongs to another thread or is missing.");
-  return seed.files.map((file) => resolve(root, seed.directory, file));
+  // Alchemy hashes files individually: adding the last file upgrades a running copy
+  // without reapplying its original seed and overwriting the household's local edits.
+  return [...seed.files.map((file) => resolve(root, seed.directory, file)), isolationFile];
 }
 
 /** Reads durable seed intent; unknown intent requires explicit preservation or reseeding. */
-export async function previewSeedPending(api: Cloudflare, id: string, allowUnmarked = false): Promise<boolean> {
+async function previewSeedStatus(api: Cloudflare, id: string, allowUnmarked: boolean) {
   const tables = await api.request(`/d1/database/${id}/query`, tableQuerySchema, "POST", { sql: "SELECT name FROM sqlite_schema WHERE name='__hearth_seed'" });
   if (!tables[0].results.length) {
-    if (allowUnmarked) return false;
+    if (allowUnmarked) return "unmarked";
     throw new Error("Preview seed intent is unknown (legacy database or interrupted initialization). Use up --empty to preserve its data, or up --reseed to refresh explicitly.");
   }
   const rows = await api.request(`/d1/database/${id}/query`, statusQuerySchema, "POST", { sql: "SELECT status FROM __hearth_seed WHERE id=1" });
   const status = rows[0].results[0]?.status;
-  if (!status || !["pending", "complete", "empty"].includes(status)) {
-    if (allowUnmarked) return false;
+  if (status !== "pending" && status !== "complete" && status !== "empty") {
+    if (allowUnmarked) return "unmarked";
     throw new Error("Preview seed intent is incomplete; use up --reseed or tear down.");
   }
-  return status === "pending";
+  return status;
 }
 
 /** Records intent before import; callers must supply a newly created disposable database ID. */
@@ -225,12 +234,21 @@ export async function initializePreviewSeed(api: Cloudflare, id: string, empty: 
   await api.request(`/d1/database/${id}/query`, queryResultSchema, "POST", { sql: `CREATE TABLE IF NOT EXISTS __hearth_seed (id INTEGER PRIMARY KEY, status TEXT NOT NULL); INSERT OR REPLACE INTO __hearth_seed VALUES(1,'${empty ? "empty" : "pending"}');` });
 }
 
-/** Replaces only a name-verified disposable Preview, refusing the production binding as destination. */
-export async function seedPreview(api: Cloudflare, id: string, name: string): Promise<void> {
+/** Prepares a migrated disposable D1 before either Worker starts. Only its owner may finish a pending seed. */
+export async function preparePreviewData(api: Cloudflare, id: string, name: string, mode: "production" | "empty" | "reseed" | "shared") {
   const source = await productionDatabase(api);
   if (source === id) throw new Error("Refusing production database as seed destination.");
   const database = await api.request(`/d1/database/${id}`, z.object({ name: z.string() }));
   if (database.name !== name || !/^hearth-(?:preview-p\d{6}-[a-f0-9]{10}|p\d{6}-[a-f0-9]{10}-mcp)$/.test(name)) throw new Error("Refusing non-disposable seed destination.");
+  const status = await previewSeedStatus(api, id, mode !== "production");
+  if (status === "pending" && (mode === "empty" || mode === "shared"))
+    throw new Error("Preview seed is incomplete; retry up on the owning Preview or tear down first.");
+  if (mode === "reseed" || status === "pending") await seedPreview(api, id, name);
+  else if (status === "empty") return; // Never seeded: its registrations already belong to this Preview.
+  await api.request(`/d1/database/${id}/query`, queryResultSchema, "POST", { sql: await readFile(isolationFile, "utf8") });
+}
+
+async function seedPreview(api: Cloudflare, id: string, name: string) {
   const { batches, counts } = await seedSql(await exportProduction(api));
   // D1 query accepts multi-statement SQL; never print SQL or server errors that may quote it.
   try {
