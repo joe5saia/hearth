@@ -542,8 +542,155 @@ it("keeps a late subscriber out of an opening retry but honors explicit cursor r
   expect(deliveries).toHaveLength(1);
 });
 
+it("binds opening and reply IDs to the original author, operation and content", async () => {
+  const { token } = await login(marcusClient, ["support"]);
+
+  if (!token) throw new Error("No support token");
+  await subscribe(token);
+  const db = await worker.getD1Database("DB", "mcp");
+  const path = "/api/marcus/tickets";
+  const ticketId = randomUUID();
+  const replies = `${path}/${ticketId}/messages`;
+  const first = { messageId: randomUUID(), text: "Make soup" };
+  const opening = { ticketId, ...first };
+  const reply = { messageId: randomUUID(), text: "With beans" };
+  expect((await site("joe", path, opening)).status).toBe(200);
+  expect((await site("joe", replies, reply)).status).toBe(200);
+  await waitForDeliveries(2);
+  await tool(token, "support_update", {
+    ticketId,
+    updateId: "done",
+    statusSeq: 7,
+    status: "done",
+    statusLine: "Saved",
+  });
+
+  const read = async () =>
+    Schema.decodeUnknownSync(TicketDetailSchema)(await (await site("joe", `${path}/${ticketId}`)).json());
+
+  const saved = await read();
+  expect(saved.status).toBe("done");
+  expect(await (await site("joe", path, opening)).json()).toEqual(saved);
+  expect(await (await site("joe", replies, reply)).json()).toEqual(saved);
+  expect
+    .soft({
+      openingText: (await site("joe", path, { ...opening, text: "Make stew" })).status,
+      openingAuthor: (await site("shannon", path, opening)).status,
+      replyText: (await site("joe", replies, { ...reply, text: "With peas" })).status,
+      replyAuthor: (await site("shannon", replies, reply)).status,
+      openingAsReply: (await site("joe", replies, first)).status,
+      replyAsOpening: (await site("joe", path, { ticketId, ...reply })).status,
+      anotherOpening: (await site("joe", path, { ...opening, messageId: randomUUID() })).status,
+    })
+    .toEqual({
+      openingText: 409,
+      openingAuthor: 409,
+      replyText: 409,
+      replyAuthor: 409,
+      openingAsReply: 409,
+      replyAsOpening: 409,
+      anotherOpening: 409,
+    });
+  expect.soft(await read()).toEqual(saved);
+  expect
+    .soft((await db.prepare("SELECT seq FROM event_outbox ORDER BY seq").all()).results)
+    .toEqual([{ seq: 1 }, { seq: 2 }]);
+  expect(deliveries).toHaveLength(2);
+});
+
+it("binds an opening to its recipe and revision", async () => {
+  const path = "/api/marcus/tickets";
+  const resource = { kind: "recipe", id: "soup", revision: "before" };
+  const opening = { ticketId: randomUUID(), messageId: randomUUID(), text: "Review soup" };
+
+  const open = async (target?: typeof resource) =>
+    (await site("joe", path, { ...opening, resource: target })).status;
+
+  expect(await open(resource)).toBe(200);
+  expect(await open({ ...resource })).toBe(200);
+  expect([
+    await open(),
+    await open({ ...resource, id: "stew" }),
+    await open({ ...resource, revision: "after" }),
+  ]).toEqual([409, 409, 409]);
+});
+
+it("refuses reused Marcus update IDs before writing a reply, status or success audit", async () => {
+  const { token } = await login(marcusClient, ["support"]);
+
+  if (!token) throw new Error("No support token");
+  const db = await worker.getD1Database("DB", "mcp");
+  const ticketId = randomUUID();
+  const messageId = randomUUID();
+  const path = "/api/marcus/tickets";
+  await site("joe", path, { ticketId, messageId, text: "Plan Friday" });
+  const other = randomUUID();
+  await site("joe", path, { ticketId: other, messageId: randomUUID(), text: "Saturday" });
+  const post = (args: Json, headers?: Record<string, string>) => tool(token, "support_update", args, headers);
+  const reply = { ticketId, updateId: "reply", statusSeq: 1, status: "working", text: "On it" };
+  const done = { ticketId, updateId: "status", statusSeq: 2, status: "done", statusLine: "Saved" };
+
+  for (const update of [reply, done, reply, done]) expect((await post(update)).isError).not.toBe(true);
+
+  const read = async (id: string) =>
+    Schema.decodeUnknownSync(TicketDetailSchema)(await (await site("joe", `${path}/${id}`)).json());
+
+  const saved = [await read(ticketId), await read(other)];
+  expect(saved[0].messages.map((m) => m.text)).toEqual(["Plan Friday", "On it"]);
+  expect(saved[0].status).toBe("done");
+  const headers = { "Hearth-Ticket-Message": messageId, "Idempotency-Key": "changed" };
+
+  for (const update of [
+    { ...reply, text: "Different", statusSeq: 3 },
+    { ...reply, statusSeq: 4 },
+    { ...reply, ticketId: other },
+    { ...done, statusLine: "Changed" },
+    { ...done, status: "failed" },
+    { ...done, text: "Extra" },
+  ])
+    expect.soft((await post(update)).isError, JSON.stringify(update)).toBe(true);
+  expect.soft((await post({ ...reply, text: "Different" }, headers)).isError).toBe(true);
+  expect.soft(await db.prepare("SELECT count(*) AS n FROM marcus_actions").first("n")).toBe(0);
+  expect([await read(ticketId), await read(other)]).toEqual(saved);
+});
+
+it("keeps a reply from the previous Worker immutable after the update migration", async () => {
+  const { token } = await login(marcusClient, ["support"]);
+
+  if (!token) throw new Error("No support token");
+  const db = await worker.getD1Database("DB", "mcp");
+  const ticketId = randomUUID();
+  const path = "/api/marcus/tickets";
+  await site("joe", path, { ticketId, messageId: randomUUID(), text: "Plan Friday" });
+  const old = { ticketId, updateId: "old", text: "Saved", status: "done", statusSeq: 2 };
+  // The previous Worker can still commit between migration and cutover.
+  await db.batch([
+    db
+      .prepare(
+        "INSERT OR IGNORE INTO marcus_messages(id,ticket_id,update_id,text) VALUES(lower(hex(randomblob(16))),?,?,?)",
+      )
+      .bind(ticketId, old.updateId, old.text),
+    db
+      .prepare(
+        "UPDATE marcus_tickets SET status=?, status_line=?, status_seq=?, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND status_seq < ?",
+      )
+      .bind(old.status, "", old.statusSeq, ticketId, old.statusSeq),
+  ]);
+  expect((await tool(token, "support_update", old)).isError).not.toBe(true);
+
+  for (const change of [{ text: "Other" }, { statusSeq: 3, status: "working" }])
+    expect.soft((await tool(token, "support_update", { ...old, ...change })).isError).toBe(true);
+
+  const ticket = Schema.decodeUnknownSync(TicketDetailSchema)(
+    await (await site("joe", `${path}/${ticketId}`)).json(),
+  );
+
+  expect(ticket.status).toBe("done");
+  expect(ticket.messages.map((m) => m.text)).toEqual(["Plan Friday", "Saved"]);
+});
+
 // Let the competing request commit after any preflight reads, just before the real website write batch.
-async function racingPost(path: string, body: Json, before: () => Promise<void>) {
+async function racingPost(path: string, body: Json, before?: () => Promise<void>) {
   const db = await worker.getD1Database("DB", "mcp");
   let first = true;
 
@@ -555,7 +702,7 @@ async function racingPost(path: string, body: Json, before: () => Promise<void>)
     async batch<T>(statements: D1PreparedStatement[]) {
       if (first) {
         first = false;
-        await before();
+        await before?.();
       }
 
       return db.batch<T>(statements);
@@ -595,7 +742,8 @@ it("preserves a newer Marcus status when a duplicate reply loses the race", asyn
   let updatedAt: string | undefined;
 
   const response = await racingPost(`${path}/messages`, reply, async () => {
-    const winner = await site("joe", `${path}/messages`, reply);
+    // Both requests must be from the local author for this to be an exact retry.
+    const winner = await racingPost(`${path}/messages`, reply);
     expect(await winner.json()).toMatchObject({ status: "sent" });
     await tool(token, "support_update", {
       ticketId,

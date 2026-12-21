@@ -20,7 +20,7 @@ export const TicketResourceSchema = Schema.Struct({
 /** One message's text: 1–4,000 characters with something besides whitespace. */
 export const TicketTextSchema = Schema.String.check(Schema.isBetweenLength(1, 4000), Schema.isPattern(/\S/));
 
-/** Opens a ticket. The browser creates both IDs once per draft and resends them unchanged until a 2xx. */
+/** Both IDs belong to one opening by one member, including its exact text and optional resource revision. */
 export const NewTicketSchema = Schema.Struct({
   ticketId: uuid,
   messageId: uuid,
@@ -28,7 +28,7 @@ export const NewTicketSchema = Schema.Struct({
   resource: Schema.optionalKey(TicketResourceSchema),
 });
 
-/** Adds a message to a ticket; a repeated `messageId` returns the stored ticket without a second message. */
+/** Only the same member repeating the same reply on this ticket can reuse its ID, never an opening ID. */
 export const NewTicketMessageSchema = Schema.Struct({ messageId: uuid, text: TicketTextSchema });
 
 /** A household member as Cloudflare Access verified them; never taken from a request body. */
