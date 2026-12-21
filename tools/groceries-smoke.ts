@@ -72,6 +72,17 @@ const shopping = () => {
   browser("reload");
   browser("wait", ".shopping-summary");
 };
+const arrangeRoute = () => {
+  browser("click", '[aria-label="Page options"]');
+  // The menu appears in the accessibility tree before its positioner accepts pointer events.
+  browser("wait", "--fn", `(() => {
+    const item = document.querySelector('.page-options-menu [role=menuitemcheckbox]');
+    if (!item) return false;
+    const box = item.getBoundingClientRect();
+    return item.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+  })()`);
+  browser("find", "role", "menuitemcheckbox", "click", "--name", "Arrange route", "--exact");
+};
 // Add an item searches as you type: a saved grocery's name offers "Use existing <name>", which puts it on the open list.
 const offerExisting = (name: string) => {
   browser("fill", '[aria-label="New household item"]', name);
@@ -189,6 +200,7 @@ try {
     browser("set", "viewport", String(width), "844", "2");
     check("document.documentElement.scrollWidth <= innerWidth && document.querySelector('.modal[data-open]').scrollWidth <= document.querySelector('.modal[data-open]').clientWidth && [...document.querySelectorAll('.shopping-recipe-option')].every(el => el.getBoundingClientRect().height >= 44 && el.querySelector('input').getBoundingClientRect().width <= 24 && el.querySelector('strong').getBoundingClientRect().width >= 150)", `${width}px recipe picker fits with readable labels and accessible selection targets`);
   }
+  check("[...document.querySelectorAll('.shopping-recipe-option input:checked')].length === 2", "both recipe choices survive switching from desktop to fullscreen");
   screenshot("shopping-recipes-selected-narrow");
   browser("click", '.shopping-recipe-form .primary');
   check("document.querySelectorAll('.shopping-review-item').length === 3 && [...document.querySelectorAll('.shopping-review-item input[type=checkbox]')].every(box => box.checked) && document.activeElement.textContent === 'Review items'", "review defaults every unique missing item to checked and focuses its heading");
@@ -260,7 +272,19 @@ try {
   reviewItem("uncheck", '.shopping-review-item:nth-child(3) input[type=checkbox]');
   // One atomic list write: a rejection must add nothing and keep the reviewed choices for retry or exclusion.
   const itemsPath = `/api/shopping-lists/${encodeURIComponent(listId)}/items`;
-  browser("eval", `(() => { const originalFetch = window.fetch; let rejectWrite = true; window.reviewWrites = []; window.fetch = (input, init) => { if (String(input).endsWith(${JSON.stringify(itemsPath)}) && init?.method === 'POST') { window.reviewWrites.push(JSON.parse(init.body).items); if (rejectWrite) { rejectWrite = false; return Promise.resolve(new Response(JSON.stringify({error:'First review item failed'}), {status:503, headers:{'Content-Type':'application/json'}})); } } return originalFetch(input, init); }; })()`);
+  const rejectFirstAddition = (error: string) => browser("eval", `(() => {
+    const originalFetch = window.fetch;
+    window.reviewWrites = [];
+    window.fetch = async (input, init) => {
+      if (String(input).endsWith(${JSON.stringify(itemsPath)}) && init?.method === 'POST') {
+        const body = await new Response(init.body).json();
+        window.reviewWrites.push(body.items);
+        if (window.reviewWrites.length === 1) return Response.json({ error: ${JSON.stringify(error)} }, { status: 503 });
+      }
+      return originalFetch(input, init);
+    };
+  })()`);
+  rejectFirstAddition("First review item failed");
   browser("click", '.shopping-recipe-form .primary');
   browser("wait", "--fn", "!!document.querySelector('.shopping-recipe-form [role=alert]') && !document.querySelector('.shopping-recipe-form .primary').disabled");
   check("document.querySelector('.shopping-recipe-form [role=alert]').textContent.includes('First review item failed') && document.querySelector('.shopping-recipe-form .primary').textContent === 'Add 2 items'", "a rejected addition keeps review open with its error and the same reviewed items");
@@ -281,7 +305,7 @@ try {
   formFill("Packages to buy for Long-grain rice", "3");
   reviewItem("uncheck", '.shopping-review-item:nth-child(3) input[type=checkbox]');
   // Reject one real browser request; other requests still exercise Worker/D1 persistence.
-  browser("eval", `(() => { const originalFetch = window.fetch; let rejectWrite = true; window.reviewWrites = []; window.fetch = (input, init) => { if (String(input).endsWith(${JSON.stringify(itemsPath)}) && init?.method === 'POST') { window.reviewWrites.push(JSON.parse(init.body).items); if (rejectWrite) { rejectWrite = false; return Promise.resolve(new Response(JSON.stringify({error:'Recipe item save failed'}), {status:503, headers:{'Content-Type':'application/json'}})); } } return originalFetch(input, init); }; })()`);
+  rejectFirstAddition("Recipe item save failed");
   browser("click", '.shopping-recipe-form .primary');
   browser("wait", "--fn", "!!document.querySelector('.shopping-recipe-form [role=alert]') && !document.querySelector('.shopping-recipe-form .primary').disabled");
   check("document.querySelector('.shopping-recipe-preview').textContent.includes('2 items to add') && document.querySelector('.shopping-recipe-form [role=alert]').textContent.includes('Recipe item save failed')", "failed addition stays open with its reviewed counts for retry");
@@ -504,8 +528,7 @@ try {
   check("[...document.querySelectorAll('.purchase-row')].find(el => el.textContent.includes('Long-grain rice')).textContent.includes('500 g') && !document.querySelector('.purchase-need')", "catalog package sizes replace recipe-derived quantities");
   await removeFromList(...catalog);
   shopping();
-  browser("click", '[aria-label="Page options"]');
-  browser("find", "role", "menuitemcheckbox", "click", "--name", "Arrange route", "--exact");
+  arrangeRoute();
   submit('[aria-label="Move Aisle Bakery up"]');
   browser("wait", "--fn", "!document.querySelector('[aria-label=\"Move Aisle Bakery up\"]').disabled");
   // Acknowledgment can precede the row's settling animation; wait before clicking its moving button.
@@ -701,8 +724,7 @@ try {
   console.log("PASS list membership changes safely cancel an active drag without changing saved route order");
   await addToList({ groceryId: products[1].id });
   shopping();
-  browser("click", '[aria-label="Page options"]');
-  browser("find", "role", "menuitemcheckbox", "click", "--name", "Arrange route", "--exact");
+  arrangeRoute();
   // Hold one failed order write; route controls stay locked until the optimistic order rolls back.
   browser("eval", "(() => { const originalFetch = window.fetch; window.fetch = (input, init) => { if (String(input).endsWith('/api/shopping-order')) { window.fetch = originalFetch; return new Promise(resolve => { window.rejectOrder = () => resolve(new Response(JSON.stringify({error:'Order rollback smoke'}), {status:503,headers:{'Content-Type':'application/json'}})); }); } return originalFetch(input, init); }; })()");
   submit('[aria-label="Move Aisle 10 up"]');

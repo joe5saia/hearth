@@ -148,10 +148,8 @@ try {
       if (hold) w.holdNextRefresh = false;
       const operation = (async () => {
         if (save) {
-          const body = args[1]?.body;
-          if (typeof body !== "string") throw new Error("Expected a JSON shopping save body");
           // Capture without inspecting; the host decodes each payload with the owning domain schema.
-          w.writeHistory.push({ method, path: String(args[0]), body: JSON.parse(body) });
+          w.writeHistory.push({ method, path: String(args[0]), body: await new Response(args[1]?.body).json() });
           await w.saveGate;
           await new Promise(resolve => setTimeout(resolve, w.saveDelay));
           if (w.stopping) throw new Error("Browser smoke: cleanup canceled pending save");

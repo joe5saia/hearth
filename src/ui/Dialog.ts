@@ -137,7 +137,9 @@ export function Dialog<M, C extends View.Input<M, unknown>, T extends View.Input
         !fullScreen && dialog.backdrop(h.div.class("modal-backdrop")),
         dialog
           .popup(
+            // Keep the form mounted when a resize adds or removes the backdrop before it.
             h.div
+              .key("popup")
               .attr("aria-label", title)
               .class(`modal${wide ? " wide" : ""}${fullScreen ? " fullscreen" : ""}`),
           )

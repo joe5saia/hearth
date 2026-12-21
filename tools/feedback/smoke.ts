@@ -182,8 +182,9 @@ try {
   assert.equal(await (await fetch(`${url}/api/household`)).text(), initial, "No household mutations");
   if (live) {
     const privateConfig = JSON.parse(await readFile(".amp/feedback-state/owner.json", "utf8"));
-    for (const name of await readdir("dist/assets")) if (name.endsWith(".js")) {
-      const asset = await readFile(`dist/assets/${name}`, "utf8");
+    const assets = ".amp/in/feedback/dist/assets";
+    for (const name of await readdir(assets)) if (name.endsWith(".js")) {
+      const asset = await readFile(`${assets}/${name}`, "utf8");
       assert(!asset.includes(privateConfig.signingKey) && !asset.includes((await readFile(".amp/feedback-state/webhook-url", "utf8")).trim()), "No credentials in browser assets");
     }
   }

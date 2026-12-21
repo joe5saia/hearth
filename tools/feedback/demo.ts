@@ -65,8 +65,9 @@ const server = createServer(async (request, response) => {
       response.end(Buffer.from(await result.arrayBuffer()));
       return;
     }
-    const file = resolve("dist", url.pathname === "/" ? "index.html" : `.${decodeURIComponent(url.pathname)}`);
-    if (!file.startsWith(resolve("dist") + "/")) { response.writeHead(404); response.end(); return; }
+    const dist = resolve(".amp/in/feedback/dist");
+    const file = resolve(dist, url.pathname === "/" ? "index.html" : `.${decodeURIComponent(url.pathname)}`);
+    if (!file.startsWith(dist + "/")) { response.writeHead(404); response.end(); return; }
     const body = await readFile(file);
     response.writeHead(200, { "Content-Type": mime[extname(file)] ?? "application/octet-stream", "Cache-Control": "no-store" });
     response.end(body);

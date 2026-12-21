@@ -221,7 +221,12 @@ async function commonNavigation(page: Page, touch: boolean, label: string, captu
       await activate(page.locator(".day.is-today").getByRole("button", { name: /^Add meal for / }), touch);
     } else {
     const trigger = page.getByText("Jump to date", { exact: true });
-    await activate(trigger, touch);
+    const openPicker = async () => {
+      await activate(trigger, touch);
+      // The native details toggle registers dismissal after the panel becomes visible.
+      await settle(page);
+    };
+    await openPicker();
     await auditLayout(page, touch);
     assert(await page.locator(".date-picker-panel").evaluate((form: HTMLElement) => {
       const panel = form.getBoundingClientRect();
@@ -236,7 +241,7 @@ async function commonNavigation(page: Page, touch: boolean, label: string, captu
     await page.locator(".date-picker[open]").waitFor({ state: "detached" });
     assert(await trigger.evaluate((element: HTMLElement) => element === document.activeElement));
     await page.goto(`${root}/#/plan?week=2029-12-29`); await settle(page);
-    await activate(trigger, touch);
+    await openPicker();
     await activate(page.getByRole("button", { name: "Next month", exact: true }), touch);
     assert.equal(await page.locator(".date-picker-heading strong").textContent(), "January 2030");
     await activate(page.getByRole("button", { name: "Friday, January 4, 2030", exact: true }), touch);
@@ -244,10 +249,10 @@ async function commonNavigation(page: Page, touch: boolean, label: string, captu
     assert.equal(await page.locator(".plan-week", { has: page.locator("#plan-2030-01-04") }).locator(".plan-week-heading").textContent(), "Dec 29, 2029 – Jan 4, 2030");
     assert(await weekInView("#plan-2030-01-04"), "the chosen date's week must be scrolled into view");
     assert(await page.locator("#plan-2030-01-04").evaluate(element => element === document.activeElement));
-    await activate(trigger, touch);
+    await openPicker();
     await activate(page.getByRole("button", { name: "Today", exact: true }), touch);
     assert(await weekInView(".day.is-today"), "Today must scroll the current week into view");
-    await activate(trigger, touch);
+    await openPicker();
     await activate(page.getByRole("button", { name: "Add a meal" }).first(), touch);
     // An outside tap must dismiss the picker; the kit closes it just after the tap.
     await page.locator(".date-picker[open]").waitFor({ state: "detached" });

@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
-import { resolve } from "node:path";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { convertV4MiniflareOptions } from "miniflare";
 import { TestWorker as Miniflare } from "./fixtures/test-worker";
 import { rolldown } from "rolldown";
@@ -9,9 +11,12 @@ let worker: Miniflare;
 
 let protectedWorker: Miniflare;
 
+let directory: string;
+
 beforeAll(async () => {
-  // Exercise the real production build, Worker, and Static Assets router, not a mocked asset binding.
-  execFileSync("npx", ["task", "build"], { stdio: "pipe" });
+  // A running dev Worker has indexed dist/ at startup. Replacing its hashed assets breaks reloads.
+  directory = await mkdtemp(join(tmpdir(), "hearth-branding-"));
+  execFileSync("npx", ["task", "build", "--", "--outDir", directory, "--bypass-lock"], { stdio: "pipe" });
   const bundle = await rolldown({ input: "src/server.ts", platform: "browser" });
   const output = await bundle.generate({ format: "esm" });
   await bundle.close();
@@ -30,7 +35,7 @@ beforeAll(async () => {
             compatibilityDate: "2026-09-08",
             bindings: { LOCAL_DEV: local, ACCESS_AUD: "branding-test" },
             assets: {
-              directory: resolve("dist"),
+              directory,
               binding: "ASSETS",
               run_worker_first: true,
               routerConfig: { has_user_worker: true },
@@ -48,6 +53,8 @@ beforeAll(async () => {
 afterAll(async () => {
   await worker?.dispose();
   await protectedWorker?.dispose();
+
+  if (directory) await rm(directory, { recursive: true, force: true });
 });
 
 it("serves branded HTML, install metadata, and the review kit through the actual Worker", async () => {

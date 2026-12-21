@@ -302,6 +302,8 @@ try {
         await dialog().getByRole("button", { name: "Edit product", exact: true }).click();
         await expect(nested).toBeVisible();
         await page.goBack();
+        // WebKit can return from Back before the two editors have left the page.
+        await expect(dialog()).toHaveCount(1);
         await expect(dialog()).toHaveAttribute("aria-label", "Meal details");
         await page.goBack();
         await expect(dialog()).toHaveCount(0);

@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, beforeEach, expect, it } from "vitest";
 import { convertV4MiniflareOptions } from "miniflare";
 import { TestWorker as Miniflare } from "./fixtures/test-worker";
+import { waitForRetry } from "./fixtures/webhook";
 import { rolldown } from "rolldown";
 import { readFile, readdir } from "node:fs/promises";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
@@ -492,6 +493,7 @@ it("retries failed deliveries and replays from the cursor after a resubscribe", 
 
   // The cron sweep retries once the backoff has passed, keeping the webhook-id.
   const db = await worker.getD1Database("DB", "mcp");
+  await waitForRetry(db, "event_outbox", firstId);
   await db.prepare("UPDATE event_outbox SET next_attempt_at=0").run();
   hookStatus = 200;
   await (await worker.getWorker("mcp")).scheduled({ cron: "* * * * *" });

@@ -119,7 +119,11 @@ export const Website = Cloudflare.Worker(
         flags: ["global_fetch_strictly_public"],
       },
       dev: { port: Number(process.env.HEARTH_DEV_PORT ?? 8787) },
-      assets: workerRuntime.assets,
+      // The local Worker indexes asset names at startup. Other builds must not replace its files.
+      assets:
+        dev && process.env.HEARTH_EMPTY_DB === "1"
+          ? { ...workerRuntime.assets, directory: "./.amp/in/fixture/dist" }
+          : workerRuntime.assets,
       env: dev
         ? {
             ...env,

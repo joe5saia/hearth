@@ -10,7 +10,10 @@ import { generateKeyPair, exportJWK, SignJWT } from "jose";
 import { Option, Schema } from "effect";
 import { createHmac } from "node:crypto";
 import { FeedbackSchema } from "../src/feedback-contract";
+import server from "../src/server";
+import type { WebsiteEnv } from "../alchemy.run";
 import {
+  HouseholdSchema,
   RecipeSchema,
   RecipeFields,
   CollectionSchema,
@@ -361,10 +364,17 @@ const call = async <Name extends keyof typeof outputs>(name: Name, args: Json, b
 
 const success = async <Name extends keyof typeof outputs>(name: Name, args: Json) => {
   const result = await call(name, args);
-  expect(result.isError, JSON.stringify(result)).not.toBe(true);
-  expect(result.structuredContent).toBeDefined();
 
-  return result.structuredContent;
+  if (result.isError) {
+    const reason = "protocolError" in result ? JSON.stringify(result.protocolError) : result.content[0]?.text;
+
+    throw new Error(`${name}: ${reason}`);
+  }
+
+  const data = result.structuredContent;
+  expect(data).toBeDefined();
+
+  return data;
 };
 
 const draft = (title: string) => ({
@@ -2033,6 +2043,94 @@ it("rejects missing photo pointers and malformed base64 through every MCP write 
 
   await success("delete_meal", { id: meal.id });
   await success("delete_recipe", { id: source.id });
+});
+
+it("keeps private dinner instructions and a one-package purchase across website and MCP edits", async () => {
+  // SAFETY: these local website API routes use the MCP Worker's real disposable D1, not deployment bindings.
+  const env = { DB: await worker.getD1Database("DB"), LOCAL_DEV: "true" } as WebsiteEnv;
+
+  const site = async (method: string, path: string, body?: Json) => {
+    const response = await server.fetch(
+      new Request(`http://localhost/api/${path}`, {
+        method,
+        headers: { "Content-Type": "application/json" },
+        body: body === undefined ? null : JSON.stringify(body),
+      }),
+      env,
+    );
+
+    expect(response.status, await response.clone().text()).toBe(200);
+
+    return response.json();
+  };
+
+  const can = { name: "Chickpeas", url: "", aisle: "Pantry", quantity: 1, unit: "can", aliases: [] };
+  const { grocery: beans } = await success("save_grocery", can);
+  const { grocery: soap } = await success("save_grocery", { ...can, name: "Dish soap", unit: "each" });
+
+  const original = {
+    ...draft("Chickpea stew"),
+    ingredients: [{ name: beans.name, quantity: 2, unit: beans.unit, groceryItemId: beans.id }],
+    instructions: ["Drain both cans.", "Simmer for 20 minutes."],
+  };
+
+  const {
+    recipes: [source],
+  } = await success("create_recipes", { recipes: [original] });
+
+  const { revision, ...snapshot } = source;
+  const range = { start: "2035-05-06", end: "2035-05-09" };
+  const plan = { recipeId: source.id, slot: "Dinner", scale: 1, note: "" };
+  const { meal: dinner } = await success("save_meal", { ...plan, date: range.start });
+  const { meal: other } = await success("save_meal", { ...plan, date: "2035-05-07" });
+
+  const privateCopy = {
+    ...snapshot,
+    instructions: ["Save the liquid.", "Mash half the beans before serving."],
+  };
+
+  await site("PUT", "meals", { ...dinner, expectedRevision: dinner.revision, recipe: privateCopy });
+
+  const { list } = await success("create_shopping_list", { date: range.start });
+  const sources = [{ mealId: dinner.id, date: dinner.date, title: privateCopy.title }];
+  await success("add_shopping_items", {
+    listId: list.id,
+    items: [
+      { groceryId: beans.id, packages: 2, sources },
+      { groceryId: soap.id, packages: 3, checked: true },
+    ],
+  });
+  const shopping = () => success("get_shopping_list", { listId: list.id });
+  const before = await shopping();
+  expect(before.items).toMatchObject([
+    { groceryId: beans.id, packages: 2, sources, checked: false },
+    { groceryId: soap.id, packages: 3, sources: [], checked: true },
+  ]);
+  await site("PATCH", `shopping-lists/${list.id}/items/${beans.id}`, { packages: 1 });
+  const adjusted = { ...before, items: [{ ...before.items[0], packages: 1 }, before.items[1]] };
+  expect(await shopping()).toEqual(adjusted);
+
+  const instructions = ["Roast the chickpeas until crisp."];
+  await success("update_recipes", {
+    updates: [{ id: source.id, expectedRevision: revision, changes: { instructions } }],
+  });
+
+  const {
+    meals: [edited],
+  } = await success("list_meals", range);
+
+  expect(edited.recipe).toEqual(privateCopy);
+  // Move by schedule alone. Sending the private recipe back would mask a lost snapshot.
+  const moved = { ...plan, id: dinner.id, date: range.end };
+  await success("save_meal", { ...moved, expectedRevision: edited.revision });
+
+  const reopened = Schema.decodeUnknownSync(HouseholdSchema)(await site("GET", "household"));
+  expect(reopened.recipes).toEqual([{ ...snapshot, instructions, revision: expect.any(String) }]);
+  expect(reopened.meals).toEqual([
+    { ...other, recipe: { ...snapshot, instructions: original.instructions } },
+    { ...moved, recipe: privateCopy, revision: expect.any(String) },
+  ]);
+  expect(await shopping()).toEqual(adjusted);
 });
 
 it("returns and edits independent meal recipes through MCP while preserving omitted snapshots", async () => {

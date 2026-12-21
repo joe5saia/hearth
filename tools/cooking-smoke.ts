@@ -35,12 +35,6 @@ try {
     [webkit, "iphone", "touch", devices["iPhone 14"]],
     [chromium, "desktop", "desktop", { viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 }],
   ] as const) {
-    // A profile none of whose checks can be selected seeds nothing.
-    if (only && /^[a-z-]+$/i.test(only) && !profile.includes(only.toLowerCase())) continue;
-    const fixture = await seedCookingWeekend(root, { midLunch: true });
-    seeded.push(fixture);
-    const { saturday, sunday, ids } = fixture;
-    const before = await fixture.household();
     const browser = await engine.launch();
     const context = await browser.newContext({ ...options, timezoneId: "America/New_York" });
     const page = await context.newPage();
@@ -53,20 +47,10 @@ try {
     });
 
     try {
-      const check = async (name: string, run: () => Promise<void>) => {
-        if (!selected(`${profile}: ${name}`)) return;
-        scenario = name;
-
-        try {
-          await run();
-        } catch (error) {
-          // What the page showed when a check failed, outside the reviewable artifacts.
-          await page.screenshot({ path: `/tmp/cooking-smoke-${profile}-failure.png` }).catch(() => {});
-          throw error;
-        }
-
-        count++;
-        console.log(`PASS ${profile}: ${name}`);
+      // Match the whole label before seeding: even a single word may name a check, not a profile.
+      const checks: { name: string; run: () => Promise<void> }[] = [];
+      const check = (name: string, run: () => Promise<void>) => {
+        if (selected(`${profile}: ${name}`)) checks.push({ name, run });
       };
 
       const link = (date: string, cook = true) =>
@@ -109,7 +93,7 @@ try {
       const seconds = (text: string) => { const [m, s] = text.split(":").map(Number); return m * 60 + s; };
       const left = async (name: string) => seconds(await tray.locator("span", { hasText: name }).locator("b").innerText());
 
-      await check("the date and Cook this day open the agenda, and Back returns to the plan", async () => {
+      check("the date and Cook this day open the agenda, and Back returns to the plan", async () => {
         await page.goto(link(saturday, false), { waitUntil: "networkidle" });
         const day = page.locator(`#plan-${saturday}`);
         await expect(day.locator(".meal-card")).toHaveCount(5);
@@ -134,7 +118,7 @@ try {
         await expect(dialog()).toHaveAttribute("aria-label", "Meal details");
       });
 
-      await check("Saturday shows five dishes, four untimed prep windows and interleaved lunch", async () => {
+      check("Saturday shows five dishes, four untimed prep windows and interleaved lunch", async () => {
         await open(page, saturday);
         await expect(progress()).toContainText("16 of 37 done");
         await expect(agenda.locator(".agenda-label")).toHaveText(/Saturday, [a-z]+ \d+, 20\d\d/i);
@@ -161,7 +145,7 @@ try {
         assert(!agentWords.test(await page.locator("body").innerText()), "No agent UI in Hearth");
       });
 
-      await check("prep checks undo, survive reload and share one count with another device", async () => {
+      check("prep checks undo, survive reload and share one count with another device", async () => {
         await open(page, saturday);
         const prep = agenda.getByRole("button", { name: /Prep ahead/ });
         if ((await prep.getAttribute("aria-expanded")) === "false") await prep.click();
@@ -190,7 +174,7 @@ try {
         await other.context().close();
       });
 
-      await check("checkbox, text and timer are separate 44 px targets and a step opens without losing the place", async () => {
+      check("checkbox, text and timer are separate 44 px targets and a step opens without losing the place", async () => {
         await open(page, saturday);
         const next = agenda.locator(".agenda-row.now");
         const boxes = [];
@@ -238,7 +222,7 @@ try {
         await expect(task).toBeVisible();
       });
 
-      await check("timers start in one tap, run together, extend without moving the schedule, restore and cancel", async () => {
+      check("timers start in one tap, run together, extend without moving the schedule, restore and cancel", async () => {
         await open(page, saturday);
         await row("Bake at 425°F").locator(".agenda-timer").click();
         await expect(tray).toContainText("Bake at 425°F");
@@ -291,7 +275,7 @@ try {
         await expect.poll(async () => (await fixture.day(saturday))?.tasks.some((task) => task.kind === "step" && task.timer)).toBe(false);
       });
 
-      await check("the header follows timers on two dates and drops one that another device stopped", async () => {
+      check("the header follows timers on two dates and drops one that another device stopped", async () => {
         const timerOn = async (date: string, id: string) => (await fixture.day(date))?.tasks.flatMap((task) => (task.kind === "step" && task.id === id && task.timer ? [task.timer] : []))[0];
         const stop = async (date: string, id: string) => {
           const timer = await timerOn(date, id);
@@ -320,7 +304,7 @@ try {
         await expect(header.locator(".timer-card")).toHaveCount(0, { timeout: 15000 });
       });
 
-      await check("unfinished prep comes forward once when its step is next, and meal tabs focus one meal", async () => {
+      check("unfinished prep comes forward once when its step is next, and meal tabs focus one meal", async () => {
         for (const id of [ids.bake, ids.roll, ids.simmer, ids.lowerOven]) await fixture.act(saturday, id, { type: "complete" });
         await open(page, saturday);
         const total = Number((await progress().innerText()).match(/(\d+) of 37/)?.[1]);
@@ -348,7 +332,7 @@ try {
         await expect(agenda.getByRole("button", { name: /^Dinner/ })).toHaveAttribute("aria-pressed", "true");
       });
 
-      await check("moving Sunday dinner 15 minutes keeps done work, a running timer and Saturday", async () => {
+      check("moving Sunday dinner 15 minutes keeps done work, a running timer and Saturday", async () => {
         const saturdayBefore = await fixture.day(saturday);
         await open(page, sunday);
         await expect(progress()).toContainText("0 of 9 done");
@@ -389,7 +373,7 @@ try {
         await expect(tray).toHaveCount(0);
       });
 
-      await check("a failed check rolls back, a failed or stale serve-time save explains itself", async () => {
+      check("a failed check rolls back, a failed or stale serve-time save explains itself", async () => {
         await open(page, sunday);
         const done = (await progress().innerText()).match(/\d+ of \d+ done/)?.[0] ?? "";
         const tasks = `**/api/cooking-days/${sunday}/tasks/**`;
@@ -427,7 +411,7 @@ try {
         await dialog().getByRole("button", { name: "Cancel" }).click();
       });
 
-      await check("an impossible serving time explains the constraint", async () => {
+      check("an impossible serving time explains the constraint", async () => {
         const current = await fixture.day(sunday);
         assert(current);
         // The rice is done and dinner needs the steps after it: serving before they fit is refused.
@@ -439,7 +423,7 @@ try {
         console.log(`  refusal: ${JSON.parse(text).error}`);
       });
 
-      await check("a day without an agenda offers setup, an edited meal is flagged, and an empty day offers Add a meal", async () => {
+      check("a day without an agenda offers setup, an edited meal is flagged, and an empty day offers Add a meal", async () => {
         const date = addDays(sunday, 1);
         const recipeId = fixture.recipeId("gougeres");
         const mealId = `${fixture.mealId("setup")}`;
@@ -481,7 +465,7 @@ try {
         await expect(dialog()).toBeVisible();
       });
 
-      await check("an untimed step is listed above the timed step that waits on it, and is up next", async () => {
+      check("an untimed step is listed above the timed step that waits on it, and is up next", async () => {
         const date = addDays(sunday, 2);
         const mealId = fixture.mealId("mixed");
         await fixture.call("meals", "PUT", { id: mealId, recipeId: fixture.recipeId("gougeres"), date, slot: "Dinner", scale: 1, note: "", expectedRevision: null });
@@ -506,6 +490,24 @@ try {
         await shot("mixed-order");
       });
 
+      if (!checks.length) continue;
+      const fixture = await seedCookingWeekend(root, { midLunch: true });
+      seeded.push(fixture);
+      const { saturday, sunday, ids } = fixture;
+      const before = await fixture.household();
+      for (const { name, run } of checks) {
+        scenario = name;
+        try {
+          await run();
+        } catch (error) {
+          // What the page showed when a check failed, outside the reviewable artifacts.
+          await page.screenshot({ path: `/tmp/cooking-smoke-${profile}-failure.png` }).catch(() => {});
+          throw error;
+        }
+        count++;
+        console.log(`PASS ${profile}: ${name}`);
+      }
+
       // Cooking changes nothing else: the same meals at the same revisions, and the same shopping state.
       const after = await fixture.household();
       const own = (id: string) => [fixture.mealId("setup"), fixture.mealId("note"), fixture.mealId("mixed")].includes(id);
@@ -524,4 +526,4 @@ try {
 }
 
 assert(!only || count > 0, `--only ${only} matched no checks`);
-console.log(`PASS ${count} cooking agenda checks across iPad landscape and portrait, iPhone and desktop.`);
+console.log(`PASS ${count} cooking agenda checks across ${seeded.length} profile(s).`);

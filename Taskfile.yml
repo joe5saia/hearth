@@ -51,14 +51,14 @@ tasks:
       CLOUDFLARE_ACCOUNT_ID: "00000000000000000000000000000000"
       CLOUDFLARE_API_TOKEN: "local-development-only-not-a-cloudflare-token"
     cmds:
-      - task: build
+      - npm run build -- --outDir .amp/in/fixture/dist --emptyOutDir
       - npx alchemy dev --stage "fixture-$(node -e 'console.log(crypto.randomUUID())')"
   dev:web:
     desc: Start the Effect UI development server
     cmds: [node node_modules/vite/bin/vite.js --experimental-bundle]
   build:
-    desc: Build production assets
-    cmds: [npm run build]
+    desc: Build production assets (optional -- Vite build flags)
+    cmds: ["npm run build -- {{.CLI_ARGS}}"]
   dev:built:
     desc: Serve a minified build as the desktop UI on 4173, rebuilt on every save, with /api proxied to the local Worker (no HMR)
     cmds:
@@ -101,7 +101,7 @@ tasks:
   feedback:demo:
     desc: Disposable built-SPA/Worker/D1 demo on 8790 (optional -- --live-intake uses private owner configuration and creates real Amp tasks)
     cmds:
-      - task: build
+      - npm run build -- --outDir .amp/in/feedback/dist --emptyOutDir
       - node tools/feedback/demo.ts {{.CLI_ARGS}}
   feedback:provision:
     desc: Provision Cloudflare-managed production feedback secrets from private files (requires activation authorization; no code deploy or household writes)

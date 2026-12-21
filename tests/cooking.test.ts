@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, beforeEach, expect, it } from "vitest";
 import { convertV4MiniflareOptions } from "miniflare";
 import { TestWorker as Miniflare, type JsonBody } from "./fixtures/test-worker";
+import { waitForRetry } from "./fixtures/webhook";
 import { rolldown } from "rolldown";
 import { readFile, readdir } from "node:fs/promises";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
@@ -42,7 +43,17 @@ let worker: Miniflare;
 
 let hookStatus = 200;
 
-let hookDelay = 0;
+let hookGate: Promise<void> | undefined;
+
+function holdResponse() {
+  let release = () => {};
+
+  hookGate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+
+  return release;
+}
 
 type Delivery = { headers: Record<string, string>; body: string };
 
@@ -80,11 +91,10 @@ async function outbound(request: Request) {
 
   if (request.url === hookUrl) {
     // The answer is decided on arrival, so a slow receiver answers as it stood when the delivery came in.
-    const [status, delay] = [hookStatus, hookDelay];
+    const status = hookStatus;
     deliveries.push({ headers: Object.fromEntries(request.headers), body: await request.text() });
     delivered();
-
-    if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+    await hookGate;
 
     return new Response(null, { status });
   }
@@ -119,7 +129,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   hookStatus = 200;
-  hookDelay = 0;
+  hookGate = undefined;
   deliveries.length = 0;
 
   // The second prefix names a whole host, as an owner might write it.
@@ -1179,6 +1189,7 @@ it("delivers one day's changes to its subscriber: signed, in order, once, and on
   hookStatus = 503;
   await act("joe", sunday, "season", { type: "complete" });
   const [, , , , , , , , failed] = await waitForDeliveries(9);
+  await waitForRetry(db, "cooking_event_outbox", failed.headers["webhook-id"]);
   await db.prepare("UPDATE cooking_event_outbox SET next_attempt_at=0 WHERE state='pending'").run();
   hookStatus = 200;
   await cron();
@@ -1258,18 +1269,14 @@ it("delivers a day's changes oldest first through a failed delivery and overlapp
 
   // The harness is slow and then fails; two more changes land while that first send is still in flight.
   hookStatus = 503;
-  hookDelay = 300;
+  const release = holdResponse();
   await act("joe", sunday, "boil", { type: "complete" });
-  await waitForDeliveries(1);
+  const [failed] = await waitForDeliveries(1);
   hookStatus = 200;
-  hookDelay = 0;
   await act("joe", sunday, "season", { type: "complete" });
   await act("joe", sunday, "yogurt", { type: "complete" });
-
-  const attempts = () =>
-    db.prepare("SELECT attempts FROM cooking_event_outbox WHERE seq=2").first("attempts");
-
-  while ((await attempts()) !== 1) await new Promise((resolve) => setTimeout(resolve, 20));
+  release();
+  await waitForRetry(db, "cooking_event_outbox", failed.headers["webhook-id"]);
 
   // The later changes wait behind the one that failed, however often delivery runs.
   await cron();
@@ -1973,7 +1980,8 @@ it("tells a subscriber which changes were its own, and gives up a change it can 
   // A change whose record no longer reads as one waits for a retry, with a later change behind it.
   hookStatus = 503;
   await act("joe", sunday, "yogurt", { type: "complete" });
-  await waitForDeliveries(3);
+  const [, , failed] = await waitForDeliveries(3);
+  await waitForRetry(db, "cooking_event_outbox", failed.headers["webhook-id"]);
   hookStatus = 200;
 
   const state = () =>
@@ -1982,8 +1990,6 @@ it("tells a subscriber which changes were its own, and gives up a change it can 
       .bind(id)
       .first("state");
 
-  while ((await db.prepare("SELECT attempts FROM cooking_event_outbox WHERE seq=4").first("attempts")) !== 1)
-    await new Promise((resolve) => setTimeout(resolve, 20));
   await db.prepare("UPDATE cooking_events SET type='unknown.kind' WHERE seq=4").run();
   await db.prepare("UPDATE cooking_event_outbox SET next_attempt_at=0 WHERE state='pending'").run();
   await act("joe", sunday, "cover", { type: "complete" });
@@ -2019,11 +2025,11 @@ it("sends a change made during an earlier send as soon as that send finishes, wi
   expect("result" in (await subscribe(token, sunday))).toBe(true);
 
   // The harness takes a while to answer; the cook ticks a second step meanwhile.
-  hookDelay = 400;
+  const release = holdResponse();
   await act("joe", sunday, "boil", { type: "complete" });
   await waitForDeliveries(1);
-  hookDelay = 0;
   await act("joe", sunday, "season", { type: "complete" });
+  release();
 
   // Its own delivery run found the first still being sent and left it; nothing here runs the minute sweep.
   const both = await waitForDeliveries(2);
