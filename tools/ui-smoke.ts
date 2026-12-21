@@ -729,16 +729,20 @@ async function shoppingAndTimers(page: Page, touch: boolean, label: string, capt
     await unlist();
   });
   await check(label, page.context().browser()?.browserType().name() ?? "webkit", `${viewport.width}×${viewport.height}`, "whole-aisle dragging, rename, cancellation and reload persistence", async () => {
+    await page.goto(`${root}/${shoppingHash}`);
     await page.reload(); await settle(page);
     await activate(page.getByLabel("Page options", { exact: true }), touch);
     await activate(menuItem(page, "Arrange route"), touch);
     const before = await household();
     const sections = page.locator(".route-aisle");
+    await sections.first().waitFor();
     const names = () => sections.locator("h3").allTextContents();
     const initial = await names();
     assert(initial.length >= 3, "aisle smoke needs three aisles");
     const startAisleDrag = async (index: number) => {
-      const grip = sections.nth(index).locator(".aisle-heading .route-drag");
+      const grip = sections.nth(index).locator(".aisle-heading .route-drag:enabled");
+      // The save can finish before the previous drop stops moving the grip under the pointer.
+      await page.waitForFunction(() => document.querySelector(".route-editor")?.getAnimations({ subtree: true }).every(animation => animation.playState !== "running"));
       // A fully intersecting grip can still be covered by the phone's fixed navigation.
       await grip.evaluate((element: HTMLElement) => element.scrollIntoView({ block: "center", behavior: "instant" }));
       await grip.hover(); // Playwright verifies the grip receives pointer events at the action point.
