@@ -1080,6 +1080,70 @@ it("rejects stale and deleted recipe batches atomically through RPC and advertis
     expect(tools.find((tool) => tool.name === name)?.inputSchema.required).toContain("expectedRevision");
 });
 
+it("keeps one upload with its recipe in reverse order and refuses both edits on one stale revision", async () => {
+  const db = await worker.getD1Database("DB");
+
+  const jpeg = async (name: string) =>
+    `data:image/jpeg;base64,${(await readFile(`public/photos/${name}.jpg`)).toString("base64")}`;
+
+  const upload = await jpeg("soup");
+
+  const {
+    recipes: [a, b],
+  } = await success("create_recipes", {
+    recipes: [
+      { ...draft("Lemon pasta"), photo: "/photos/pasta.jpg" },
+      { ...draft("Bean soup"), photo: "/photos/bowl.jpg", minutes: 45 },
+    ],
+  });
+
+  expect([a.photo, b.photo]).toEqual(["/photos/pasta.jpg", "/photos/bowl.jpg"]);
+
+  const { recipes, missingIds } = await success("update_recipes", {
+    updates: [
+      { id: b.id, expectedRevision: b.revision, changes: { title: "  White bean soup  ", photo: upload } },
+      { id: a.id, expectedRevision: a.revision, changes: { minutes: 12 } },
+    ],
+  });
+
+  const [soup, pasta] = recipes;
+  expect(missingIds).toEqual([]);
+  expect(recipes).toEqual([
+    {
+      ...b,
+      title: "White bean soup",
+      photo: expect.stringMatching(/^\/photos\/upload-[a-p]{64}\.jpg$/),
+      revision: expect.any(String),
+    },
+    { ...a, minutes: 12, revision: expect.any(String) },
+  ]);
+  expect(soup.revision).not.toBe(b.revision);
+  expect(pasta.revision).not.toBe(a.revision);
+  expect((await db.prepare("SELECT path FROM photos WHERE data=?").bind(upload).all()).results).toEqual([
+    { path: soup.photo },
+  ]);
+
+  const rows = async () => ({
+    recipes: (await db.prepare("SELECT * FROM recipes WHERE id IN (?,?) ORDER BY id").bind(a.id, b.id).all())
+      .results,
+    photos: (await db.prepare("SELECT path FROM photos ORDER BY path").all()).results,
+  });
+
+  const before = await rows();
+
+  const refused = await call("update_recipes", {
+    updates: [
+      { id: b.id, expectedRevision: soup.revision, changes: { photo: await jpeg("bowl") } },
+      { id: a.id, expectedRevision: a.revision, changes: { minutes: 99 } },
+    ],
+  });
+
+  expect(refused.isError).toBe(true);
+  expect(refused.content[0].text).toContain("your changes were not applied");
+  expect(await rows()).toEqual(before);
+  expect((await success("get_recipes", { ids: [a.id, b.id] })).recipes).toEqual([pasta, soup]);
+});
+
 it("saves a maximum-size recipe batch exceeding 2 MB while preserving omitted fields and stale guards", async () => {
   const before = (
     await call("create_recipes", {

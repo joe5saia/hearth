@@ -1,4 +1,4 @@
-import { Effect, Schema } from "effect";
+import { Effect, Schema, Struct } from "effect";
 import {
   IngredientSchema,
   matchesRecipeSearch,
@@ -68,13 +68,7 @@ export function recipeStatement(db: D1Database, recipe: Recipe, expectedRevision
     );
 }
 
-/** Reads recipes in requested ID order, reporting absent IDs separately. */
-export const getRecipes = Effect.fn("recipes.getRecipes")(function* (
-  db: D1Database,
-  ids: readonly RecipeId[],
-) {
-  if (!ids.length) return { recipes: [], missingIds: [] };
-
+const recipesById = Effect.fn("recipes.byId")(function* (db: D1Database, ids: readonly RecipeId[]) {
   const rows = yield* database(() =>
     db
       .prepare(`SELECT * FROM recipes WHERE id IN (${ids.map(() => "?").join(",")})`)
@@ -85,13 +79,25 @@ export const getRecipes = Effect.fn("recipes.getRecipes")(function* (
   const recipes = yield* decodeRecipes(rows.results);
   const byId = new Map(recipes.map((recipe) => [recipe.id, recipe]));
 
+  return { byId, missingIds: ids.filter((id) => !byId.has(id)) };
+});
+
+/** Reads recipes in requested ID order, reporting absent IDs separately. */
+export const getRecipes = Effect.fn("recipes.getRecipes")(function* (
+  db: D1Database,
+  ids: readonly RecipeId[],
+) {
+  if (!ids.length) return { recipes: [], missingIds: [] };
+
+  const { byId, missingIds } = yield* recipesById(db, ids);
+
   return {
     recipes: ids.flatMap((id) => {
       const recipe = byId.get(id);
 
       return recipe === undefined ? [] : [recipe];
     }),
-    missingIds: ids.filter((id) => !byId.has(id)),
+    missingIds,
   };
 });
 
@@ -199,14 +205,17 @@ export const createRecipes = Effect.fn("recipes.createRecipes")(function* (
     db,
     recipes.map((recipe) => recipe.category),
   );
-  const photos = yield* Effect.forEach(recipes, (recipe) => preparePhoto(db, recipe.photo));
+
+  const prepared = yield* Effect.forEach(recipes, (recipe) =>
+    Effect.gen(function* () {
+      const { photo, statements } = yield* preparePhoto(db, recipe.photo);
+
+      return { recipe: { ...recipe, photo }, statements };
+    }),
+  );
+
   yield* database(() =>
-    db.batch(
-      recipes.flatMap((recipe, index) => [
-        recipeStatement(db, { ...recipe, photo: photos[index].photo }),
-        ...photos[index].statements,
-      ]),
-    ),
+    db.batch(prepared.flatMap(({ recipe, statements }) => [recipeStatement(db, recipe), ...statements])),
   );
 
   const saved = yield* getRecipes(
@@ -217,88 +226,87 @@ export const createRecipes = Effect.fn("recipes.createRecipes")(function* (
   return { recipes: saved.recipes };
 });
 
+type RecipePatch = {
+  readonly id: RecipeId;
+  readonly expectedRevision: string;
+  readonly changes: Partial<typeof RecipeFields.Type>;
+};
+
 /** Patches supplied columns in one guarded statement; any stale version rejects the entire batch. */
 export const updateRecipes = Effect.fn("recipes.updateRecipes")(function* (
   db: D1Database,
-  updates: readonly {
-    id: RecipeId;
-    expectedRevision?: string | null;
-    changes: Partial<Omit<Recipe, "id" | "revision">>;
-  }[],
+  updates: readonly RecipePatch[],
 ) {
   if (!updates.length) return { recipes: [], missingIds: [] };
 
-  for (const update of updates) {
-    const revision = yield* requireRevision(update.expectedRevision);
+  const ids = updates.map((update) => update.id);
+  const { byId, missingIds } = yield* recipesById(db, ids);
 
-    if (revision === null) return yield* staleWrite();
-  }
-
-  const current = yield* getRecipes(
-    db,
-    updates.map((update) => update.id),
-  );
-
-  if (current.missingIds.length)
+  if (missingIds.length)
     return yield* new NotFound({
-      message: `Recipes not found: ${current.missingIds.join(", ")}. No recipes were updated.`,
+      message: `Recipes not found: ${missingIds.join(", ")}. No recipes were updated.`,
     });
 
-  if (updates.some((update, index) => update.expectedRevision !== current.recipes[index].revision))
-    return yield* staleWrite();
-  const groceries = yield* getGroceries(db);
+  const targets = [];
 
-  const linkedUpdates = yield* Effect.forEach(updates, (update) =>
+  for (const { id, expectedRevision, changes } of updates) {
+    const recipe = byId.get(id);
+
+    if (recipe?.revision !== expectedRevision) return yield* staleWrite();
+    targets.push({ recipe, expectedRevision, changes });
+  }
+
+  const groceries = targets.some(({ changes }) => changes.ingredients !== undefined)
+    ? yield* getGroceries(db)
+    : [];
+
+  const linked = yield* Effect.forEach(targets, (target) =>
     Effect.gen(function* () {
-      return {
-        ...update,
-        changes:
-          update.changes.ingredients === undefined
-            ? update.changes
-            : {
-                ...update.changes,
-                ingredients: yield* linkIngredients(update.changes.ingredients, groceries),
-              },
-      };
+      const { changes } = target;
+
+      if (changes.ingredients === undefined) return target;
+
+      const ingredients = yield* linkIngredients(changes.ingredients, groceries);
+
+      return { ...target, changes: { ...changes, ingredients } };
     }),
   );
 
-  const recipes = linkedUpdates.map((update, index) => ({ ...current.recipes[index], ...update.changes }));
+  const patches: RecipePatch[] = [];
 
-  yield* Effect.forEach(recipes, (recipe) =>
-    decodeRecipe(
-      recipe,
+  for (const { recipe, expectedRevision, changes } of linked) {
+    const decoded = yield* decodeRecipe(
+      { ...recipe, ...changes },
       "Invalid changes: check title, quantities, instructions, category, and URLs. No recipes were updated.",
-    ),
-  );
+    );
+
+    // Validate the whole replacement, but only authorize the fields the caller supplied.
+    patches.push({ id: recipe.id, expectedRevision, changes: Struct.pick(decoded, Struct.keys(changes)) });
+  }
+
   yield* validateCollections(
     db,
-    updates.flatMap(({ changes }) => (changes.category === undefined ? [] : [changes.category])),
+    patches.flatMap(({ changes }) => (changes.category === undefined ? [] : [changes.category])),
   );
 
-  const photos = yield* Effect.forEach(linkedUpdates, (update) =>
-    update.changes.photo === undefined ? Effect.succeed(undefined) : preparePhoto(db, update.changes.photo),
+  const prepared = yield* Effect.forEach(patches, (patch) =>
+    Effect.gen(function* () {
+      if (patch.changes.photo === undefined) return { patch, statements: [] };
+      const { photo, statements } = yield* preparePhoto(db, patch.changes.photo);
+
+      return { patch: { ...patch, changes: { ...patch.changes, photo } }, statements };
+    }),
   );
 
   // MATERIALIZED freezes the complete version check before the first row's trigger rotates its token.
   // A single UPDATE avoids later batch statements observing earlier token rotations.
-  const columns = [
-    "title",
-    "description",
-    "servings",
-    "minutes",
-    "category",
-    "photo",
-    "source",
-    "ingredients",
-    "instructions",
-  ];
+  const columns = Struct.keys(RecipeFields.fields);
 
   const [result] = yield* database(() =>
     db.batch([
       db
         .prepare(`
-      WITH patches(value) AS MATERIALIZED (VALUES ${linkedUpdates.map((_, index) => `(?${index + 1})`).join(",")}),
+      WITH patches(value) AS MATERIALIZED (VALUES ${prepared.map(() => "(?)").join(",")}),
       guard AS MATERIALIZED (SELECT NOT EXISTS (
         SELECT 1 FROM patches LEFT JOIN recipes ON recipes.id=json_extract(value,'$.id')
         WHERE recipes.id IS NULL OR recipes.revision IS NOT json_extract(value,'$.expectedRevision')
@@ -306,36 +314,24 @@ export const updateRecipes = Effect.fn("recipes.updateRecipes")(function* (
       UPDATE recipes SET ${columns
         .map(
           (column) => `${column}=CASE
-        WHEN json_type((SELECT value FROM patches WHERE json_extract(value,'$.id')=recipes.id),'$.changes.${column}') IS NOT NULL
-        THEN (SELECT json_extract(value,'$.changes.${column}') FROM patches WHERE json_extract(value,'$.id')=recipes.id)
+        WHEN json_type(value,'$.changes.${column}') IS NOT NULL
+        THEN json_extract(value,'$.changes.${column}')
         ELSE ${column} END`,
         )
         .join(",")}
-      WHERE (SELECT valid FROM guard) AND id IN (SELECT json_extract(value,'$.id') FROM patches)
+      FROM patches WHERE (SELECT valid FROM guard) AND recipes.id=json_extract(value,'$.id')
     `)
         .bind(
           // D1 limits each string to 2 MB; keep individually validated patches in separate bindings.
-          ...linkedUpdates.map((update, index) =>
-            JSON.stringify({
-              ...update,
-              changes: {
-                ...update.changes,
-                title: update.changes.title?.trim(),
-                photo: photos[index]?.photo,
-              },
-            }),
-          ),
+          ...prepared.map(({ patch }) => JSON.stringify(patch)),
         ),
-      ...photos.flatMap((photo) => photo?.statements ?? []),
+      ...prepared.flatMap(({ statements }) => statements),
     ]),
   );
 
   if (!result.meta.changes) return yield* staleWrite();
 
-  return yield* getRecipes(
-    db,
-    updates.map((update) => update.id),
-  );
+  return yield* getRecipes(db, ids);
 });
 
 /**
