@@ -492,7 +492,30 @@ export const prepOf = (day: Pick<CookingDay, "tasks">) =>
 const span = (task: { minutes: number | null; bufferMinutes?: number | undefined }) =>
   (task.minutes ?? 0) + (task.bufferMinutes ?? 0);
 
-type StepDraft = typeof StepTaskDraftSchema.Type;
+type TaskDraft = CookingDayDraft["tasks"][number];
+
+// Indices address the original snapshot. A pass over order (or its reverse) can read a neighbour's
+// computed value directly, without another ID lookup or a substitute for a missing dependency.
+type LinkedStep<T extends TaskDraft> = {
+  readonly step: Extract<T, { kind: "step" }>;
+  readonly index: number;
+  readonly group: CookingGroup;
+  readonly groupIndex: number;
+  readonly before: LinkedStep<T>[];
+  readonly later: LinkedStep<T>[];
+  readonly prerequisites: Set<T>;
+};
+
+type Links<T extends TaskDraft> = {
+  readonly ok: true;
+  readonly steps: readonly LinkedStep<T>[];
+  readonly order: readonly LinkedStep<T>[];
+  readonly byId: ReadonlyMap<string, LinkedStep<T>>;
+};
+
+type InvalidAgenda = { readonly ok: false; readonly problems: readonly string[] };
+
+type Agenda = Links<CookingTask> & { readonly day: CookingDay };
 
 type Planned = {
   readonly groups: readonly CookingGroup[];
@@ -502,9 +525,7 @@ type Planned = {
 };
 
 /** A schedule Hearth accepted, or every reason it could not. */
-export type PlanResult =
-  | ({ readonly ok: true } & Planned)
-  | { readonly ok: false; readonly problems: readonly string[] };
+export type PlanResult = ({ readonly ok: true } & Planned) | InvalidAgenda;
 
 const overlaps = (a: { startAt: number; minutes: number }, b: { startAt: number; minutes: number }) =>
   a.startAt < b.startAt + b.minutes && b.startAt < a.startAt + a.minutes;
@@ -550,112 +571,143 @@ const tooEarly = (early: ReadonlyMap<CookingGroup, readonly string[]>, advice = 
       } would have to start the day before.${advice}`,
   );
 
-/**
- * Validates a draft and schedules its steps backward from each serving target: a step starts as late as the
- * steps after it allow, and a pinned start may be earlier but never so late that it shortens a duration.
- */
-export function planDay(draft: CookingDayDraft): PlanResult {
+function resolveAgenda<T extends TaskDraft>(
+  draft: Pick<CookingDayDraft, "groups" | "dishes"> & { readonly tasks: readonly T[] },
+): Links<T> | InvalidAgenda {
   const problems: string[] = [];
-  const early = new Map<CookingGroup, string[]>();
-  const groups = new Map(draft.groups.map((group) => [group.id, group]));
-  const dishes = new Map(draft.dishes.map((dish) => [dish.mealId, dish]));
-  const tasks = new Map(draft.tasks.map((task) => [task.id, task]));
+  const groups = new Map(draft.groups.map((group, groupIndex) => [group.id, { group, groupIndex }]));
+  const dishes = new Map(draft.dishes.map((dish) => [dish.mealId, groups.get(dish.groupId)]));
+  const byId = new Map<string, LinkedStep<T>>();
 
   if (groups.size !== draft.groups.length) problems.push("Give each serving group its own ID.");
 
   if (dishes.size !== draft.dishes.length) problems.push("List each planned meal once.");
 
-  if (tasks.size !== draft.tasks.length) problems.push("Give each task its own ID.");
+  if (new Set(draft.tasks.map((task) => task.id)).size !== draft.tasks.length)
+    problems.push("Give each task its own ID.");
 
   for (const dish of draft.dishes)
     if (!groups.has(dish.groupId))
       problems.push(`“${dish.title}” is in serving group ${dish.groupId}, which this day does not have.`);
 
-  const groupOf = (task: { mealId: string }) => groups.get(dishes.get(task.mealId)?.groupId ?? "");
+  for (const [index, task] of draft.tasks.entries()) {
+    const serving = dishes.get(task.mealId);
+
+    if (!dishes.has(task.mealId)) problems.push(`“${task.title}” belongs to a meal this day does not list.`);
+    else if (serving && isStep(task))
+      byId.set(task.id, { step: task, index, ...serving, before: [], later: [], prerequisites: new Set() });
+  }
+
+  if (problems.length) return { ok: false, problems };
 
   for (const task of draft.tasks) {
-    if (!dishes.has(task.mealId)) {
-      problems.push(`“${task.title}” belongs to a meal this day does not list.`);
-      continue;
-    }
+    if (task.kind !== "prep" || task.neededBy == null) continue;
+    const target = byId.get(task.neededBy);
 
-    if (task.kind === "prep") {
-      if (task.neededBy != null && tasks.get(task.neededBy)?.kind !== "step")
-        problems.push(`“${task.title}” is needed by a step this day does not have.`);
-      continue;
-    }
+    if (target) target.prerequisites.add(task);
+    else problems.push(`“${task.title}” is needed by a step this day does not have.`);
+  }
 
-    for (const id of task.after) {
-      const before = tasks.get(id);
+  const steps = [...byId.values()];
 
-      if (id === task.id || before?.kind !== "step") {
+  for (const node of steps) {
+    const task = node.step;
+
+    for (const id of new Set(task.after)) {
+      const before = byId.get(id);
+
+      if (!before) {
         problems.push(`“${task.title}” comes after a step this day does not have.`);
-      } else if (groupOf(before) !== groupOf(task)) {
+      } else if (before.group !== node.group) {
         problems.push(
-          `“${task.title}” comes after “${before.title}”, which is served at another time. Link steps within one serving group.`,
+          `“${task.title}” comes after “${before.step.title}”, which is served at another time. Link steps within one serving group.`,
         );
+      } else {
+        node.before.push(before);
+        before.later.push(node);
+        node.prerequisites.add(before.step);
       }
     }
   }
 
   if (problems.length) return { ok: false, problems };
 
-  const steps = draft.tasks.filter(isStep);
-  const next = new Map<string, StepDraft[]>(steps.map((step) => [step.id, []]));
+  // Only a back edge closes a loop. Other steps leading into it are not part of the loop.
+  const order: LinkedStep<T>[] = [];
+  const visited = new Set<LinkedStep<T>>();
+  const path: LinkedStep<T>[] = [];
 
-  for (const step of steps) for (const id of step.after) next.get(id)?.push(step);
+  const visit = (node: LinkedStep<T>) => {
+    if (visited.has(node) || problems.length) return;
+    const start = path.indexOf(node);
 
-  // Steps whose every later step is scheduled, last steps first; anything left over is in a cycle.
-  const starts = new Map<string, { start: number | null; anchor: number }>();
-  const waiting = new Set(steps);
+    if (start >= 0) {
+      const titles = path.slice(start).map(({ step }) => `“${step.title}”`);
+      problems.push(`These steps wait on each other in a loop: ${titles.join(", ")}.`);
 
-  for (let progressed = true; progressed && waiting.size;) {
-    progressed = false;
+      return;
+    }
 
-    for (const step of waiting) {
-      const later = next.get(step.id) ?? [];
+    path.push(node);
 
-      if (later.some((item) => !starts.has(item.id))) continue;
-      waiting.delete(step);
-      progressed = true;
-      const group = groupOf(step);
+    for (const before of node.before) visit(before);
+    path.pop();
+    visited.add(node);
+    order.push(node);
+  };
 
-      if (!group) continue;
+  for (const node of steps) visit(node);
 
-      const bound = later.reduce(
-        (limit, item) => {
-          const anchor = starts.get(item.id)?.anchor ?? limit.minute;
+  return problems.length ? { ok: false, problems } : { ok: true, steps, order, byId };
+}
 
-          return anchor < limit.minute ? { minute: anchor, title: `“${item.title}”` } : limit;
-        },
-        { minute: group.serveAt, title: `${group.label.toLowerCase()} at ${clock(group.serveAt)}` },
+/** Keeps the resolved steps and their progress together for one saved snapshot only. */
+export function resolveDay(day: CookingDay): Agenda | InvalidAgenda {
+  const links = resolveAgenda(day);
+
+  return links.ok ? { ...links, day } : links;
+}
+
+/**
+ * Schedules steps backward from each serving target. A pinned start may be earlier but never so late
+ * that it shortens a duration. An untimed step still takes its rest out of the time before what follows.
+ */
+export function planDay(draft: CookingDayDraft): PlanResult {
+  const links = resolveAgenda(draft);
+
+  if (!links.ok) return links;
+  const problems: string[] = [];
+  const early = new Map<CookingGroup, string[]>();
+  const starts: { start: number | null; anchor: number }[] = [];
+
+  for (const { step, index, group, later } of links.order.toReversed()) {
+    const bound = later.reduce(
+      (limit, item) => {
+        const anchor = starts[item.index].anchor;
+
+        return anchor < limit.minute ? { minute: anchor, title: `“${item.step.title}”` } : limit;
+      },
+      { minute: group.serveAt, title: `${group.label.toLowerCase()} at ${clock(group.serveAt)}` },
+    );
+
+    const latest = bound.minute - span(step);
+    const start = step.startAt ?? (step.minutes === null ? null : latest);
+
+    if (start !== null && start > latest)
+      problems.push(
+        `“${step.title}” needs ${span(step)} minutes before ${bound.title}, so it can start no later than ${clock(latest)}.`,
       );
 
-      const latest = bound.minute - span(step);
-      const start = step.startAt ?? (step.minutes === null ? null : latest);
+    if ((start ?? latest) < 0) early.set(group, [step.title, ...(early.get(group) ?? [])]);
 
-      if (start !== null && start > latest)
-        problems.push(
-          `“${step.title}” needs ${span(step)} minutes before ${bound.title}, so it can start no later than ${clock(latest)}.`,
-        );
-
-      if ((start ?? latest) < 0) early.set(group, [step.title, ...(early.get(group) ?? [])]);
-
-      // An untimed step still takes its rest out of the time before whatever follows it.
-      starts.set(step.id, { start, anchor: start ?? latest });
-    }
+    starts[index] = { start, anchor: start ?? latest };
   }
 
   problems.push(...tooEarly(early, " Serve later or move early work to prep."));
 
-  if (waiting.size)
-    problems.push(
-      `These steps wait on each other in a loop: ${[...waiting].map((step) => `“${step.title}”`).join(", ")}.`,
-    );
-
   if (problems.length) return { ok: false, problems };
 
-  const planned = draft.tasks.map((task) =>
+  const planned = draft.tasks.map((task, index) =>
     task.kind === "prep"
       ? { ...task, neededBy: task.neededBy ?? null }
       : {
@@ -663,7 +715,7 @@ export function planDay(draft: CookingDayDraft): PlanResult {
           bufferMinutes: task.bufferMinutes ?? 0,
           ovenF: task.ovenF ?? null,
           timerMinutes: task.timerMinutes ?? null,
-          startAt: starts.get(task.id)?.start ?? null,
+          startAt: starts[index].start,
         },
   );
 
@@ -698,22 +750,14 @@ export const asOf = (day: CookingDay, now: number): CookingDay => ({
  * counts unchecked steps and `waiting` those plus checked steps whose countdown runs. Null when `now` is
  * outside the cooking date.
  */
-export function earliestServe(day: CookingDay, now: number) {
+function earliestServe({ day, steps, order }: Agenda, now: number) {
   const minute = localMinute(now, day.date, day.timeZone);
 
   if (minute < 0 || minute >= 1440) return null;
 
-  const steps = stepsOf(day);
-  const byId = new Map(steps.map((step) => [step.id, step]));
-  const finish = new Map<string, number>();
+  const finish: number[] = [];
 
-  const finishOf = (step: StepTask, seen: ReadonlySet<string>): number => {
-    const known = finish.get(step.id);
-
-    if (known !== undefined) return known;
-
-    if (seen.has(step.id)) return minute;
-
+  for (const { step, index, before } of order) {
     // A countdown stands for its step's time: it binds until its deadline while it runs, and once it has ended
     // on an unchecked step that time is spent, so only the step's rest is still ahead. Dismissing the ended
     // countdown does not give the time back.
@@ -730,30 +774,18 @@ export function earliestServe(day: CookingDay, now: number) {
     // A checked step is behind the cook, except for the countdown it left running.
     const ready = step.done
       ? minute
-      : step.after.reduce((latest, id) => {
-          const before = byId.get(id);
+      : before.reduce((latest, item) => Math.max(latest, finish[item.index]), minute);
 
-          return before ? Math.max(latest, finishOf(before, new Set([...seen, step.id]))) : latest;
-        }, minute);
-
-    const end =
+    finish[index] =
       wait !== null ? Math.max(ready, wait) + step.bufferMinutes : step.done ? ready : ready + span(step);
+  }
 
-    finish.set(step.id, end);
-
-    return end;
-  };
-
-  const dishGroup = new Map(day.dishes.map((dish) => [dish.mealId, dish.groupId]));
-
-  return day.groups.map((group) => {
-    const waiting = steps.filter(
-      (step) => (!step.done || running(step)) && dishGroup.get(step.mealId) === group.id,
-    );
+  return day.groups.map((group, groupIndex) => {
+    const waiting = steps.filter((node) => node.group === group && (!node.step.done || running(node.step)));
 
     const last = waiting.reduce<{ minute: number; step: StepTask | undefined }>(
-      (latest, step) => {
-        const end = finishOf(step, new Set());
+      (latest, { step, index }) => {
+        const end = finish[index];
 
         return end > latest.minute ? { minute: end, step } : latest;
       },
@@ -761,9 +793,9 @@ export function earliestServe(day: CookingDay, now: number) {
     );
 
     return {
-      groupId: group.id,
+      groupIndex,
       minute: Math.ceil(last.minute),
-      remaining: waiting.filter((step) => !step.done).length,
+      remaining: waiting.filter(({ step }) => !step.done).length,
       waiting: waiting.length,
       last: last.step,
     };
@@ -773,7 +805,7 @@ export function earliestServe(day: CookingDay, now: number) {
 /** A day with its adjustments applied, or every reason they cannot be. */
 export type AdjustResult =
   | { readonly ok: true; readonly day: CookingDay; readonly changed: readonly string[] }
-  | { readonly ok: false; readonly problems: readonly string[] };
+  | InvalidAgenda;
 
 /**
  * Moves serving targets and single steps on a saved day. A moved target shifts only its own unfinished steps;
@@ -782,15 +814,15 @@ export type AdjustResult =
  * Nothing is shortened: a move that leaves too little time for a step is refused with the reason.
  */
 export function adjustDay(
-  day: CookingDay,
+  agenda: Agenda,
   adjustments: readonly CookingAdjustment[],
   now: number,
 ): AdjustResult {
+  const { day, steps, order } = agenda;
   const problems: string[] = [];
   const early = new Map<CookingGroup, string[]>();
-  const dishGroup = new Map(day.dishes.map((dish) => [dish.mealId, dish.groupId]));
-  const serve = new Map(day.groups.map((group) => [group.id, group.serveAt]));
-  const start = new Map(stepsOf(day).map((step) => [step.id, step.startAt]));
+  const groups = day.groups.map((group) => ({ ...group }));
+  const start = day.tasks.map((task) => (task.kind === "step" ? task.startAt : null));
   const moved = new Set<string>();
   /** Steps a serving move carried along, as opposed to ones placed by hand. */
   const shifted = new Set<string>();
@@ -798,21 +830,22 @@ export function adjustDay(
 
   for (const change of adjustments) {
     if (change.kind === "serve") {
-      const from = serve.get(change.groupId);
+      const group = groups.find((item) => item.id === change.groupId);
 
-      if (from === undefined) {
+      if (!group) {
         problems.push("That serving time is no longer on this agenda.");
         continue;
       }
 
-      serve.set(change.groupId, change.serveAt);
+      const delta = change.serveAt - group.serveAt;
+      group.serveAt = change.serveAt;
       movedGroups.add(change.groupId);
 
-      for (const step of stepsOf(day)) {
-        const at = start.get(step.id);
+      for (const { step, index, groupIndex } of steps) {
+        const at = start[index];
 
-        if (dishGroup.get(step.mealId) !== change.groupId || step.done || step.timer || at == null) continue;
-        start.set(step.id, at + change.serveAt - from);
+        if (groups[groupIndex] !== group || step.done || step.timer || at === null) continue;
+        start[index] = at + delta;
         moved.add(step.id);
         shifted.add(step.id);
       }
@@ -820,16 +853,22 @@ export function adjustDay(
       continue;
     }
 
-    const step = stepsOf(day).find((item) => item.id === change.taskId);
+    const node = agenda.byId.get(change.taskId);
 
-    if (!step) problems.push("That step is no longer on this agenda.");
-    else if (step.done) problems.push(`“${step.title}” is already checked off, so its time stays.`);
+    if (!node) {
+      problems.push("That step is no longer on this agenda.");
+      continue;
+    }
+
+    const { step, index } = node;
+
+    if (step.done) problems.push(`“${step.title}” is already checked off, so its time stays.`);
     else if (step.timer)
       problems.push(
         `“${step.title}” has a timer, so its time stays. Extend the timer if it needs longer, or stop it first.`,
       );
     else {
-      start.set(step.id, change.startAt);
+      start[index] = change.startAt;
       moved.add(step.id);
       shifted.delete(step.id);
     }
@@ -837,135 +876,108 @@ export function adjustDay(
 
   if (problems.length) return { ok: false, problems };
 
-  const open = stepsOf(day);
-  const later = new Map<string, StepTask[]>();
+  // Fit shifted starts against already placed successors. Untimed steps carry the deadline back
+  // through their rests; a checked timed step no longer constrains the work before it.
+  const due: number[] = [];
+  const trail: number[] = [];
 
-  for (const step of open) for (const id of step.after) later.set(id, [...(later.get(id) ?? []), step]);
+  for (const { step, index, groupIndex, later } of order.toReversed()) {
+    const group = groups[groupIndex];
+    let limit = group.serveAt;
+    let rest = 0;
 
-  const fits = new Map<string, number | null>();
+    for (const next of later) {
+      const nextStart = start[next.index];
 
-  // A serving move carries its meal's open steps along together. One that a timer had held in place through
-  // an earlier move, or that comes before a step a timer holds now, would land too late for what follows it.
-  // It starts at the latest time that still fits instead, which is where planDay would put it.
-  const fit = (step: StepTask): number | null => {
-    const known = fits.get(step.id);
+      if (nextStart === null) {
+        limit = Math.min(limit, due[next.index] - span(next.step));
+        rest = Math.max(rest, trail[next.index] + span(next.step));
+      } else if (!next.step.done) limit = Math.min(limit, nextStart);
+    }
 
-    if (known !== undefined) return known;
-    const at = start.get(step.id) ?? null;
+    due[index] = limit;
+    trail[index] = rest;
+    const at = start[index];
 
-    // Kept as it stands while the steps after it are settled, so links that loop end here.
-    fits.set(step.id, at);
-    const fitted = at !== null && shifted.has(step.id) ? Math.min(at, due(step) - span(step)) : at;
+    if (at !== null && shifted.has(step.id)) start[index] = Math.min(at, limit - span(step));
 
-    fits.set(step.id, fitted);
+    if (at === null && !step.done && !step.timer && limit < span(step) && movedGroups.has(group.id))
+      early.set(group, [...(early.get(group) ?? []), step.title]);
+  }
 
-    return fitted;
-  };
-
-  // When a step has to be over: its meal's serving time, or sooner for an open step that waits on it. An
-  // untimed step in between takes its own time out of that.
-  const due = (step: StepTask, seen: ReadonlySet<string> = new Set()): number =>
-    (later.get(step.id) ?? []).reduce(
-      (least, after) => {
-        if (seen.has(after.id)) return least;
-        const at = fit(after);
-
-        if (at !== null) return after.done ? least : Math.min(least, at);
-
-        return Math.min(least, due(after, new Set([...seen, after.id])) - span(after));
-      },
-      serve.get(dishGroup.get(step.mealId) ?? "") ?? Infinity,
-    );
-
-  const steps = open.map((step) => ({ ...step, startAt: fit(step) }));
-  const byId = new Map(steps.map((step) => [step.id, step]));
-
-  const groups = day.groups.map((group) => ({ ...group, serveAt: serve.get(group.id) ?? group.serveAt }));
-  const groupOf = (step: StepTask) => groups.find((group) => group.id === dishGroup.get(step.mealId));
   const at = (minute: number) => instantOf(day.date, minute, day.timeZone);
   const nowMinute = localMinute(now, day.date, day.timeZone);
   // A countdown's deadline is a real instant; it only compares to the schedule on the cooking date itself.
   const live = nowMinute >= 0 && nowMinute < 1440;
 
-  type Reached = { readonly before: StepTask; readonly gap: number };
+  // Multiple untimed paths can lead back to the same step. Only the longest rest binds.
+  const reach: Map<LinkedStep<CookingTask>, number>[] = [];
 
-  // An untimed step has no place of its own on the clock, so a step is also held by what comes before the
-  // untimed steps it waits on. `gap` is the rest those untimed steps take in between, as planDay places them.
-  const reach = (step: StepTask, gap = 0, seen: ReadonlySet<string> = new Set()): Reached[] =>
-    step.after.flatMap((id) => {
-      const before = byId.get(id);
+  for (const { index, before } of order) {
+    const gaps = new Map<LinkedStep<CookingTask>, number>();
 
-      if (!before || seen.has(id)) return [];
+    for (const previous of before) {
+      if (previous.step.timer || start[previous.index] !== null) gaps.set(previous, gaps.get(previous) ?? 0);
 
-      return [
-        { before, gap },
-        ...(before.startAt === null ? reach(before, gap + span(before), new Set([...seen, id])) : []),
-      ];
-    });
+      if (start[previous.index] === null)
+        for (const [source, gap] of reach[previous.index])
+          gaps.set(source, Math.max(gaps.get(source) ?? 0, gap + span(previous.step)));
+    }
 
-  // The rest that untimed steps after a step still take before its meal is served.
-  const trail = (step: StepTask, seen: ReadonlySet<string> = new Set()): number =>
-    (later.get(step.id) ?? []).reduce(
-      (most, next) =>
-        fit(next) !== null || seen.has(next.id)
-          ? most
-          : Math.max(most, span(next) + trail(next, new Set([...seen, next.id]))),
-      0,
-    );
+    reach[index] = gaps;
+  }
 
   const needs = (step: StepTask, extra: number) =>
     `“${step.title}” ${extra ? "and the untimed steps after it need" : "needs"} ${span(step) + extra} minutes`;
 
-  for (const step of steps) {
-    const group = groupOf(step);
+  const checkTimer = (step: StepTask, rest: number, target: number, move: string) => {
+    if (!live || step.timer?.status !== "running") return;
+    const deadline = at(target);
+    const end = step.timer.endsAt;
 
-    if (!group) continue;
+    if (end > deadline)
+      problems.push(
+        `${move} ${clock(target)}: the “${step.title}” timer runs until ${clock(localMinute(end, day.date, day.timeZone))}.`,
+      );
+    else if (end + rest * 60_000 > deadline)
+      problems.push(
+        `${move} ${clock(target)}: allow ${rest} minutes of rest after the “${step.title}” timer ends.`,
+      );
+  };
+
+  for (const { step, index, groupIndex } of steps) {
+    const group = groups[groupIndex];
+    const startAt = start[index];
     const touched = moved.has(step.id);
 
     // A running countdown holds its meal whether or not its step was checked off.
-    if (
-      live &&
-      step.timer &&
-      running(step) &&
-      movedGroups.has(group.id) &&
-      step.timer.endsAt > at(group.serveAt)
-    )
+    if (movedGroups.has(group.id))
+      checkTimer(step, step.bufferMinutes, group.serveAt, `${group.label} can’t move to`);
+
+    if (step.done || startAt === null) continue;
+
+    if (touched && startAt < 0) early.set(group, [...(early.get(group) ?? []), step.title]);
+
+    if (touched && startAt > 1439) problems.push(`“${step.title}” would start after the day ends.`);
+
+    const after = trail[index];
+
+    if ((touched || movedGroups.has(group.id)) && !step.timer && startAt + span(step) + after > group.serveAt)
       problems.push(
-        `${group.label} can’t move to ${clock(group.serveAt)}: the “${step.title}” timer runs until ${clock(localMinute(step.timer.endsAt, day.date, day.timeZone))}.`,
+        `${needs(step, after)}, so ${group.label.toLowerCase()} can be no earlier than ${clock(startAt + span(step) + after)}.`,
       );
 
-    if (step.done || step.startAt === null) continue;
+    for (const [source, gap] of reach[index]) {
+      const before = source.step;
+      const from = start[source.index];
 
-    if (touched && step.startAt < 0) early.set(group, [...(early.get(group) ?? []), step.title]);
-
-    if (touched && step.startAt > 1439) problems.push(`“${step.title}” would start after the day ends.`);
-
-    const after = trail(step);
-
-    if (
-      (touched || movedGroups.has(group.id)) &&
-      !step.timer &&
-      step.startAt + span(step) + after > group.serveAt
-    )
-      problems.push(
-        `${needs(step, after)}, so ${group.label.toLowerCase()} can be no earlier than ${clock(step.startAt + span(step) + after)}.`,
-      );
-
-    for (const { before, gap } of reach(step)) {
       if (!(touched || moved.has(before.id))) continue;
 
-      if (live && before.timer && running(before) && before.timer.endsAt > at(step.startAt))
+      if (before.timer)
+        checkTimer(before, before.bufferMinutes + gap, startAt, `“${step.title}” can’t start at`);
+      else if (!before.done && from !== null && from + span(before) + gap > startAt)
         problems.push(
-          `“${step.title}” can’t start at ${clock(step.startAt)}: the “${before.title}” timer runs until ${clock(localMinute(before.timer.endsAt, day.date, day.timeZone))}.`,
-        );
-      else if (
-        !before.done &&
-        !before.timer &&
-        before.startAt !== null &&
-        before.startAt + span(before) + gap > step.startAt
-      )
-        problems.push(
-          `${needs(before, gap)} before “${step.title}”, which would start at ${clock(step.startAt)}.`,
+          `${needs(before, gap)} before “${step.title}”, which would start at ${clock(startAt)}.`,
         );
     }
   }
@@ -975,14 +987,14 @@ export function adjustDay(
   const next: CookingDay = {
     ...day,
     groups,
-    tasks: day.tasks.map((task) => (task.kind === "step" ? (byId.get(task.id) ?? task) : task)),
+    tasks: day.tasks.map((task, index) => (task.kind === "step" ? { ...task, startAt: start[index] } : task)),
   };
 
   // While the day is under way, a target also has to leave room for the work that is still open.
-  for (const ready of earliestServe(next, now) ?? []) {
-    const group = groups.find((item) => item.id === ready.groupId);
+  for (const ready of earliestServe(agenda, now) ?? []) {
+    const group = groups[ready.groupIndex];
 
-    if (!group || !movedGroups.has(group.id) || !ready.remaining || ready.minute <= group.serveAt) continue;
+    if (!movedGroups.has(group.id) || !ready.remaining || ready.minute <= group.serveAt) continue;
     problems.push(
       `${group.label} at ${clock(group.serveAt)} can’t be met: ${ready.remaining} unfinished step${ready.remaining === 1 ? "" : "s"}${ready.last ? `, ending with “${ready.last.title}”,` : ""} need until at least ${clock(ready.minute)}. Check off anything already done, or choose ${clock(ready.minute)} or later.`,
     );
@@ -1209,88 +1221,53 @@ function stepTitle(text: string) {
   return (sentence.length > 70 ? `${sentence.slice(0, 69).trimEnd()}…` : sentence) || "Step";
 }
 
-type Agenda = Pick<CookingDay, "tasks" | "groups" | "dishes">;
-
 /**
  * Steps top to bottom with the moment each is listed at. A step is never above one it waits on: an untimed
  * step sits just before the first step that waits on it, or before its serving time when none does, and a
  * timed step whose prerequisite is listed later moves down with it.
  */
-function placed(day: Agenda) {
-  const steps = stepsOf(day);
-  const ids = new Set(steps.map((step) => step.id));
-  const later = new Map<string, StepTask[]>();
-  const keys = new Map<string, number>();
+function placed({ steps, order }: Agenda) {
+  const keys: number[] = [];
+  const pending: number[] = [];
 
-  for (const step of steps) for (const id of step.after) later.set(id, [...(later.get(id) ?? []), step]);
-
-  const serve = new Map(
-    day.dishes.map((dish) => [
-      dish.mealId,
-      day.groups.find((group) => group.id === dish.groupId)?.serveAt ?? 1439,
-    ]),
-  );
-
-  const keyOf = (step: StepTask, seen: ReadonlySet<string>): number => {
-    const known = keys.get(step.id);
-
-    if (known !== undefined) return known;
-    const fallback = (serve.get(step.mealId) ?? 1439) - 0.5;
-
-    if (step.startAt !== null || seen.has(step.id)) return step.startAt ?? fallback;
-
-    const key = (later.get(step.id) ?? []).reduce(
-      (earliest, next) => Math.min(earliest, keyOf(next, new Set([...seen, step.id])) - 0.001),
-      fallback,
-    );
-
-    keys.set(step.id, key);
-
-    return key;
-  };
-
-  const waiting = steps
-    .map((step, index) => ({ step, index, key: keyOf(step, new Set()) }))
-    .toSorted((a, b) => a.key - b.key || a.index - b.index);
-
-  const listed = new Set<string>();
-  const order: { readonly step: StepTask; readonly at: number }[] = [];
-
-  while (waiting.length) {
-    // The earliest step whose prerequisites are all listed; a loop, which saved days never hold, falls back.
-    const ready = waiting.findIndex(({ step }) => step.after.every((id) => listed.has(id) || !ids.has(id)));
-    const [entry] = waiting.splice(Math.max(ready, 0), 1);
-
-    listed.add(entry.step.id);
-    order.push({ step: entry.step, at: Math.max(entry.key, order.at(-1)?.at ?? entry.key) });
+  for (const { index, step, group, before, later } of order.toReversed()) {
+    keys[index] =
+      step.startAt ??
+      later.reduce((earliest, next) => Math.min(earliest, keys[next.index] - 0.001), group.serveAt - 0.5);
+    pending[index] = before.length;
   }
 
-  return order;
-}
+  const ready = steps.filter(({ index }) => pending[index] === 0);
+  const lines: { node: LinkedStep<CookingTask>; at: number }[] = [];
 
-/** Steps in the order the agenda lists them: by start, and never before a step they wait on. */
-export const agendaOrder = (day: Agenda): StepTask[] => placed(day).map((entry) => entry.step);
+  while (ready.length) {
+    ready.sort((a, b) => keys[a.index] - keys[b.index] || a.index - b.index);
+    const [node] = ready.splice(0, 1);
+    const key = keys[node.index];
+    lines.push({ node, at: Math.max(key, lines.at(-1)?.at ?? key) });
+
+    for (const next of node.later) if (--pending[next.index] === 0) ready.push(next);
+  }
+
+  return lines;
+}
 
 /** One line of the agenda: a step, or the moment a meal is served. */
 export type AgendaLine = { readonly step: StepTask } | { readonly group: CookingGroup };
 
 /**
- * The agenda top to bottom, for the whole day or one serving group: its steps in `agendaOrder`, and each
+ * The agenda top to bottom, for the whole day or one serving group: its steps in display order, and each
  * meal's serving line after everything that leads up to it.
  */
-export function agendaLines(day: Agenda, groupId?: string): AgendaLine[] {
-  const groupOf = new Map(day.dishes.map((dish) => [dish.mealId, dish.groupId]));
+export function agendaLines(agenda: Agenda, groupId?: string): AgendaLine[] {
+  const steps = placed(agenda).filter(({ node }) => groupId === undefined || node.group.id === groupId);
 
-  const steps = placed(day).filter(
-    ({ step }) => groupId === undefined || groupOf.get(step.mealId) === groupId,
-  );
-
-  const serving = day.groups
+  const serving = agenda.day.groups
     .filter((group) => groupId === undefined || group.id === groupId)
     .map((group) => ({
       group,
       at: steps.reduce(
-        (latest, { step, at }) => (groupOf.get(step.mealId) === group.id ? Math.max(latest, at) : latest),
+        (latest, { node, at }) => (node.group === group ? Math.max(latest, at) : latest),
         group.serveAt + 0.25,
       ),
     }));
@@ -1298,14 +1275,14 @@ export function agendaLines(day: Agenda, groupId?: string): AgendaLine[] {
   return [...steps, ...serving]
     .map((line, index) => ({ line, index }))
     .toSorted((a, b) => a.line.at - b.line.at || a.index - b.index)
-    .map(({ line }) => ("step" in line ? { step: line.step } : { group: line.group }));
+    .map(({ line }) => ("node" in line ? { step: line.node.step } : { group: line.group }));
 }
 
-/** Prep and steps that must be finished before a step, and are not. */
-export function blockersOf(day: Pick<CookingDay, "tasks">, step: StepTask): CookingTask[] {
-  return day.tasks.filter(
-    (task) => !task.done && (task.kind === "prep" ? task.neededBy === step.id : step.after.includes(task.id)),
-  );
+/** Unfinished prerequisites in saved order, for a selected step on this snapshot. */
+export function blockersOf(agenda: Agenda, step: StepTask): CookingTask[] {
+  const node = agenda.byId.get(step.id);
+
+  return agenda.day.tasks.filter((task) => !task.done && node?.prerequisites.has(task));
 }
 
 /** How many tasks are done, counting each prep task and step once. */
@@ -1319,12 +1296,13 @@ export const progressOf = (day: Pick<CookingDay, "tasks">) => ({
  * are due, running deadlines, whether each meal is still on time, and the latest moment each open step can
  * start, so a harness can wake itself to notice a step that nobody started.
  */
-export function overviewOf(day: CookingDay, now: number) {
-  const ordered = agendaOrder(day);
+export function overviewOf(agenda: Agenda, now: number) {
+  const { day } = agenda;
+  const ordered = placed(agenda).map(({ node }) => node.step);
   const minute = localMinute(now, day.date, day.timeZone);
   const open = ordered.filter((step) => !step.done);
   const at = (value: number) => new Date(instantOf(day.date, value, day.timeZone)).toISOString();
-  const ready = earliestServe(day, now);
+  const ready = earliestServe(agenda, now);
 
   return {
     now: new Date(now).toISOString(),
@@ -1334,7 +1312,7 @@ export function overviewOf(day: CookingDay, now: number) {
     blockers: open
       .filter((step, index) => index === 0 || (step.startAt !== null && step.startAt <= minute))
       .flatMap((step) => {
-        const waiting = blockersOf(day, step);
+        const waiting = blockersOf(agenda, step);
 
         return waiting.length
           ? [
@@ -1361,8 +1339,8 @@ export function overviewOf(day: CookingDay, now: number) {
           ]
         : [],
     ),
-    forecast: day.groups.map((group) => {
-      const earliest = ready?.find((item) => item.groupId === group.id);
+    forecast: day.groups.map((group, index) => {
+      const earliest = ready?.[index];
 
       return {
         groupId: group.id,

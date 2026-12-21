@@ -11,6 +11,8 @@ import { CallToolResultSchema, JSONRPCResponseSchema, OAuthTokensSchema } from "
 import { HouseholdSchema } from "../src/domain";
 import { CookingDayStateSchema } from "../src/household-api";
 import { clock, reconcileDraft, stepsOf, type CookingDay } from "../src/cooking-contract";
+import server from "../src/server";
+import type { WebsiteEnv } from "../alchemy.run";
 
 // The website and MCP Workers on one disposable D1, with a receiver standing in for an agent harness's
 // webhook. Sunday's salmon dinner is the plan's fixture: served at 6:30 PM, its steps start 30, 25, 24, 15,
@@ -534,6 +536,158 @@ it("moves dinner by 15 minutes without touching checked steps, running timers or
   expect(after.shoppingLists).toEqual(before.shoppingLists);
 });
 
+it("reports only the loop before scheduling, then checks deadlines without disturbing progress", async () => {
+  const token = await login();
+  const day = await setUpSalmon();
+  await act("joe", sunday, "boil", { type: "complete" });
+  const timed = await act("shannon", sunday, "cover", { type: "startTimer" });
+  const draft = salmonDraft(day.dishes[0].revision);
+
+  const propose = async (after: string[]) => {
+    const result = await tool(token, "propose_cooking_day", {
+      date: sunday,
+      draft: {
+        ...draft,
+        tasks: draft.tasks.map((task) =>
+          task.id === "add" ? { ...task, after } : task.id === "yogurt" ? { ...task, startAt: 1108 } : task,
+        ),
+      },
+    });
+
+    return Schema.decodeUnknownSync(
+      Schema.Struct({ data: Schema.Struct({ problems: Schema.Array(Schema.String) }) }),
+    )(result).data.problems.join(" ");
+  };
+
+  expect(await propose(["missing"])).toContain("comes after a step this day does not have");
+  expect.soft(await propose(["add"])).toContain("in a loop");
+  const loop = await propose(["cover", "check"]);
+  expect(loop).toContain("in a loop");
+  expect.soft(loop).not.toContain("Cover and cook on low");
+  expect.soft(loop).not.toContain("Mix the cucumber yogurt");
+  expect(await propose(["cover", "season"])).toContain("needs 9 minutes before");
+  expect(await agenda("joe", "GET", sunday)).toEqual(timed);
+});
+
+it.each(["missing", "fluff"])(
+  "rejects a broken saved link to %s instead of forecasting or moving dinner",
+  async (id) => {
+    const token = await login();
+    await setUpSalmon();
+    await act("joe", sunday, "boil", { type: "complete" });
+    const timed = await act("shannon", sunday, "cover", { type: "startTimer" });
+    const db = await worker.getD1Database("DB", "mcp");
+    await db
+      .prepare("UPDATE cooking_tasks SET plan=json_set(plan,'$.after',json_array(?)) WHERE id='season'")
+      .bind(id)
+      .run();
+    const overview = await tool(token, "get_cooking_day", { date: sunday });
+
+    const move = await site("joe", "POST", `/api/cooking-days/${sunday}/adjustments`, {
+      requestId: randomUUID(),
+      expectedRevision: timed.revision,
+      adjustments: [{ kind: "serve", groupId: "dinner", serveAt: 1125 }],
+    });
+
+    await move.text();
+    expect.soft("refused" in overview).toBe(true);
+    expect.soft(move.status).toBe(500);
+    expect.soft(await eventTypes()).toEqual(["schedule.changed", "task.completed", "timer.started"]);
+    await db
+      .prepare("UPDATE cooking_tasks SET plan=json_set(plan,'$.after',json_array()) WHERE id='season'")
+      .run();
+    expect(await agenda("joe", "GET", sunday)).toEqual(timed);
+  },
+);
+
+it("refuses a deadline that cuts the rest after a checked running timer", async () => {
+  const { today, timeZone, nowMinute } = noonKitchen();
+  const revision = await planMeal("salmon", today, "Dinner", "Salmon");
+  await agenda("joe", "PUT", today, {
+    requestId: randomUUID(),
+    expectedRevision: null,
+    draft: {
+      ...salmonDraft(revision, timeZone, nowMinute + 60),
+      tasks: [step("bake", "Bake", 20, [], { timerMinutes: 20, bufferMinutes: 10 })],
+    },
+  });
+  await act("joe", today, "bake", { type: "startTimer" });
+  const checked = await act("joe", today, "bake", { type: "complete" });
+
+  const move = (minutes: number) =>
+    site("joe", "POST", `/api/cooking-days/${today}/adjustments`, {
+      requestId: randomUUID(),
+      expectedRevision: checked.revision,
+      adjustments: [{ kind: "serve", groupId: "dinner", serveAt: nowMinute + minutes }],
+    });
+
+  const short = await move(25);
+  const text = await short.text();
+  expect(short.status).toBe(400);
+  expect(text).toContain("rest");
+  expect(await agenda("shannon", "GET", today)).toEqual(checked);
+  const later = decodeState(await (await move(35)).json());
+  expect(later.day?.tasks).toEqual(checked.tasks);
+});
+
+it("carries the longest untimed rest through a fork when moving a dependent step", async () => {
+  const { today, timeZone, nowMinute } = noonKitchen();
+  const revision = await planMeal("salmon", today, "Dinner", "Salmon");
+  await agenda("joe", "PUT", today, {
+    requestId: randomUUID(),
+    expectedRevision: null,
+    draft: {
+      ...salmonDraft(revision, timeZone, nowMinute + 60),
+      tasks: [
+        step("plate", "Plate", 5, ["long", "short"]),
+        step("short", "Cool sauce", null, ["bake"], { bufferMinutes: 2 }),
+        step("long", "Rest fish", null, ["bake"], { bufferMinutes: 10 }),
+        step("bake", "Bake", 20, [], { timerMinutes: 20 }),
+      ],
+    },
+  });
+  const timed = await act("joe", today, "bake", { type: "startTimer" });
+
+  const move = (minutes: number) =>
+    site("joe", "POST", `/api/cooking-days/${today}/adjustments`, {
+      requestId: randomUUID(),
+      expectedRevision: timed.revision,
+      adjustments: [{ kind: "step", taskId: "plate", startAt: nowMinute + minutes }],
+    });
+
+  const short = await move(25);
+  const text = await short.text();
+  expect(short.status).toBe(400);
+  expect(text).toContain("10 minutes of rest");
+  expect(await agenda("joe", "GET", today)).toEqual(timed);
+  const later = decodeState(await (await move(35)).json()).day;
+
+  if (!later) throw new Error("No adjusted day");
+  expect(timerOf(later, "bake")).toEqual(timerOf(timed, "bake"));
+  expect(clockTimes(later)).toEqual({ ...clockTimes(timed), plate: nowMinute + 35 });
+});
+
+it("does not push an untimed rest before midnight on a serving move", async () => {
+  const revision = await planMeal("salmon", sunday, "Dinner", "Salmon");
+
+  const day = await agenda("joe", "PUT", sunday, {
+    requestId: randomUUID(),
+    expectedRevision: null,
+    draft: { ...salmonDraft(revision), tasks: [step("rest", "Rest", null, [], { bufferMinutes: 30 })] },
+  });
+
+  const move = await site("joe", "POST", `/api/cooking-days/${sunday}/adjustments`, {
+    requestId: randomUUID(),
+    expectedRevision: day.revision,
+    adjustments: [{ kind: "serve", groupId: "dinner", serveAt: 29 }],
+  });
+
+  const text = await move.text();
+  expect(move.status).toBe(400);
+  expect(text).toContain("would have to start the day before");
+  expect(await agenda("joe", "GET", sunday)).toEqual(day);
+});
+
 it("refuses a schedule that shortens a step, loops, or names a meal that changed", async () => {
   const revision = await planMeal("salmon", sunday, "Dinner", "One-Pot Salmon and Dill Rice With Peas", 1.5);
   const draft = salmonDraft(revision);
@@ -625,6 +779,138 @@ it("flags an edited, moved or removed meal and keeps the rest of the agenda's pr
   const removed = await agenda("joe", "GET", sunday);
   expect(removed.dishes[0].status).toBe("removed");
   expect(removed.tasks).toHaveLength(9);
+});
+
+// Hold the first D1 snapshot until another website request commits. Both writes run their real SQL.
+async function raceCover(
+  action: JsonBody,
+  compete: (id: ReturnType<typeof randomUUID>) => Promise<CookingDay>,
+) {
+  const db = await worker.getD1Database("DB", "site");
+  const requestId = randomUUID();
+  let winner: CookingDay | undefined;
+
+  const racingDb: D1Database = {
+    prepare: db.prepare.bind(db),
+    exec: db.exec.bind(db),
+    dump: db.dump.bind(db),
+    withSession: db.withSession.bind(db),
+    async batch<T>(statements: D1PreparedStatement[]) {
+      const result = await db.batch<T>(statements);
+      winner ??= await compete(requestId);
+
+      return result;
+    },
+  };
+
+  // SAFETY: This local website route needs only D1; the race runs it against the shared fixture database.
+  const env = { DB: racingDb, LOCAL_DEV: "true" } as WebsiteEnv;
+
+  const response = await server.fetch(
+    new Request(`http://localhost/api/cooking-days/${sunday}/tasks/cover`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ requestId, action }),
+    }),
+    env,
+  );
+
+  const body = await response.json();
+
+  if (!winner) throw new Error("The competing write never ran");
+
+  return { db, winner, status: response.status, body, requestId };
+}
+
+it("rejects a timer start when the step became prep before commit", async () => {
+  const day = await setUpSalmon();
+  const draft = salmonDraft(day.dishes[0].revision);
+
+  const { db, winner, status, body } = await raceCover({ type: "startTimer" }, () =>
+    agenda("shannon", "PUT", sunday, {
+      requestId: randomUUID(),
+      expectedRevision: day.revision,
+      draft: {
+        ...draft,
+        tasks: draft.tasks.map((task) =>
+          task.id === "cover"
+            ? { ...draft.tasks[0], id: "cover", neededBy: "add" }
+            : task.id === "add"
+              ? { ...task, after: ["boil", "season"] }
+              : task,
+        ),
+      },
+    }),
+  );
+
+  expect.soft(status).toBe(400);
+  expect
+    .soft(await db.prepare("SELECT count(*) AS timers FROM cooking_timers").first())
+    .toEqual({ timers: 0 });
+  expect.soft(await eventTypes()).toEqual(["schedule.changed", "schedule.changed"]);
+  expect(body).toMatchObject({ error: expect.stringContaining("Prep tasks have no timer") });
+  expect(await agenda("joe", "GET", sunday)).toEqual(winner);
+});
+
+it("uses the preset at commit when a new agenda changed the timer length", async () => {
+  const day = await setUpSalmon();
+  const draft = salmonDraft(day.dishes[0].revision);
+
+  const { status, requestId } = await raceCover({ type: "startTimer" }, () =>
+    agenda("shannon", "PUT", sunday, {
+      requestId: randomUUID(),
+      expectedRevision: day.revision,
+      draft: {
+        ...draft,
+        tasks: draft.tasks.map((task) => (task.id === "cover" ? { ...task, timerMinutes: 7 } : task)),
+      },
+    }),
+  );
+
+  expect(status).toBe(200);
+  const timer = timerOf(await agenda("joe", "GET", sunday), "cover");
+  expect(timer.id).toBe(requestId);
+  expect(timer.endsAt - timer.startedAt).toBe(420_000);
+});
+
+it.each(["startTimer", "complete", "uncheck"])(
+  "refuses %s as a no-op when a different change claimed its ID",
+  async (type) => {
+    await setUpSalmon();
+    await act("joe", sunday, "cover", { type });
+
+    // The competing request can win with either an event or its own no-op receipt.
+    if (type === "uncheck") await act("joe", sunday, "season", { type: "complete" });
+
+    const { winner, status, body, requestId } = await raceCover({ type }, (id) =>
+      act("shannon", sunday, "season", { type: "complete" }, id),
+    );
+
+    expect(status).toBe(409);
+    expect(body).toMatchObject({
+      error: expect.stringContaining("already used for a different cooking change"),
+    });
+    expect(await act("shannon", sunday, "season", { type: "complete" }, requestId)).toEqual(winner);
+    expect(await agenda("joe", "GET", sunday)).toEqual(winner);
+  },
+);
+
+it("starts a new countdown when the previous one stopped before the no-op committed", async () => {
+  await setUpSalmon();
+  const timer = timerOf(await act("joe", sunday, "cover", { type: "startTimer" }), "cover");
+
+  const { status, requestId } = await raceCover({ type: "startTimer" }, () =>
+    act("shannon", sunday, "cover", { type: "stopTimer", ...shown(timer) }),
+  );
+
+  expect(status).toBe(200);
+  expect(await eventTypes()).toEqual([
+    "schedule.changed",
+    "timer.started",
+    "timer.canceled",
+    "timer.started",
+  ]);
+  expect(timerOf(await agenda("joe", "GET", sunday), "cover").id).toBe(requestId);
 });
 
 it("links timers to steps: extension voids the old deadline and a canceled timer never ends", async () => {
@@ -1190,8 +1476,8 @@ it("delivers one day's changes to its subscriber: signed, in order, once, and on
   await act("joe", sunday, "season", { type: "complete" });
   const [, , , , , , , , failed] = await waitForDeliveries(9);
   await waitForRetry(db, "cooking_event_outbox", failed.headers["webhook-id"]);
-  await db.prepare("UPDATE cooking_event_outbox SET next_attempt_at=0 WHERE state='pending'").run();
   hookStatus = 200;
+  await db.prepare("UPDATE cooking_event_outbox SET next_attempt_at=0 WHERE state='pending'").run();
   await cron();
   const [, , , , , , , , , retried] = await waitForDeliveries(10);
   expect(retried.headers["webhook-id"]).toBe(failed.headers["webhook-id"]);

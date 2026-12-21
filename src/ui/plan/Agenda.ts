@@ -5,7 +5,6 @@ import { Html } from "effect/ui/html";
 import { type ApiError, type ApiUnavailable, explained, failureText, HouseholdClient } from "../../api";
 import {
   agendaLines,
-  agendaOrder,
   basicDraft,
   blockersOf,
   clock,
@@ -18,6 +17,7 @@ import {
   prepWindow,
   progressOf,
   reconcileDraft,
+  resolveDay,
   slotTargets,
   stepsOf,
   type CookingDay,
@@ -586,15 +586,22 @@ const Agenda = Html.component({
             : "all";
 
       const selected = day.groups.find((group) => group.id === tab);
-      const ordered = agendaOrder(day);
+      const agenda = resolveDay(day);
+
+      if (!agenda.ok)
+        return h.div
+          .class("agenda")
+          .children(bar(), h.p.class("error").attr("role", "alert").children(agenda.problems.join(" ")));
 
       // One shared order for steps and serving lines, so UP NEXT is never a step that waits on a later row.
-      const items = agendaLines(day, selected?.id);
+      const items = agendaLines(agenda, selected?.id);
       const list = items.flatMap((item) => ("step" in item ? [item.step] : []));
       const next = list.find((step) => !step.done);
       const prep = prepOf(day);
       const prepDone = prep.filter((task) => task.done).length;
-      const prepOpen = model.prepOpen ?? (prepDone < prep.length && !ordered.some((step) => step.done));
+
+      const prepOpen =
+        model.prepOpen ?? (prepDone < prep.length && !agenda.steps.some(({ step }) => step.done));
 
       const act = (taskId: string, close: boolean) => ({
         taskId,
@@ -658,7 +665,7 @@ const Agenda = Html.component({
       const stepRow = (step: StepTask) => [
         // Prep this step needs and nobody has done yet comes forward as the same task, never a copy.
         ...(step === next
-          ? blockersOf(day, step)
+          ? blockersOf(agenda, step)
               .filter((task) => task.kind === "prep")
               .map((task) => row(task, h.div.class("agenda-time").children("Prep first"), { forward: true }))
           : []),
@@ -707,6 +714,7 @@ const Agenda = Html.component({
         dialog?.kind === "step" ? day.tasks.find((task) => task.id === dialog.taskId) : undefined;
 
       const openedTimer = opened && timerOf.get(opened.id);
+      const blockers = opened?.kind === "step" ? blockersOf(agenda, opened) : [];
       const serving = dialog?.kind === "serve" ? day.groups.find((g) => g.id === dialog.groupId) : undefined;
       const error = model.error || cooking.error;
 
@@ -908,14 +916,10 @@ const Agenda = Html.component({
                   h.ul
                     .class("agenda-quantities")
                     .children(opened.quantities.map((line, index) => h.li.key(String(index)).children(line))),
-                opened.kind === "step" &&
-                  blockersOf(day, opened).length > 0 &&
-                  h.p.class("agenda-step-needs").children(
-                    "Still to do first: ",
-                    blockersOf(day, opened)
-                      .map((task) => task.title)
-                      .join(", "),
-                  ),
+                blockers.length > 0 &&
+                  h.p
+                    .class("agenda-step-needs")
+                    .children("Still to do first: ", blockers.map((task) => task.title).join(", ")),
                 meals.find((meal) => meal.id === opened.mealId)?.note.trim() &&
                   h.p
                     .class("agenda-step-note")

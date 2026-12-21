@@ -13,6 +13,7 @@ import {
   overviewOf,
   planDay,
   progressProblems,
+  resolveDay,
   scheduleFlags,
   stepsOf,
   type CookingAction,
@@ -22,7 +23,7 @@ import {
   type CookingEventType,
 } from "./cooking-contract";
 import { DateSchema, type CalendarDate } from "./domain";
-import { Conflict, database, decodeStored, NotFound, ValidationError } from "./storage";
+import { Conflict, database, decodeStored, NotFound, StoredDataError, ValidationError } from "./storage";
 
 const DayRow = Schema.Struct({
   id: Schema.String,
@@ -132,16 +133,14 @@ const decodeSeen = decodeStored(Schema.Array(Schema.Struct({ requestKey: Schema.
  * Keeps the request ID of a write that found its goal already true. It changed nothing and has no event, but
  * its ID is spent all the same: a resend is answered again, and another change under that ID is refused.
  */
-const settle = (db: D1Database, dayId: string, request: Sent, now: number) =>
-  database(() =>
-    db
-      .prepare(
-        `INSERT OR IGNORE INTO cooking_settled_requests(request_id,request_key,day_id,settled_at)
-         SELECT ?1,?2,?3,?4 WHERE NOT EXISTS (SELECT 1 FROM cooking_events WHERE request_id=?1)`,
-      )
-      .bind(request.id, request.key, dayId, now)
-      .run(),
-  );
+const settleStatement = (db: D1Database, day: CookingDay, request: Sent, now: number) =>
+  db
+    .prepare(
+      `INSERT OR IGNORE INTO cooking_settled_requests(request_id,request_key,day_id,settled_at)
+       SELECT ?1,?2,id,?3 FROM cooking_days WHERE id=?4 AND revision=?5
+         AND NOT EXISTS (SELECT 1 FROM cooking_events WHERE request_id=?1)`,
+    )
+    .bind(request.id, request.key, now, day.id, day.revision);
 
 type Change = {
   readonly dayId: string;
@@ -285,7 +284,12 @@ const reused = () =>
  * The saved day and the meals it draws on. With `request`, also whether that write already applied; the same
  * request ID on a different change is refused, never answered as if it had applied.
  */
-const read = Effect.fn("cooking.read")(function* (db: D1Database, date: CalendarDate, request?: Sent) {
+const read = Effect.fn("cooking.read")(function* (
+  db: D1Database,
+  date: CalendarDate,
+  request?: Sent,
+  asOfTime?: number,
+) {
   const [dayRows, taskRows, timerRows, mealRows, seen] = yield* database(() =>
     db.batch([
       db
@@ -332,7 +336,7 @@ const read = Effect.fn("cooking.read")(function* (db: D1Database, date: Calendar
   if (earlier && earlier.requestKey !== request?.key) return yield* reused();
   const replayed = earlier !== undefined;
 
-  if (!row) return { day: null, meals, replayed };
+  if (!row) return { agenda: null, meals, replayed };
 
   const timers = yield* decodeTimerRows(timerRows.results);
   const tasks = yield* decodeTaskRows(taskRows.results);
@@ -367,7 +371,11 @@ const read = Effect.fn("cooking.read")(function* (db: D1Database, date: Calendar
     })),
   });
 
-  return { day, meals, replayed };
+  const agenda = resolveDay(asOfTime === undefined || replayed ? day : asOf(day, asOfTime));
+
+  if (!agenda.ok) return yield* new StoredDataError({ cause: agenda.problems });
+
+  return { agenda, meals, replayed };
 });
 
 /**
@@ -375,7 +383,7 @@ const read = Effect.fn("cooking.read")(function* (db: D1Database, date: Calendar
  * nothing: a caller that wants timers past their deadline ended runs `expireCookingTimers` first.
  */
 export const getCookingDay = Effect.fn("cooking.getDay")(function* (db: D1Database, date: CalendarDate) {
-  return (yield* read(db, date)).day;
+  return (yield* read(db, date)).agenda?.day ?? null;
 });
 
 const refuse = (problems: readonly string[]) => new ValidationError({ message: problems.join(" ") });
@@ -429,8 +437,8 @@ export const proposeCookingDay = Effect.fn("cooking.propose")(function* (
     | { readonly adjustments: readonly CookingAdjustment[]; readonly draft?: undefined },
   now = Date.now(),
 ) {
-  const { day: saved, meals } = yield* read(db, date);
-  const day = saved && asOf(saved, now);
+  const { agenda, meals } = yield* read(db, date, undefined, now);
+  const day = agenda?.day;
 
   const revisions = {
     expectedRevision: day?.revision ?? null,
@@ -484,9 +492,9 @@ export const proposeCookingDay = Effect.fn("cooking.propose")(function* (
     };
   }
 
-  if (!day) return yield* missingDay();
+  if (!agenda) return yield* missingDay();
 
-  const adjusted = adjustDay(day, input.adjustments, now);
+  const adjusted = adjustDay(agenda, input.adjustments, now);
 
   if (!adjusted.ok) return invalid(adjusted.problems);
 
@@ -494,7 +502,7 @@ export const proposeCookingDay = Effect.fn("cooking.propose")(function* (
     valid: true as const,
     date,
     ...revisions,
-    timeZone: day.timeZone,
+    timeZone: adjusted.day.timeZone,
     groups: adjusted.day.groups.map((group) => ({ ...group, serveAtLocal: clock(group.serveAt) })),
     schedule: stepsOf(adjusted.day).map((task) => ({
       taskId: task.id,
@@ -504,7 +512,7 @@ export const proposeCookingDay = Effect.fn("cooking.propose")(function* (
     })),
     changedTaskIds: adjusted.changed,
     assumptions: [
-      `Clock times are in ${day.timeZone}.`,
+      `Clock times are in ${adjusted.day.timeZone}.`,
       "Checked steps, steps with a timer, other serving times and prep keep their place.",
     ],
     conflicts: scheduleFlags(stepsOf(adjusted.day)),
@@ -514,7 +522,7 @@ export const proposeCookingDay = Effect.fn("cooking.propose")(function* (
 const settled = Effect.fn("cooking.settled")(function* (db: D1Database, date: CalendarDate, request: Sent) {
   const after = yield* read(db, date, request);
 
-  return after.replayed && after.day ? after.day : undefined;
+  return after.replayed ? after.agenda?.day : undefined;
 });
 
 /**
@@ -540,7 +548,8 @@ export const applyCookingDay = Effect.fn("cooking.apply")(function* (
     JSON.stringify(["apply", date, input.expectedRevision, spelled(input.draft)]),
   );
 
-  const { day, meals, replayed } = yield* read(db, date, request);
+  const { agenda, meals, replayed } = yield* read(db, date, request);
+  const day = agenda?.day;
 
   if (replayed && day) return { day };
 
@@ -647,12 +656,13 @@ export const adjustCookingDay = Effect.fn("cooking.adjust")(function* (
 
   // No timer is ended first: that would change the revision the caller was just given. The move is judged
   // against the day as the clock shows it, as a proposal is.
-  const { day: stored, replayed } = yield* read(db, date, request);
+  const { agenda, replayed } = yield* read(db, date, request, now);
 
-  if (!stored) return yield* missingDay();
+  if (!agenda) return yield* missingDay();
 
-  if (replayed) return { day: stored };
-  const day = asOf(stored, now);
+  const { day } = agenda;
+
+  if (replayed) return { day };
 
   const adjustments = yield* Schema.decodeEffect(CookingAdjustmentsSchema)(input.adjustments).pipe(
     Effect.mapError(() => refuse(["Choose a serving time or step time within the day."])),
@@ -660,7 +670,7 @@ export const adjustCookingDay = Effect.fn("cooking.adjust")(function* (
 
   if (day.revision !== input.expectedRevision) return yield* changedAgenda();
 
-  const adjusted = adjustDay(day, adjustments, now);
+  const adjusted = adjustDay(agenda, adjustments, now);
 
   if (!adjusted.ok) return yield* refuse([...adjusted.problems, "Nothing was changed."]);
 
@@ -738,9 +748,11 @@ export const updateCookingTask = Effect.fn("cooking.updateTask")(function* (
 
   // A concurrent change can void the state a guard was written against; read again and decide afresh.
   for (let attempt = 0; attempt < 3; attempt++) {
-    const { day, replayed } = yield* read(db, date, request);
+    const { agenda, replayed } = yield* read(db, date, request);
 
-    if (!day) return yield* missingDay();
+    if (!agenda) return yield* missingDay();
+
+    const { day } = agenda;
 
     if (replayed) return { day };
 
@@ -760,14 +772,15 @@ export const updateCookingTask = Effect.fn("cooking.updateTask")(function* (
 
     let statements: readonly D1PreparedStatement[];
 
-    if (action.type === "complete" || action.type === "uncheck") {
+    if (
+      (action.type === "complete" && task.done) ||
+      (action.type === "uncheck" && !task.done) ||
+      (action.type === "startTimer" && task.kind === "step" && task.timer)
+    ) {
+      // Like an event, a no-op must still be true at commit and own the receipt we read back.
+      statements = [settleStatement(db, day, request, now)];
+    } else if (action.type === "complete" || action.type === "uncheck") {
       const done = action.type === "complete";
-
-      if (task.done === done) {
-        yield* settle(db, day.id, request, now);
-
-        return { day };
-      }
 
       statements = changeStatements(
         db,
@@ -784,7 +797,7 @@ export const updateCookingTask = Effect.fn("cooking.updateTask")(function* (
         return yield* refuse(["Only a timed step can be delayed. Nothing was changed."]);
 
       const adjusted = adjustDay(
-        day,
+        agenda,
         [{ kind: "step", taskId, startAt: Math.min(1439, task.startAt + action.minutes) }],
         now,
       );
@@ -798,12 +811,6 @@ export const updateCookingTask = Effect.fn("cooking.updateTask")(function* (
       const timer = task.timer;
 
       if (action.type === "startTimer") {
-        if (timer) {
-          yield* settle(db, day.id, request, now);
-
-          return { day };
-        }
-
         const minutes = action.minutes ?? task.timerMinutes;
 
         if (!minutes)
@@ -815,9 +822,11 @@ export const updateCookingTask = Effect.fn("cooking.updateTask")(function* (
           db,
           { ...base, type: "timer.started", timerId: requestId, timerVersion: 1, endsAt },
           {
-            sql: `EXISTS (SELECT 1 FROM cooking_tasks WHERE day_id=d.id AND id=?) AND NOT EXISTS (
+            sql: `EXISTS (SELECT 1 FROM cooking_tasks WHERE day_id=d.id AND id=?
+                    AND json_extract(plan,'$.kind')='step'
+                    AND coalesce(?,json_extract(plan,'$.timerMinutes'))=?) AND NOT EXISTS (
                     SELECT 1 FROM cooking_timers WHERE day_id=d.id AND task_id=? AND status IN ('running','ended'))`,
-            binds: [taskId, taskId],
+            binds: [taskId, action.minutes ?? null, minutes, taskId],
           },
           (freshSql, id) => [
             db
@@ -841,8 +850,10 @@ export const updateCookingTask = Effect.fn("cooking.updateTask")(function* (
           });
 
         const guard = {
-          sql: "EXISTS (SELECT 1 FROM cooking_timers WHERE id=? AND version=? AND status=?)",
-          binds: [timer.id, timer.version, timer.status],
+          sql: `EXISTS (SELECT 1 FROM cooking_timers t JOIN cooking_tasks s ON s.day_id=t.day_id AND s.id=t.task_id
+                 WHERE t.day_id=d.id AND t.task_id=? AND json_extract(s.plan,'$.kind')='step'
+                   AND t.id=? AND t.version=? AND t.status=?)`,
+          binds: [taskId, timer.id, timer.version, timer.status],
         };
 
         if (action.type === "extendTimer") {
@@ -912,15 +923,15 @@ export const describeCookingDay = Effect.fn("cooking.describe")(function* (
   date: CalendarDate,
   now = Date.now(),
 ) {
-  const saved = yield* getCookingDay(db, date);
+  const { agenda } = yield* read(db, date, undefined, now);
 
-  if (!saved) return { day: null, overview: null };
-  const day = asOf(saved, now);
+  if (!agenda) return { day: null, overview: null };
+  const { day } = agenda;
 
   return {
     day,
     overview: {
-      ...overviewOf(day, now),
+      ...overviewOf(agenda, now),
       localDate: day.date,
       minutesIntoDay: Math.floor(localMinute(now, day.date, day.timeZone)),
     },
