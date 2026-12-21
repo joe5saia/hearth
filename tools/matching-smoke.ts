@@ -245,7 +245,11 @@ try {
   await request(`groceries/${products[1].id}`, "DELETE");
   browser("click", ".ingredient-list li:first-child .ingredient-suggestions button:first-of-type");
   browser("wait", ".recipe-detail [role=alert]");
-  check("document.querySelectorAll('.ingredient-suggestions button').length === 3 && document.querySelector('.recipe-detail [role=alert]').textContent.includes('no longer exists')", "failed selection retains suggestions and explains the error");
+  // The failed write and the refresh that removes the deleted product can render separately.
+  browser("wait", "--fn", "document.querySelectorAll('.ingredient-suggestions button').length === 2");
+  check("document.querySelector('.recipe-detail [role=alert]').textContent.includes('no longer exists')", "failed selection explains the missing grocery");
+  assert.deepEqual(JSON.parse(browser("eval", "Array.from(document.querySelectorAll('.ingredient-suggestions button span'), span => span.firstChild.textContent)")),
+    [products[0].name, products[2].name], "Only the two surviving suggestions remain available after refresh.");
   assert.equal((await household()).recipes[0].ingredients[0].groceryItemId, undefined);
   capture("matching-suggestions-error");
   await request("groceries", "PUT", products[1]);

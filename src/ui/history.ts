@@ -3,7 +3,7 @@ import { Command, Router } from "effect/ui";
 import type { Route } from "../navigation";
 import { destination, readRoute, routeHash } from "../navigation";
 import { LocationState, Routes, type Modal } from "./State";
-import type { Commands, Next } from "./model";
+import { type Commands, type Next, saving } from "./model";
 import { resolveModal } from "./resolve";
 
 /** Fields that belong only to the top dialog. */
@@ -142,6 +142,7 @@ export function openInitial(m: Next, commands: Commands) {
 /** Change dialogs without serializing transient feedback or unsaved meal previews. */
 export function open(m: Next, commands: Commands, modal: Modal | null) {
   const previous = m.modal;
+  m.editorGeneration++;
   m.conflictPath = "";
   m.error = "";
   m.modal = modal;
@@ -203,7 +204,8 @@ export function open(m: Next, commands: Commands, modal: Modal | null) {
 export function close(m: Next, commands: Commands) {
   const modal = m.modal;
 
-  if (!modal || (m.busy && ["shopping-lists", "shopping-recipes", "grocery"].includes(modal.kind))) return;
+  if (!modal || (saving(m).busy && ["shopping-lists", "shopping-recipes", "grocery"].includes(modal.kind)))
+    return;
 
   if (["feedback", "chatgpt", "import", "collections"].includes(modal.kind)) refocus(m, "options");
   open(

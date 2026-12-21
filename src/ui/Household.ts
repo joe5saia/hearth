@@ -14,20 +14,8 @@ import {
 } from "../domain";
 import { ShoppingAdditionResultSchema } from "../household-api";
 import { applyShoppingEdit } from "./Optimistic";
-import { Action, LocationState, ShoppingEdit } from "./State";
+import { Action, LocationState, OperationId, ShoppingEdit } from "./State";
 import { listName } from "./lists/format";
-
-const id = Schema.TemplateLiteral([
-  Schema.String,
-  "-",
-  Schema.String,
-  "-",
-  Schema.String,
-  "-",
-  Schema.String,
-  "-",
-  Schema.String,
-]);
 
 /** Shopping taps that become an optimistic edit before they are written. */
 const ShoppingAction = Schema.Union([
@@ -71,7 +59,10 @@ export const Change = Schema.Union([ShoppingAction, Mutation]).pipe(Schema.toTag
 export const isShoppingAction = Change.isAnyOf(ShoppingAction.discriminants);
 
 const queued = {
+  operationId: OperationId,
+  sequence: Schema.Number,
   entry: Schema.Number,
+  editorGeneration: Schema.Number,
   depth: Schema.Number,
   started: Schema.Number,
 };
@@ -91,17 +82,28 @@ export const Job = Schema.Union([
 ]);
 
 const receipt = Schema.Struct({
-  operationId: id,
+  operationId: OperationId,
   path: Schema.String,
   close: Schema.Boolean,
   toast: Schema.String,
   dequeued: Schema.Number,
   written: Schema.Number,
-  acknowledged: Schema.Boolean,
+  outcome: Schema.Literals(["accepted", "rejected", "unknown"]),
   status: Schema.optional(Schema.Number),
   error: Schema.String,
   report: Schema.optional(MatchReportSchema),
   additions: Schema.optional(ShoppingAdditionResultSchema),
+});
+
+/** A receipt stays with its job only while a fresh household is still due. */
+export const Pending = Schema.Struct({ job: Job, receipt: Schema.optionalKey(receipt) });
+
+/** A draft replacement belongs to the editor that requested it, even across navigation. */
+export const Recovery = Schema.Struct({
+  operationId: OperationId,
+  entry: Schema.Number,
+  editorGeneration: Schema.Number,
+  id: Schema.optional(Schema.String),
 });
 
 /** Only the provider accepts I/O completions and browser notifications. */
@@ -111,7 +113,7 @@ export const Message = UiSchema.TaggedEnum({
   LoadFailed: { error: Schema.String },
   Refreshed: {
     resume: Schema.optionalKey(Schema.Boolean),
-    recovery: Schema.optionalKey(Schema.Struct({ entry: Schema.Number, id: Schema.optional(Schema.String) })),
+    recovery: Schema.optionalKey(Recovery),
   },
   Written: { receipt },
   Visited: {
@@ -137,26 +139,24 @@ export const emptyHousehold: typeof HouseholdSchema.Type = {
   shoppingOrder: { aisles: [], items: [] },
 };
 
-/**
- * What pages show: the cached household, or, when a reread failed, the last copy with the shopping edits that the
- * server accepted or hasn't answered yet, since the cache drops its patches on a failed read.
- */
+const Snapshot = Schema.Struct({ data: HouseholdSchema, through: Schema.Number });
+
+/** Project the queue in issue order over the last read, including after a failed or older refresh. */
 export function householdView(
-  result: AsyncResult.AsyncResult<typeof HouseholdSchema.Type, unknown>,
-  unconfirmed: ReadonlyArray<typeof ShoppingEdit.Type>,
+  result: AsyncResult.AsyncResult<typeof Snapshot.Type, unknown>,
+  pending: ReadonlyArray<typeof Pending.Type>,
 ) {
-  if (AsyncResult.isFailure(result) && Option.isSome(result.previousSuccess)) {
-    const last = result.previousSuccess.value.value;
+  const snapshot = Option.getOrUndefined(AsyncResult.value(result));
 
-    const shopping = unconfirmed.reduce(applyShoppingEdit, {
-      shoppingOrder: last.shoppingOrder,
-      shoppingItems: last.shoppingItems,
-    });
+  if (!snapshot) return emptyHousehold;
+  const { data, through } = snapshot;
+  let shopping: Pick<typeof data, "shoppingOrder" | "shoppingItems"> = data;
 
-    return { ...last, ...shopping };
+  for (const { job } of pending) {
+    if (job.sequence > through && "edit" in job) shopping = applyShoppingEdit(shopping, job.edit);
   }
 
-  return AsyncResult.getOrElse(result, () => emptyHousehold);
+  return shopping === data ? data : { ...data, ...shopping };
 }
 
 /** The words shown when the household can't be read. */
@@ -166,13 +166,14 @@ export const loadError = (failure: ApiError | ApiUnavailable | undefined) =>
     : "Household data couldn’t be loaded. Refresh to try loading it again.";
 
 /**
- * The operation ID of the last write, so the read it triggers repeats it and telemetry links the two. One cell
- * backs both the household query and the writes.
+ * Writes execute serially. Capture the last answered sequence when a GET starts, not when it returns.
+ * Only the first read after a write reuses its telemetry ID; every later read still covers that sequence.
  */
-export class LastWrite extends Context.Service<LastWrite, { operationId: string | undefined }>()(
-  "Hearth/LastWrite",
-) {
-  static readonly layer = Layer.sync(LastWrite, () => ({ operationId: undefined }));
+export class LastWrite extends Context.Service<
+  LastWrite,
+  { operationId: string | undefined; through: number }
+>()("Hearth/LastWrite") {
+  static readonly layer = Layer.sync(LastWrite, () => ({ operationId: undefined, through: 0 }));
 }
 
 /**
@@ -180,7 +181,7 @@ export class LastWrite extends Context.Service<LastWrite, { operationId: string 
  * invalidates it, so an open editor never sees a background read replace its base.
  */
 export class HouseholdQuery extends Query.Service<HouseholdQuery>()("Hearth/Household", {
-  success: HouseholdSchema,
+  success: Snapshot,
   error: Schema.Union([ApiError, ApiUnavailable]),
   staleTime: "Infinity",
 }) {
@@ -196,6 +197,7 @@ export class HouseholdQuery extends Query.Service<HouseholdQuery>()("Hearth/Hous
           initial = false;
           const started = performance.now();
           const operationId = last.operationId ?? crypto.randomUUID();
+          const through = last.through;
           last.operationId = undefined;
 
           // The raw response, so download and decode time are measured separately.
@@ -250,7 +252,7 @@ export class HouseholdQuery extends Query.Service<HouseholdQuery>()("Hearth/Hous
             ),
           );
 
-          return data;
+          return { data, through };
         });
     }),
   );
@@ -522,17 +524,9 @@ export class Write extends Command.Service<Write>()("Hearth/Write", {
   success: Message,
   error: WriteRejected,
   mode: "queue",
-  // A shopping tap shows at once. Its patch holds back the refetch until the burst ends, then one read replaces
-  // it with the server's copy. A rejection that needs no reread fails the run and drops the patch at once.
-  optimistic: ({ job }) =>
-    "edit" in job
-      ? [
-          HouseholdQuery.patch({}, (household) => ({
-            ...household,
-            ...applyShoppingEdit(household, job.edit),
-          })),
-        ]
-      : [],
+  // A live patch defers refetch until the burst ends. Keep the snapshot authoritative: householdView
+  // applies the edits once, even when the cache drops its patches after a failed read.
+  optimistic: ({ job }) => ("edit" in job ? [HouseholdQuery.patch({}, (snapshot) => snapshot)] : []),
   invalidates: () => [HouseholdQuery],
 }) {
   /** Sends field-level edits or the original editor revision through the household adapter. */
@@ -544,7 +538,7 @@ export class Write extends Command.Service<Write>()("Hearth/Write", {
       return ({ job }: { readonly job: typeof Job.Type }) =>
         Effect.gen(function* () {
           const { path, call, close, toast } = requestFor(job);
-          const operationId = crypto.randomUUID();
+          const { operationId } = job;
           const start = { path, close, toast, operationId, dequeued: performance.now() };
 
           // A conflict, a vanished record or a rejected item edit is answered from the household it changed.
@@ -554,7 +548,12 @@ export class Write extends Command.Service<Write>()("Hearth/Write", {
           return yield* explained(call(client), { operationId }).pipe(
             // Set once the server has answered and before the run ends, so only the refetch it invalidates
             // repeats it.
-            Effect.ensuring(Effect.sync(() => (last.operationId = operationId))),
+            Effect.ensuring(
+              Effect.sync(() => {
+                last.operationId = operationId;
+                last.through = job.sequence;
+              }),
+            ),
             Effect.matchEffect({
               onSuccess: (feedback) =>
                 Effect.succeed(
@@ -562,7 +561,7 @@ export class Write extends Command.Service<Write>()("Hearth/Write", {
                     receipt: {
                       ...start,
                       ...feedback,
-                      acknowledged: true,
+                      outcome: "accepted",
                       written: performance.now(),
                       error: "",
                     },
@@ -570,10 +569,11 @@ export class Write extends Command.Service<Write>()("Hearth/Write", {
                 ),
               onFailure: (failure) => {
                 const status = failure._tag === "ApiError" ? failure.status : undefined;
+                const uncertain = status === undefined || status < 400 || status >= 500 || status === 408;
 
-                const rejected = {
+                const rejected: typeof receipt.Type = {
                   ...start,
-                  acknowledged: false,
+                  outcome: uncertain ? "unknown" : "rejected",
                   written: performance.now(),
                   status,
                   error:
@@ -584,7 +584,7 @@ export class Write extends Command.Service<Write>()("Hearth/Write", {
                         : "Your change couldn’t be confirmed. Refresh to check the current household before making it again.",
                 };
 
-                return rereads(status)
+                return uncertain || rereads(status)
                   ? Effect.succeed(Message.Written({ receipt: rejected }))
                   : Effect.fail(new WriteRejected({ receipt: rejected }));
               },
@@ -602,12 +602,12 @@ export const RecordSave = Command.make(
   ({ job, receipt: r, refreshFailed }) =>
     Effect.sync(() => {
       const common = {
-        acknowledged: r.acknowledged,
+        acknowledged: r.outcome === "accepted",
         durationMs: performance.now() - job.started,
         relatedOperationId: r.operationId,
       };
 
-      const outcome = !r.acknowledged ? "error" : refreshFailed ? "saved_refresh_failed" : "success";
+      const outcome = !common.acknowledged ? "error" : refreshFailed ? "saved_refresh_failed" : "success";
 
       if ("edit" in job)
         browserEvent("browser_shopping_save", {
@@ -617,7 +617,7 @@ export const RecordSave = Command.make(
           queueDepth: job.depth,
           queueMs: r.dequeued - job.started,
           writeMs: r.written - r.dequeued,
-          refreshMs: r.acknowledged ? performance.now() - r.written : 0,
+          refreshMs: common.acknowledged ? performance.now() - r.written : 0,
         });
       else browserEvent("browser_mutation", { ...common, outcome, operation: browserOperation(r.path) });
     }),

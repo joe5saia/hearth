@@ -3,7 +3,7 @@ import { Component, Mount, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { dateKey, DateSchema, ShoppingListSchema, type ShoppingList } from "../../domain";
 import { icon } from "../../icons";
-import { Action, type Builder, currentList, State } from "../State";
+import { Action, type Builder, currentList, OperationId, State } from "../State";
 import { DismissDisclosure } from "../Disclosure";
 import { listName, textRuns } from "./format";
 
@@ -56,25 +56,33 @@ const Switcher = Html.component({
   restore: false,
   model: Schema.Struct({
     date: Schema.String,
-    pending: Schema.Boolean,
+    pending: Schema.NullOr(OperationId),
     sequence: Schema.Number,
     focus: Schema.Boolean,
   }),
 }).make({
-  init: () => ({ date: dateKey(new Date()), pending: false, sequence: 0, focus: false }),
+  init: () => ({ date: dateKey(new Date()), pending: null, sequence: 0, focus: false }),
   onPropsChange: ({ result }, previous) =>
-    result?.action === "SubmittedList" && result.sequence !== previous.result?.sequence
+    result?.action === "SubmittedList" && result.operationId !== previous.result?.operationId
       ? Switch.Completed({ ok: result.ok })
       : undefined,
   update: {
     Chose: ($, { action }) => $.evolve({ sequence: (n) => n + 1, focus: true }).emit(action),
     ChangedDate: ($, { date }) => $.evolve({ date }),
-    Submitted: ($, { id }) =>
-      $.evolve({ pending: true }).emit(Action.SubmittedList({ list: { id, date: $.model.date, label: "" } })),
-    Completed: ($, { ok }) =>
-      $.model.pending && ok
-        ? $.evolve({ pending: false, sequence: (n) => n + 1, focus: false, date: dateKey(new Date()) })
-        : $.evolve({ pending: false }),
+    Submitted: ($, { id }) => {
+      const operationId = crypto.randomUUID();
+
+      return $.evolve({ pending: operationId }).emit(
+        Action.SubmittedList({ operationId, list: { id, date: $.model.date, label: "" } }),
+      );
+    },
+    Completed: ($, { ok }) => {
+      if ($.model.pending !== $.props.result?.operationId) return $.model;
+
+      return ok
+        ? $.evolve({ pending: null, sequence: (n) => n + 1, focus: false, date: dateKey(new Date()) })
+        : $.evolve({ pending: null });
+    },
   },
   view: (h, { date, sequence, focus }) => {
     const { data, current, busy } = h.props;
@@ -164,7 +172,7 @@ const Lists = UiSchema.TaggedEnum({
   RequestedDelete: {},
   ChangedDraft: { editing: Schema.Boolean, field: Schema.Literals(["date", "label"]), value: Schema.String },
   Requested: { action: Action },
-  Completed: { action: Schema.Literals(["SubmittedList", "DeletedList"]), ok: Schema.Boolean },
+  Completed: {},
 });
 
 const Manager = Html.component({
@@ -176,15 +184,15 @@ const Manager = Html.component({
   model: Schema.Struct({
     create: Draft,
     edit: Schema.NullOr(Schema.Struct({ list: ShoppingListSchema, draft: Draft, deleting: Schema.Boolean })),
-    creating: Schema.Boolean,
+    pending: Schema.NullOr(Schema.Struct({ operationId: OperationId, creating: Schema.Boolean })),
   }),
 }).make({
-  init: () => ({ create: { date: dateKey(new Date()), label: "" }, edit: null, creating: false }),
+  init: () => ({ create: { date: dateKey(new Date()), label: "" }, edit: null, pending: null }),
   onPropsChange: ({ result }, previous) =>
     result &&
-    result.sequence !== previous.result?.sequence &&
+    result.operationId !== previous.result?.operationId &&
     (result.action === "SubmittedList" || result.action === "DeletedList")
-      ? Lists.Completed({ action: result.action, ok: result.ok })
+      ? Lists.Completed()
       : undefined,
   update: {
     StartedEdit: ($, { list }) =>
@@ -195,14 +203,24 @@ const Manager = Html.component({
       editing
         ? $.evolve({ edit: (edit) => edit && { ...edit, draft: { ...edit.draft, [field]: value } } })
         : $.evolve({ create: (draft) => ({ ...draft, [field]: value }) }),
-    Requested: ($, { action }) =>
-      $.evolve({ creating: action._tag === "SubmittedList" && !action.list.revision }).emit(action),
-    Completed: ($, { action, ok }) =>
-      !ok
-        ? $.evolve({ creating: false })
-        : action === "SubmittedList" && $.model.creating
-          ? $.evolve({ creating: false, create: { date: dateKey(new Date()), label: "" } })
-          : $.evolve({ edit: null }),
+    Requested: ($, { action }) => {
+      if (action._tag !== "SubmittedList" && action._tag !== "DeletedList") return $.emit(action);
+      const creating = action._tag === "SubmittedList" && !action.list.revision;
+
+      return $.evolve({ pending: { operationId: action.operationId, creating } }).emit(action);
+    },
+    Completed: ($) => {
+      const { pending } = $.model;
+      const { result } = $.props;
+
+      if (!pending || pending.operationId !== result?.operationId) return $.model;
+
+      if (!result.ok) return $.evolve({ pending: null });
+
+      return pending.creating
+        ? $.evolve({ pending: null, create: { date: dateKey(new Date()), label: "" } })
+        : $.evolve({ pending: null, edit: null });
+    },
   },
   view: (h, { create, edit }) => {
     const {
@@ -226,6 +244,7 @@ const Manager = Html.component({
             ? undefined
             : Lists.Requested({
                 action: Action.SubmittedList({
+                  operationId: crypto.randomUUID(),
                   list: { ...(list ?? { id: crypto.randomUUID() }), date: draft.date, label },
                 }),
               }),
@@ -302,7 +321,11 @@ const Manager = Html.component({
                       .attr("type", "button")
                       .class("danger")
                       .disabled(busy)
-                      .on("click", Lists.Requested({ action: Action.DeletedList({ list }) }))
+                      .on("click", () =>
+                        Lists.Requested({
+                          action: Action.DeletedList({ list, operationId: crypto.randomUUID() }),
+                        }),
+                      )
                       .children("Delete list"),
                     h.button
                       .attr("type", "button")

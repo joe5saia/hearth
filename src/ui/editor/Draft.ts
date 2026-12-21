@@ -281,7 +281,12 @@ export const update = Editor.update(($, message) => {
       const { result } = $.props;
       const product = $.reads.product;
 
-      if (!product || !result?.ok || (result.grocery && result.grocery.id !== product.item.id))
+      if (
+        !product ||
+        !result?.ok ||
+        product.pending !== result.operationId ||
+        result.grocery?.id !== product.item.id
+      )
         return $.model;
       const { index, item } = product;
 

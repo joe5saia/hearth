@@ -10,7 +10,7 @@ import { failed, loaded, openList, refresh, refreshed, save, written } from "./S
 import { type Action, currentList, LocationState, State } from "./State";
 import { Capture } from "./feedback";
 import { base, close, go, open, restore } from "./history";
-import { type Commands, Model, type Next } from "./model";
+import { type Commands, Model, type Next, saving, shared } from "./model";
 import { resolveModal } from "./resolve";
 
 /** Wraps the page event for delivery to the provider, keeping internal responses private. */
@@ -84,11 +84,14 @@ function act(m: Next, commands: Commands, a: Action) {
       return openList(m, commands, a.id);
     case "RecoveredGrocery":
     case "Recovered":
-      m.busy = true;
+      m.recovery = {
+        operationId: a._tag === "RecoveredGrocery" ? a.operationId : crypto.randomUUID(),
+        entry: m.entry,
+        editorGeneration: m.editorGeneration,
+        id: a._tag === "RecoveredGrocery" ? a.id : undefined,
+      };
 
-      return refresh(commands, {
-        recovery: { entry: m.entry, id: a._tag === "RecoveredGrocery" ? a.id : undefined },
-      });
+      return refresh(commands, { recovery: m.recovery });
     default:
       return save(m, commands, a);
   }
@@ -150,7 +153,7 @@ export const Hearth = Component.define({
             : undefined,
     },
   },
-  shares: { value: ({ model }): Omit<State, "data"> => model, receives: ["Dispatched", "DismissedNotice"] },
+  shares: { value: ({ model }) => shared(model), receives: ["Dispatched", "DismissedNotice"] },
 }).make({
   init: ($) =>
     $.set({
@@ -162,7 +165,8 @@ export const Hearth = Component.define({
       resuming: false,
       pending: [],
       loaded: false,
-      busy: false,
+      issued: 0,
+      recovery: null,
       modal: null,
       editorGeneration: 0,
       conflictPath: "",
@@ -170,8 +174,7 @@ export const Hearth = Component.define({
       toast: "",
       undo: null,
       extra: "",
-      shoppingPending: 0,
-      unconfirmed: [],
+      inlineResult: null,
       debouncedBuilderSearch: "",
       jump: null,
       focus: null,
@@ -179,16 +182,23 @@ export const Hearth = Component.define({
     }).run(Measure.make({ route: $.props.route, phase: "loading" }).pipe(Command.asNoop)),
   update: ($, message) => {
     const household = $.queries.household;
-    const m: Next = { ...$.model, data: householdView(household, $.model.unconfirmed) };
+    // Taps act on what the person sees. Reconciliation must never mistake another optimistic tap for evidence.
+    const snapshot = Option.getOrUndefined(AsyncResult.value(household));
+
+    const data =
+      message._tag === "Dispatched" || !snapshot ? householdView(household, $.model.pending) : snapshot.data;
+
+    const m: Next = { ...$.model, data };
     const commands: Commands = [];
     const current = AsyncResult.isSuccess(household) && !household.waiting;
+    const through = snapshot?.through ?? 0;
 
     switch (message._tag) {
       case "Dispatched":
         act(m, commands, message.action);
         break;
       case "Loaded":
-        loaded(m, commands);
+        loaded(m, commands, through);
         break;
       case "LoadFailed":
         failed(m, message.error);
@@ -197,7 +207,7 @@ export const Hearth = Component.define({
         refreshed(m, message, current);
         break;
       case "Written":
-        written(m, commands, message.receipt, !current);
+        written(m, commands, message.receipt, through);
         break;
       case "Visited": {
         const { route, index, action } = message;
@@ -245,7 +255,7 @@ export const Hearth = Component.define({
         ? "initial"
         : message._tag === "Loaded"
           ? "refresh"
-          : m.shoppingPending > prior.shoppingPending
+          : saving(m).shoppingPending > saving(prior).shoppingPending
             ? "shopping-edit"
             : "navigation";
 
@@ -265,7 +275,7 @@ export const Hearth = Component.define({
   },
   subscriptions: ({ model: m }) => [
     historyChanges,
-    m.shoppingPending > 0 && guard,
+    saving(m).shoppingPending > 0 && guard,
     HtmlSubscription.onMediaQuery(mobileViewport, (mobileLayout) => Message.Resized({ mobileLayout })),
     // Refresh on each focus or resume signal, even when the browser reports the same visible/online state.
     Subscription.make(

@@ -209,7 +209,7 @@ const Shell = Html.component({
     // The cached household, with any shopping taps still on their way already applied.
     const state: State = {
       ...h.reads.hearth,
-      data: householdView(h.queries.household, h.reads.hearth.unconfirmed),
+      data: householdView(h.queries.household, h.reads.hearth.pending),
     };
 
     const {

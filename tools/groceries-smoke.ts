@@ -72,17 +72,6 @@ const shopping = () => {
   browser("reload");
   browser("wait", ".shopping-summary");
 };
-const arrangeRoute = () => {
-  browser("click", '[aria-label="Page options"]');
-  // The menu appears in the accessibility tree before its positioner accepts pointer events.
-  browser("wait", "--fn", `(() => {
-    const item = document.querySelector('.page-options-menu [role=menuitemcheckbox]');
-    if (!item) return false;
-    const box = item.getBoundingClientRect();
-    return item.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
-  })()`);
-  browser("find", "role", "menuitemcheckbox", "click", "--name", "Arrange route", "--exact");
-};
 // Add an item searches as you type: a saved grocery's name offers "Use existing <name>", which puts it on the open list.
 const offerExisting = (name: string) => {
   browser("fill", '[aria-label="New household item"]', name);
@@ -102,6 +91,15 @@ const reviewItem = (action: "check" | "uncheck", selector: string) => {
   browser(action, selector);
 };
 const formFill = (label: string, value: string) => browser("find", "label", label, "fill", value);
+const arrangeRoute = () => {
+  browser("click", '[aria-label="Page options"]');
+  // Wait for the menu to take pointer events above the sticky list summary.
+  browser("wait", "--fn", `Array.from(document.querySelectorAll('[role=menuitemcheckbox]')).some(item => {
+    const box = item.getBoundingClientRect();
+    return item.textContent.trim() === 'Arrange route' && item.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+  })`);
+  browser("find", "role", "menuitemcheckbox", "click", "--name", "Arrange route", "--exact");
+};
 const finishSave = () => browser("wait", "--fn", "!document.querySelector('.grocery-form')");
 const submit = (selector: string) => {
   // Native dialog scrolling must settle before a physical click after validation changes its height.
@@ -200,8 +198,8 @@ try {
     browser("set", "viewport", String(width), "844", "2");
     check("document.documentElement.scrollWidth <= innerWidth && document.querySelector('.modal[data-open]').scrollWidth <= document.querySelector('.modal[data-open]').clientWidth && [...document.querySelectorAll('.shopping-recipe-option')].every(el => el.getBoundingClientRect().height >= 44 && el.querySelector('input').getBoundingClientRect().width <= 24 && el.querySelector('strong').getBoundingClientRect().width >= 150)", `${width}px recipe picker fits with readable labels and accessible selection targets`);
   }
-  check("[...document.querySelectorAll('.shopping-recipe-option input:checked')].length === 2", "both recipe choices survive switching from desktop to fullscreen");
   screenshot("shopping-recipes-selected-narrow");
+  check("document.querySelectorAll('.shopping-recipe-option input:checked').length === 2", "switching to fullscreen preserves the selected recipes");
   browser("click", '.shopping-recipe-form .primary');
   check("document.querySelectorAll('.shopping-review-item').length === 3 && [...document.querySelectorAll('.shopping-review-item input[type=checkbox]')].every(box => box.checked) && document.activeElement.textContent === 'Review items'", "review defaults every unique missing item to checked and focuses its heading");
   check(`document.querySelector('.shopping-recipe-preview').textContent.includes('1 already on this list with the same count') && document.querySelector('.shopping-target').textContent.includes('Adding to ')`, "review targets the open list and counts an unchanged existing item instead of offering it again");
@@ -272,19 +270,20 @@ try {
   reviewItem("uncheck", '.shopping-review-item:nth-child(3) input[type=checkbox]');
   // One atomic list write: a rejection must add nothing and keep the reviewed choices for retry or exclusion.
   const itemsPath = `/api/shopping-lists/${encodeURIComponent(listId)}/items`;
-  const rejectFirstAddition = (error: string) => browser("eval", `(() => {
+  const rejectReview = (error: string) => browser("eval", `(() => {
     const originalFetch = window.fetch;
-    window.reviewWrites = [];
+    const writes = window.reviewWrites = [];
     window.fetch = async (input, init) => {
       if (String(input).endsWith(${JSON.stringify(itemsPath)}) && init?.method === 'POST') {
-        const body = await new Response(init.body).json();
-        window.reviewWrites.push(body.items);
-        if (window.reviewWrites.length === 1) return Response.json({ error: ${JSON.stringify(error)} }, { status: 503 });
+        writes.push((await new Response(init.body).json()).items);
+        if (writes.length === 1) {
+          return new Response(JSON.stringify({error:${JSON.stringify(error)}}), {status:503, headers:{'Content-Type':'application/json'}});
+        }
       }
       return originalFetch(input, init);
     };
   })()`);
-  rejectFirstAddition("First review item failed");
+  rejectReview("First review item failed");
   browser("click", '.shopping-recipe-form .primary');
   browser("wait", "--fn", "!!document.querySelector('.shopping-recipe-form [role=alert]') && !document.querySelector('.shopping-recipe-form .primary').disabled");
   check("document.querySelector('.shopping-recipe-form [role=alert]').textContent.includes('First review item failed') && document.querySelector('.shopping-recipe-form .primary').textContent === 'Add 2 items'", "a rejected addition keeps review open with its error and the same reviewed items");
@@ -305,7 +304,7 @@ try {
   formFill("Packages to buy for Long-grain rice", "3");
   reviewItem("uncheck", '.shopping-review-item:nth-child(3) input[type=checkbox]');
   // Reject one real browser request; other requests still exercise Worker/D1 persistence.
-  rejectFirstAddition("Recipe item save failed");
+  rejectReview("Recipe item save failed");
   browser("click", '.shopping-recipe-form .primary');
   browser("wait", "--fn", "!!document.querySelector('.shopping-recipe-form [role=alert]') && !document.querySelector('.shopping-recipe-form .primary').disabled");
   check("document.querySelector('.shopping-recipe-preview').textContent.includes('2 items to add') && document.querySelector('.shopping-recipe-form [role=alert]').textContent.includes('Recipe item save failed')", "failed addition stays open with its reviewed counts for retry");

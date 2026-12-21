@@ -1,3 +1,4 @@
+import { Equal } from "effect";
 import { Command } from "effect/ui";
 import {
   type Change,
@@ -12,7 +13,7 @@ import {
 import { currentList, type ShoppingEdit } from "./State";
 import { base, go, open, openInitial, refocus, restore } from "./history";
 import { listName } from "./lists/format";
-import type { Next, Commands } from "./model";
+import { type Next, type Commands, needsRead, saving } from "./model";
 
 type Refreshed = Extract<typeof Message.Type, { _tag: "Refreshed" }>;
 
@@ -171,6 +172,7 @@ function additionNotice(job: typeof Job.Type, result: NonNullable<Receipt["addit
 
 /** Queue a household write; a grocery added from a list keeps that list even if navigation changes it. */
 export function save(m: Next, commands: Commands, action: typeof Change.Type) {
+  if (m.pending.some(needsRead)) return;
   let change;
 
   if (isShoppingAction(action)) {
@@ -191,14 +193,13 @@ export function save(m: Next, commands: Commands, action: typeof Change.Type) {
 
   m.error = "";
 
-  if ("edit" in change) m.shoppingPending++;
-
-  if (!("edit" in change) || action._tag === "AddedFromMeals") m.busy = true;
-
   const job: typeof Job.Type = {
     ...change,
+    operationId: "operationId" in action ? action.operationId : crypto.randomUUID(),
+    sequence: ++m.issued,
     entry: m.entry,
-    depth: m.shoppingPending,
+    editorGeneration: m.editorGeneration,
+    depth: saving(m).shoppingPending + 1,
     started: performance.now(),
   };
 
@@ -213,102 +214,171 @@ export function save(m: Next, commands: Commands, action: typeof Change.Type) {
       Command.afterRefetch(refetchBudget),
     ),
   );
-  m.pending = [...m.pending, job];
-
-  if ("edit" in job) m.unconfirmed = [...m.unconfirmed, job.edit];
+  m.pending = [...m.pending, { job }];
 }
 
-/** Reports a save once the household has been reread; `refreshFailed` says the reread did not arrive. */
-export function written(m: Next, commands: Commands, receipt: Receipt, refreshFailed: boolean) {
-  const [job, ...remaining] = m.pending;
-  const { action, entry } = job;
-  const edit = "edit" in job ? job.edit : undefined;
-  const { acknowledged, close, status } = receipt;
+function ownsEditor(m: Next, owner: Pick<Next, "entry" | "editorGeneration">) {
+  return owner.entry === m.entry && owner.editorGeneration === m.editorGeneration;
+}
 
-  // A rejected edit leaves the overlay; it is the oldest of the unanswered ones at its end.
-  if (edit && !acknowledged) {
-    const index = m.unconfirmed.length - unanswered(m.pending);
-    m.unconfirmed = m.unconfirmed.filter((_, at) => at !== index);
+// An amount and a check on the same grocery are independent writes.
+function superseded(m: Next, job: typeof Job.Type) {
+  if (!("edit" in job)) return false;
+  const { edit } = job;
+
+  return m.pending.some(({ job: next }) => {
+    if (next.sequence <= job.sequence || !("edit" in next)) return false;
+    const other = next.edit;
+
+    if (edit.kind === "order") return other.kind === "order";
+
+    return (
+      edit.kind === "item" &&
+      other.kind === "item" &&
+      edit.listId === other.listId &&
+      edit.groceryId === other.groceryId &&
+      (edit.packages === undefined) === (other.packages === undefined)
+    );
+  });
+}
+
+// A lost answer is not an acknowledgement. Finish a draft only if the household shows its intended state.
+function reflected(data: Next["data"], job: typeof Job.Type) {
+  if (!("edit" in job)) {
+    const { action } = job;
+
+    switch (action._tag) {
+      case "SubmittedList":
+        return data.shoppingLists.some(
+          ({ id, date, label }) =>
+            id === action.list.id && date === action.list.date && label === action.list.label,
+        );
+      case "DeletedList":
+        return !data.shoppingLists.some(({ id }) => id === action.list.id);
+      case "SubmittedNote":
+        return data.meals.some(({ id, note }) => id === action.meal.id && note === action.note);
+      default:
+        return false;
+    }
   }
 
-  m.pending = remaining;
-  m.busy = remaining.some((next) => !("edit" in next) || next.action._tag === "AddedFromMeals");
+  const { edit } = job;
 
-  if (acknowledged && !edit) m.conflictPath = "";
-
-  if (edit) {
-    m.shoppingPending--;
-
-    const superseded = remaining.some(
-      (other) =>
-        "edit" in other &&
-        other.edit.kind === edit.kind &&
-        (edit.kind === "order" ||
-          (edit.kind === "item" &&
-            other.edit.kind === "item" &&
-            other.edit.listId === edit.listId &&
-            other.edit.groceryId === edit.groceryId)),
+  if (edit.kind === "order")
+    return (
+      Equal.equals(data.shoppingOrder.aisles, edit.order.aisles) &&
+      Equal.equals(data.shoppingOrder.items, edit.order.items)
     );
 
-    if (acknowledged) {
-      if (action._tag === "AddedFromMeals" && entry === m.entry) open(m, commands, null);
+  const row = (id: string) =>
+    data.shoppingItems.find((item) => item.listId === edit.listId && item.groceryId === id);
 
-      if (refreshFailed && !superseded)
-        m.error ||=
-          "Your shopping change was saved, but the household could not be refreshed. Reload to retry.";
-    } else if (!superseded) m.error = receipt.error;
-  } else if (!acknowledged) {
-    if ((status === 409 || status === 404) && entry === m.entry) m.conflictPath = receipt.path;
-    m.error = receipt.error;
-  } else {
-    if (entry === m.entry) {
-      if (close) {
-        go(m, commands, base, true);
-        m.modal = null;
-        m.drafts = {};
+  if (edit.kind === "remove") return edit.groceryIds.every((id) => !row(id));
 
-        if ("extraListId" in job && job.extraListId) {
-          m.extra = "";
-          refocus(m, "extra");
-        }
-      } else if (!refreshFailed) {
-        if (action._tag === "SubmittedList" && !action.list.revision) openList(m, commands, action.list.id);
+  if (edit.kind === "item") {
+    const item = row(edit.groceryId);
 
-        if (action._tag === "SubmittedCollection" || action._tag === "DeletedCollection")
-          open(m, commands, { kind: "collections" });
+    return (
+      !!item &&
+      (edit.packages === undefined || item.packages === edit.packages) &&
+      (edit.checked === undefined || item.checked === edit.checked)
+    );
+  }
+
+  return edit.items.every((addition) => {
+    const item = row(addition.groceryId);
+
+    return (
+      !!item &&
+      item.checked === (addition.checked ?? 0) &&
+      (addition.packages === undefined || item.packages === addition.packages) &&
+      addition.sources?.every((source) => item.sources.some((saved) => Equal.equals(source, saved))) !== false
+    );
+  });
+}
+
+function complete(m: Next, commands: Commands, job: typeof Job.Type, receipt: Receipt) {
+  const { action, operationId } = job;
+  const owns = ownsEditor(m, job);
+  const accepted = receipt.outcome === "accepted";
+  const ok = accepted || (receipt.outcome === "unknown" && reflected(m.data, job));
+
+  if (action._tag === "ChangedPackages" || action._tag === "RenamedAisle") {
+    if (!m.inlineResult || job.sequence > m.inlineResult.sequence)
+      m.inlineResult = { operationId, sequence: job.sequence, ok };
+  } else if (owns && !("edit" in job)) {
+    m.result = {
+      operationId,
+      action: action._tag,
+      ok,
+      report: receipt.report,
+      grocery:
+        action._tag === "SubmittedGrocery"
+          ? m.data.groceries.find((item) => item.id === action.item.id)
+          : undefined,
+    };
+  }
+
+  if (!ok) {
+    if (owns && !("edit" in job) && (receipt.status === 409 || receipt.status === 404))
+      m.conflictPath = receipt.path;
+
+    if ((owns || ("edit" in job && !m.modal)) && !superseded(m, job)) m.error = receipt.error;
+
+    return;
+  }
+
+  if (owns) {
+    if (!("edit" in job)) m.conflictPath = "";
+
+    if (receipt.close) {
+      go(m, commands, base, true);
+      m.modal = null;
+      m.drafts = {};
+
+      if ("extraListId" in job && job.extraListId) {
+        m.extra = "";
+        refocus(m, "extra");
       }
-    }
-
-    if (refreshFailed)
-      m.error = close
-        ? "Your change was saved, but the household could not be refreshed. Retry to refresh the list."
-        : "Your change was saved, but the latest household data is unavailable. Refresh the list before making further changes.";
+    } else if (action._tag === "SubmittedList" && !action.list.revision)
+      openList(m, commands, action.list.id);
+    else if (action._tag === "SubmittedCollection" || action._tag === "DeletedCollection")
+      open(m, commands, { kind: "collections" });
+    else if (action._tag === "AddedFromMeals") open(m, commands, null);
   }
 
   const notice = receipt.additions ? additionNotice(job, receipt.additions) : receipt.toast;
 
-  if (acknowledged && notice) toast(m, notice);
-  m.result = {
-    action: action._tag,
-    ok: acknowledged && (!refreshFailed || close || !!edit),
-    report: receipt.report,
-    sequence: (m.result?.sequence ?? 0) + 1,
-    grocery:
-      action._tag === "SubmittedGrocery"
-        ? m.data.groceries.find((item) => item.id === action.item.id)
-        : undefined,
-  };
+  if (accepted && notice && job.sequence === m.issued) toast(m, notice);
+}
+
+/** Settle one operation exactly once. A failed read keeps its place in issue order, never a replay command. */
+export function written(m: Next, commands: Commands, receipt: Receipt, through: number) {
+  const pending = m.pending.find(({ job }) => job.operationId === receipt.operationId);
+
+  if (!pending || pending.receipt) return;
+  const { job } = pending;
+  const refreshFailed = receipt.outcome !== "rejected" && through < job.sequence;
+  m.pending = refreshFailed
+    ? m.pending.map((work) => (work === pending ? { job, receipt } : work))
+    : m.pending.filter((work) => work !== pending);
+
+  if (!refreshFailed || !needsRead({ job, receipt })) complete(m, commands, job, receipt);
   commands.push(RecordSave.make({ job, receipt, refreshFailed }).pipe(Command.asNoop));
 }
 
-const unanswered = (pending: ReadonlyArray<typeof Job.Type>) => pending.filter((job) => "edit" in job).length;
-
 /** The first household opens the dialog in the URL; later copies leave open editors alone. */
-export function loaded(m: Next, commands: Commands) {
+export function loaded(m: Next, commands: Commands, through: number) {
   if (!m.loaded) openInitial(m, commands);
   m.loaded = true;
-  // A household read holds every accepted edit, so only the unanswered ones stay in the overlay.
-  m.unconfirmed = m.unconfirmed.slice(m.unconfirmed.length - unanswered(m.pending));
+
+  for (const work of m.pending) {
+    const { job, receipt } = work;
+
+    if (receipt && job.sequence <= through && needsRead(work)) complete(m, commands, job, receipt);
+  }
+
+  m.pending = m.pending.filter(({ job, receipt }) => !receipt || job.sequence > through);
 }
 
 /** A failed read during a save is reported with the save; a failed read keeps an error already shown. */
@@ -323,10 +393,10 @@ export function failed(m: Next, error: string) {
 export function refreshed(m: Next, { resume, recovery }: Refreshed, ok: boolean) {
   if (resume) m.resuming = false;
 
-  if (!recovery) return;
-  m.busy = false;
+  if (!recovery || m.recovery?.operationId !== recovery.operationId) return;
+  m.recovery = null;
 
-  if (recovery.entry !== m.entry) return;
+  if (!ownsEditor(m, recovery)) return;
 
   if (recovery.id) {
     const grocery = ok ? m.data.groceries.find((item) => item.id === recovery.id) : undefined;
@@ -334,7 +404,7 @@ export function refreshed(m: Next, { resume, recovery }: Refreshed, ok: boolean)
       action: "RecoveredGrocery",
       ok: !!grocery,
       grocery,
-      sequence: (m.result?.sequence ?? 0) + 1,
+      operationId: recovery.operationId,
     };
 
     if (ok) {

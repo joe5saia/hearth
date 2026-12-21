@@ -3,7 +3,7 @@ import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { displayAmount, GroceryItemSchema, RecipeSchema } from "../../domain";
 import { icon } from "../../icons";
-import { Action, aisles, type Builder, State } from "../State";
+import { Action, aisles, type Builder, OperationId, State } from "../State";
 import { GroceryForm } from "./GroceryForm";
 import "../../grocery-manager.css";
 
@@ -39,7 +39,7 @@ export function GroceryBody(h: Builder, state: State) {
       removable: state.data.groceries.some((item) => item.id === modal.item.id),
     },
     onEmit: {
-      Submitted: ({ item }) => Action.SubmittedGrocery({ item }),
+      Submitted: ({ item }) => Action.SubmittedGrocery({ item, operationId: crypto.randomUUID() }),
       Cancelled: () => Action.Closed(),
       Removed: () => Action.DeletedGrocery({ item: modal.item }),
     },
@@ -65,33 +65,38 @@ const GroceryManager = Html.component({
     result: State.fields.result,
   }),
   model: Schema.Struct({
-    matching: Schema.Boolean,
+    matching: Schema.NullOr(OperationId),
     matchMessage: Schema.String,
     matchFailed: Schema.Boolean,
   }),
   message: Message,
   events: Action,
 }).make({
-  init: () => ({ matching: false, matchMessage: "", matchFailed: false }),
+  init: () => ({ matching: null, matchMessage: "", matchFailed: false }),
   onPropsChange: ({ result }, previous) =>
-    result?.action === "RequestedMatch" && result.sequence !== previous.result?.sequence
+    result?.action === "RequestedMatch" && result.operationId !== previous.result?.operationId
       ? Message.CompletedMatch()
       : undefined,
   update: {
     ChangedSearch: ($, { search }) => $.emit(Action.ChangedRoute({ patch: { search }, replace: true })),
     EditedItem: ($, { item }) => $.emit(Action.Opened({ modal: { kind: "grocery", item } })),
     EditedRecipe: ($, { recipe }) => $.emit(Action.Opened({ modal: { kind: "editor", recipe } })),
-    RequestedMatch: ($) =>
-      $.props.busy || $.model.matching
-        ? $.model
-        : $.evolve({ matching: true, matchMessage: "" }).emit(Action.RequestedMatch()),
+    RequestedMatch: ($) => {
+      if ($.props.busy || $.model.matching) return $.model;
+      const operationId = crypto.randomUUID();
+
+      return $.evolve({ matching: operationId, matchMessage: "" }).emit(
+        Action.RequestedMatch({ operationId }),
+      );
+    },
     CompletedMatch: ($) => {
-      if (!$.model.matching) return $.model;
       const result = $.props.result;
-      const report = result?.ok && result.report;
+
+      if (!result || $.model.matching !== result.operationId) return $.model;
+      const report = result.ok && result.report;
 
       return {
-        matching: false,
+        matching: null,
         matchFailed: !report || report.failed > 0 || report.conflicts > 0,
         matchMessage: report
           ? `Matching completed: ${report.matched} linked · ${report.unmatched} need review · ${report.failed} failed · ${report.conflicts} skipped because data changed. Existing links and manual exclusions were kept.${report.failed ? " Review ingredient links for the failed matches." : ""}`
@@ -101,7 +106,7 @@ const GroceryManager = Html.component({
   },
   view: (h, { matching, matchMessage, matchFailed }) => {
     const { groceries, recipes, search, busy } = h.props;
-    const locked = busy || matching;
+    const locked = busy || !!matching;
     const byId = new Set(groceries.map((item) => item.id));
     const uses = new Map<string, number>();
 

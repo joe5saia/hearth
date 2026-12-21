@@ -79,6 +79,9 @@ export const ShoppingEdit = Schema.Union([
   }),
 ]);
 
+/** An editor can claim its own submission before handing it to the queue. */
+export const OperationId = Schema.String.check(Schema.isUUID(4));
+
 /** Messages from either family to the same household provider. */
 export const Action = UiSchema.TaggedEnum({
   Navigated: { page },
@@ -106,7 +109,12 @@ export const Action = UiSchema.TaggedEnum({
   Jumped: { date: DateSchema },
   SubmittedMeal: { meal: mealDraft },
   DeletedMeal: { meal: mealDraft, close: Schema.Boolean },
-  SubmittedNote: { meal: mealDraft, note: Schema.String, expectedNote: Schema.String },
+  SubmittedNote: {
+    operationId: OperationId,
+    meal: mealDraft,
+    note: Schema.String,
+    expectedNote: Schema.String,
+  },
   SubmittedRecipe: {
     recipe: recipeDraft,
     meal: Schema.optional(mealDraft),
@@ -121,23 +129,32 @@ export const Action = UiSchema.TaggedEnum({
   },
   SubmittedCollection: { collection: CollectionSchema },
   DeletedCollection: { collection: CollectionSchema },
-  SubmittedGrocery: { item: groceryDraft, nested: Schema.optionalKey(Schema.Boolean) },
+  SubmittedGrocery: {
+    item: groceryDraft,
+    nested: Schema.optionalKey(Schema.Boolean),
+    operationId: OperationId,
+  },
   DeletedGrocery: { item: groceryDraft },
-  RecoveredGrocery: { id: Schema.String },
-  RequestedMatch: {},
+  RecoveredGrocery: { id: Schema.String, operationId: OperationId },
+  RequestedMatch: { operationId: OperationId },
   EditedExtra: { value: Schema.String },
   AddedExisting: { item: GroceryItemSchema },
-  SubmittedList: { list: listDraft },
-  DeletedList: { list: ShoppingListSchema },
+  SubmittedList: { list: listDraft, operationId: OperationId },
+  DeletedList: { list: ShoppingListSchema, operationId: OperationId },
   OpenedList: { id: Schema.String },
   CarriedOver: { from: ShoppingListSchema, groceryIds: Schema.Array(GroceryId) },
   AddedFromMeals: { list: ShoppingListSchema, additions: ShoppingAdditionsSchema },
   AddedToList: { item: GroceryItemSchema },
   RemovedFromList: { entry: ShoppingListItemSchema, name: Schema.String },
   ToggledChecked: { id: GroceryId },
-  ChangedPackages: { list: ShoppingListSchema, id: GroceryId, packages: Schema.Number },
+  ChangedPackages: {
+    list: ShoppingListSchema,
+    id: GroceryId,
+    packages: Schema.Number,
+    operationId: OperationId,
+  },
   Reordered: { order: ShoppingOrderSchema },
-  RenamedAisle: { from: Schema.String, to: Schema.String },
+  RenamedAisle: { from: Schema.String, to: Schema.String, operationId: OperationId },
   Undid: {},
 });
 
@@ -163,11 +180,10 @@ export const State = Schema.Struct({
   undo: Schema.NullOr(Schema.Struct({ message: Schema.String, edit: ShoppingEdit })),
   extra: Schema.String,
   shoppingPending: Schema.Number,
-  /**
-   * Shopping edits the server accepted since the household was last read, then those still unanswered, in order.
-   * They show over the last copy when a reread fails, which drops the cache's own optimistic patches.
-   */
-  unconfirmed: Schema.Array(ShoppingEdit),
+  /** Inline shopping can finish in the same render as a blocking form submission. */
+  inlineResult: Schema.NullOr(
+    Schema.Struct({ operationId: OperationId, sequence: Schema.Number, ok: Schema.Boolean }),
+  ),
   debouncedBuilderSearch: Schema.String,
   jump: Schema.NullOr(Schema.Struct({ date: DateSchema, sequence: Schema.Number })),
   /** A request, by sequence, to put focus back on a control once a dialog has gone. */
@@ -180,7 +196,7 @@ export const State = Schema.Struct({
       ok: Schema.Boolean,
       report: Schema.optional(MatchReportSchema),
       grocery: Schema.optional(GroceryItemSchema),
-      sequence: Schema.Number,
+      operationId: OperationId,
     }),
   ),
 });
@@ -189,7 +205,7 @@ export const State = Schema.Struct({
 export type State = typeof State.Type;
 
 /** An unknown or deleted list falls back to today's default. */
-export function currentList({ data, route }: State) {
+export function currentList({ data, route }: Pick<State, "data" | "route">) {
   return data.shoppingLists.find((list) => list.id === route.list) ?? defaultShoppingList(data.shoppingLists);
 }
 

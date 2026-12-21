@@ -4,11 +4,11 @@ import { Html } from "effect/ui/html";
 import { GroceryItemSchema } from "../../domain";
 import { Dialog } from "../Dialog";
 import { GroceryForm } from "../groceries";
-import { Action } from "../State";
+import { Action, OperationId } from "../State";
 
 const item = Schema.toEncoded(GroceryItemSchema);
 
-const product = Schema.Struct({ index: Schema.Number, item });
+const product = Schema.Struct({ index: Schema.Number, item, pending: Schema.optional(OperationId) });
 
 /** A grocery draft belongs to one ingredient, even when multiple rows link the same product. */
 export const Product = UiSchema.TaggedEnum({ Opened: product.fields, Closed: {} });
@@ -23,7 +23,7 @@ export const RecipeEditor = Html.component({
 }).make({
   init: () => null,
   update: {
-    Opened: (_, { index, item }) => ({ index, item }),
+    Opened: (_, { index, item, pending }) => ({ index, item, pending }),
     Closed: () => null,
   },
 });
@@ -46,10 +46,19 @@ export const ProductDialog = Html.component({
   events: Action,
 }).make({
   init: () => null,
-  update: {
-    Submitted: ($, { item }) => $.emit(Action.SubmittedGrocery({ item, nested: true })),
-    Cancelled: ($) => $.send(RecipeEditor, Product.Closed()),
-    Recovered: ($, { id }) => $.emit(Action.RecoveredGrocery({ id })),
+  update: ($, message) => {
+    const product = $.reads.product;
+
+    if (!product) return $.model;
+
+    if (message._tag === "Cancelled") return $.send(RecipeEditor, Product.Closed());
+    const operationId = crypto.randomUUID();
+
+    return $.send(RecipeEditor, Product.Opened({ ...product, pending: operationId })).emit(
+      message._tag === "Submitted"
+        ? Action.SubmittedGrocery({ item: message.item, nested: true, operationId })
+        : Action.RecoveredGrocery({ id: message.id, operationId }),
+    );
   },
   view: (h) => {
     if (!h.reads.product) return h.text("");

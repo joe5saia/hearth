@@ -361,7 +361,7 @@ const Form = Editor.make({
   init,
   update,
   onPropsChange: ({ result }, previous) =>
-    result && result.sequence !== previous.result?.sequence ? Message.ReceivedResult() : undefined,
+    result && result.operationId !== previous.result?.operationId ? Message.ReceivedResult() : undefined,
   view: (h, model) => {
     const { busy, error, isNew, removable, warnings } = h.props;
     const { recipe, meal, importError, confirmDelete } = model;

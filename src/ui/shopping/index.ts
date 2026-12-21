@@ -83,7 +83,7 @@ function summary(h: Builder, state: State, total: number, completed: number) {
 
 /** The tab chooses one dated list for the builder, plan and shop views. Store order spans all lists. */
 export function ShoppingPage(h: Builder, state: State) {
-  const { data, busy, route, shoppingPending, debouncedBuilderSearch, extra, result, focus } = state;
+  const { data, busy, route, shoppingPending, debouncedBuilderSearch, extra, inlineResult, focus } = state;
   const list = currentList(state);
 
   if (!list)
@@ -96,6 +96,7 @@ export function ShoppingPage(h: Builder, state: State) {
         .disabled(busy)
         .on("click", () =>
           Action.SubmittedList({
+            operationId: crypto.randomUUID(),
             list: { id: crypto.randomUUID(), date: dateKey(new Date()), label: "" },
           }),
         )
@@ -143,7 +144,7 @@ export function ShoppingPage(h: Builder, state: State) {
           groceries,
           order,
           list,
-          result,
+          result: inlineResult,
           mode: route.mode,
           busy: busy || (arranging && shoppingPending > 0),
         },

@@ -3,7 +3,7 @@ import { Command, UiSchema } from "effect/ui";
 import { Html, HtmlCommand } from "effect/ui/html";
 import { MealSchema } from "../../domain";
 import { icon } from "../../icons";
-import { Action, State } from "../State";
+import { Action, OperationId, State } from "../State";
 
 const Note = Html.ref("MealNote.note", "textarea");
 
@@ -26,7 +26,7 @@ export const MealNote = Html.component({
   }),
   model: Schema.Struct({
     editing: Schema.Boolean,
-    pending: Schema.Boolean,
+    pending: Schema.NullOr(OperationId),
     draft: Schema.String,
     expectedNote: Schema.String,
   }),
@@ -34,9 +34,9 @@ export const MealNote = Html.component({
   events: Action.cases.SubmittedNote,
   restore: false,
 }).make({
-  init: () => ({ editing: false, pending: false, draft: "", expectedNote: "" }),
+  init: () => ({ editing: false, pending: null, draft: "", expectedNote: "" }),
   onPropsChange: ({ result }, previous) =>
-    result?.action === "SubmittedNote" && result.sequence !== previous.result?.sequence
+    result?.action === "SubmittedNote" && result.operationId !== previous.result?.operationId
       ? Message.Completed({ ok: result.ok })
       : undefined,
   update: {
@@ -48,16 +48,21 @@ export const MealNote = Html.component({
       );
     },
     ChangedNote: ($, { draft }) => $.evolve({ draft }),
-    Cancelled: ($) => $.evolve({ editing: false, pending: false, draft: $.props.meal.note }),
-    Submitted: ($) =>
-      $.evolve({ pending: true }).emit(
+    Cancelled: ($) => $.evolve({ editing: false, pending: null, draft: $.props.meal.note }),
+    Submitted: ($) => {
+      const operationId = crypto.randomUUID();
+
+      return $.evolve({ pending: operationId }).emit(
         Action.SubmittedNote({
+          operationId,
           meal: $.props.meal,
           note: $.model.draft,
           expectedNote: $.model.expectedNote,
         }),
-      ),
-    Completed: ($, { ok }) => ($.model.pending ? $.evolve({ pending: false, editing: !ok }) : $.model),
+      );
+    },
+    Completed: ($, { ok }) =>
+      $.model.pending === $.props.result?.operationId ? $.evolve({ pending: null, editing: !ok }) : $.model,
   },
   view: (h, { editing, draft }) => {
     const {

@@ -3,6 +3,8 @@ import { Mount, UiSchema, View } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { Dialog as KitDialog } from "effect/ui/kit";
 import { icon } from "../icons";
+import { dispatch, Hearth } from "./Hearth";
+import { Action } from "./State";
 import { ShareLink } from "./ShareLink";
 
 /**
@@ -94,6 +96,31 @@ const Banner = Recovery.make({
       ),
 });
 
+// The page's Retry button is outside the focus trap. Keep the same read-only recovery in the dialog.
+const RetryRead = Html.component({
+  name: "RetryRead",
+  reads: { hearth: Hearth },
+  model: Schema.Null,
+  message: Action.cases.Retried,
+}).make({
+  init: () => null,
+  update: ($, action) => $.send(Hearth, dispatch(action)),
+  view: (h) =>
+    h.reads.hearth.retryRead
+      ? h.div
+          .class("save-conflict")
+          .attr("role", "alert")
+          .children(
+            h.p(h.reads.hearth.retryRead),
+            h.button
+              .class("secondary small-button")
+              .attr("type", "button")
+              .on("click", Action.Retried())
+              .children("Retry"),
+          )
+      : h.text(""),
+});
+
 /** The kit owns focus, Escape and nesting. Pressing outside closes only small dialogs. */
 export function Dialog<M, C extends View.Input<M, unknown>, T extends View.Input<M, unknown> = undefined>(
   h: Html.H<M>,
@@ -134,10 +161,10 @@ export function Dialog<M, C extends View.Input<M, unknown>, T extends View.Input
     onEmit: { RequestedOpen: () => undefined, RequestedClose: () => close, Settled: () => undefined },
     view: (dialog) =>
       dialog.portal(h.div)?.children(
-        !fullScreen && dialog.backdrop(h.div.class("modal-backdrop")),
+        // Changing layout must not move the popup to another child slot and remount its draft.
+        dialog.backdrop(h.div.class("modal-backdrop").attr("hidden", fullScreen ? "" : undefined)),
         dialog
           .popup(
-            // Keep the form mounted when a resize adds or removes the backdrop before it.
             h.div
               .key("popup")
               .attr("aria-label", title)
@@ -158,6 +185,7 @@ export function Dialog<M, C extends View.Input<M, unknown>, T extends View.Input
                   .children(icon(h, "X", 20)),
               ),
             recover !== undefined && Banner(h, { props: { loading }, onEmit: { Confirmed: () => recover } }),
+            RetryRead(h, {}),
             children,
           ),
         // Open is always true here, so the portal is always drawn.

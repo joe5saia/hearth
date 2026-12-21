@@ -13,7 +13,7 @@ import {
   type ShoppingItem,
 } from "../../domain";
 import { icon } from "../../icons";
-import { Action, LocationState, State } from "../State";
+import { Action, LocationState, OperationId, State } from "../State";
 import { Reorder, ReorderList } from "./Reorder";
 
 const Props = Schema.Struct({
@@ -30,12 +30,12 @@ const Props = Schema.Struct({
   list: ShoppingListSchema,
   mode: LocationState.fields.mode,
   busy: Schema.Boolean,
-  result: State.fields.result,
+  result: State.fields.inlineResult,
 });
 
 const Draft = UiSchema.TaggedEnum({
-  Aisle: { aisle: Schema.String, name: Schema.String },
-  Amount: { key: Schema.String, value: Schema.String, saving: Schema.Boolean },
+  Aisle: { aisle: Schema.String, name: Schema.String, saving: Schema.optional(OperationId) },
+  Amount: { key: Schema.String, value: Schema.String, saving: Schema.optional(OperationId) },
 });
 
 const Message = UiSchema.TaggedEnum({
@@ -117,7 +117,17 @@ function grip(h: Builder, label: string, disabled: boolean) {
 function rename(h: Builder, draft: typeof Draft.cases.Aisle.Type, busy: boolean) {
   return h.form
     .class("aisle-rename")
-    .on("submit", Message.Dispatched({ action: Action.RenamedAisle({ from: draft.aisle, to: draft.name }) }))
+    .on("submit", () =>
+      busy
+        ? undefined
+        : Message.Dispatched({
+            action: Action.RenamedAisle({
+              from: draft.aisle,
+              to: draft.name,
+              operationId: crypto.randomUUID(),
+            }),
+          }),
+    )
     .on("keydown", ({ key }) => (key === "Escape" && !busy ? Message.Canceled() : undefined), {
       preventDefault: true,
     })
@@ -199,7 +209,7 @@ function amountEditor(
   draft: typeof Draft.cases.Amount.Type,
   props: typeof Props.Type,
 ) {
-  const locked = draft.saving || props.busy;
+  const locked = !!draft.saving || props.busy;
   const packages = Number(draft.value);
   const disabled = locked || !validCount(packages);
 
@@ -209,7 +219,12 @@ function amountEditor(
       disabled
         ? undefined
         : Message.Dispatched({
-            action: Action.ChangedPackages({ list: props.list, id: item.grocery.id, packages }),
+            action: Action.ChangedPackages({
+              list: props.list,
+              id: item.grocery.id,
+              packages,
+              operationId: crypto.randomUUID(),
+            }),
           }),
     )
     .on("keydown", ({ key }) => (key === "Escape" && !locked ? Message.Canceled() : undefined), {
@@ -320,10 +335,7 @@ function row(
                     "aria-expanded": `${draft?.key === key}`,
                   })
                   .disabled(locked || checked)
-                  .on(
-                    "click",
-                    Message.Edited({ draft: Draft.Amount({ key, value: String(packages), saving: false }) }),
-                  )
+                  .on("click", Message.Edited({ draft: Draft.Amount({ key, value: String(packages) }) }))
                   .children(
                     packages > 1 && `${packages} × `,
                     displayAmount(grocery),
@@ -394,7 +406,7 @@ function groups(h: Builder, props: typeof Props.Type, draft: typeof Draft.cases.
     );
 }
 
-/** Inline drafts stay open on rejection. The household owns optimistic changes and acknowledges saves by sequence. */
+/** Only the submission made by this draft can close it or return it for correction. */
 export const ShoppingItems = Html.component({
   name: "ShoppingItems",
   props: Props,
@@ -405,9 +417,9 @@ export const ShoppingItems = Html.component({
 }).make({
   init: () => ({ draft: null }),
   onPropsChange: (next, previous) => {
-    if (next.mode !== previous.mode) return Message.Canceled();
+    if (next.mode !== previous.mode || next.list.id !== previous.list.id) return Message.Canceled();
 
-    if (next.result?.sequence !== previous.result?.sequence) return Message.Completed();
+    if (next.result?.operationId !== previous.result?.operationId) return Message.Completed();
   },
   update: {
     Edited: ($, { draft }) => $.evolve({ draft }),
@@ -416,19 +428,16 @@ export const ShoppingItems = Html.component({
       const { result } = $.props;
       const { draft } = $.model;
 
-      if (draft?._tag === "Amount" && draft.saving && result?.action === "ChangedPackages")
-        return $.evolve({ draft: result.ok ? null : { ...draft, saving: false } });
-
-      if (draft?._tag === "Aisle" && result?.action === "RenamedAisle" && result.ok)
-        return $.evolve({ draft: null });
+      if (draft && result && draft.saving === result.operationId)
+        return $.evolve({ draft: result.ok ? null : { ...draft, saving: undefined } });
 
       return $.model;
     },
     Dispatched: ($, { action }) => {
       const { draft } = $.model;
 
-      if (action._tag === "ChangedPackages" && draft?._tag === "Amount")
-        return $.evolve({ draft: { ...draft, saving: true } }).emit(action);
+      if (draft && (action._tag === "ChangedPackages" || action._tag === "RenamedAisle"))
+        return $.evolve({ draft: { ...draft, saving: action.operationId } }).emit(action);
 
       return $.emit(action);
     },

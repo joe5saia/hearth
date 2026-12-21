@@ -19,10 +19,10 @@ await mkdir(artifacts, { recursive: true });
 const household = async () => Schema.decodeUnknownSync(HouseholdSchema)(await (await fetch(`${root}/api/household`)).json());
 const original = await household();
 const content = (data: Household) => JSON.parse(JSON.stringify(data, (key, value) => key === "revision" ? undefined : value));
-const ids = { recipe: crypto.randomUUID(), meal: crypto.randomUUID(), grocery: crypto.randomUUID(), collection: crypto.randomUUID(), list: crypto.randomUUID() };
+const ids = { recipe: crypto.randomUUID(), meal: crypto.randomUUID(), grocery: crypto.randomUUID(), other: crypto.randomUUID(), collection: crypto.randomUUID(), list: crypto.randomUUID() };
 const owned = [
   ["meals", "meals", ids.meal], ["recipes", "recipes", ids.recipe], ["shopping-lists", "shoppingLists", ids.list],
-  ["groceries", "groceries", ids.grocery], ["collections", "collections", ids.collection],
+  ["groceries", "groceries", ids.grocery], ["groceries", "groceries", ids.other], ["collections", "collections", ids.collection],
 ] as const;
 
 async function write(path: string, method: string, body: object, status = 200) {
@@ -85,6 +85,113 @@ try {
       await run(); count++; console.log(`PASS ${profile}: ${name}`);
     };
     try {
+      await check("late amount result leaves a different rejected draft editable", async () => {
+        await write("groceries", "PUT", { id: ids.other, name: "State smoke rice", quantity: 1, unit: "kg", aisle: "State smoke", url: "", aliases: [], expectedRevision: null });
+        const path = `shopping-lists/${ids.list}/items`;
+        await write(path, "POST", { items: [{ groceryId: ids.other }] });
+        await open(b, `#/shopping?list=${ids.list}`);
+        const edit = async (name: string, packages: string) => {
+          await b.getByLabel(`Edit amount for State smoke ${name}`).click();
+          await b.getByLabel(`Packages to buy for State smoke ${name}`).fill(packages);
+          await b.locator(".purchase-amount-editor .primary").click();
+        };
+        let release = () => {};
+        let captured = () => {};
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        const committed = new Promise<void>(resolve => { captured = resolve; });
+        await b.route(`**/api/${path}/${ids.grocery}`, async route => {
+          const response = await route.fetch();
+          assert.equal(response.status(), 200);
+          captured();
+          await gate;
+          await route.fulfill({ response });
+        });
+        try {
+          await edit("lentils", "4");
+          await committed;
+          await b.getByLabel("List Builder", { exact: true }).click();
+          // Another shopper removed the rice. The second save must fail independently.
+          await write(path, "DELETE", { groceryIds: [ids.other] });
+          await edit("rice", "7");
+          const refused = b.waitForResponse(response => response.url().endsWith(`${path}/${ids.other}`));
+          release();
+          assert.equal((await refused).status(), 400);
+          await expect(b.locator(".shopping-save-status")).toHaveCount(0);
+          const rice = b.getByLabel("Packages to buy for State smoke rice");
+          console.log(`late response: lentils=200 rice=400 draft=${await rice.count() ? await rice.inputValue() : "closed"}`);
+          await expect(rice).toHaveValue("7");
+          await expect(rice).toBeEnabled();
+          assert.equal((await household()).shoppingItems.find(row => row.groceryId === ids.grocery)?.packages, 4);
+        } finally {
+          release();
+          await b.unroute(`**/api/${path}/${ids.grocery}`);
+        }
+      });
+      await check("confirmed create retries only the failed read", async () => {
+        await open(b, `#/shopping?list=${ids.list}&view=shopping-lists`);
+        const label = `Weekend ${ids.list.slice(0, 8)}`;
+        const requests: string[] = [];
+        const observe = (request: Playwright.Request) => {
+          if (/\/api\/(shopping-lists|household)$/.test(request.url())) requests.push(request.method());
+        };
+        b.on("request", observe);
+        await b.route("**/api/household", route => route.abort(), { times: 1 });
+        try {
+          await b.getByPlaceholder("e.g. Top-up").fill(label);
+          const create = b.getByRole("button", { name: "Create list", exact: true });
+          await submit(b, "Create list", "shopping-lists", 200);
+          await expect(b.getByRole("alert")).toContainText("was saved");
+          const retry = b.getByRole("button", { name: "Retry", exact: true });
+          console.log(`confirmed create: retry=${await retry.count()} createDisabled=${await create.isDisabled()} requests=${requests}`);
+          await expect(create).toBeDisabled();
+          await retry.click({ timeout: 3000 });
+          await expect(b.getByLabel(/Shopping list: .*Weekend/)).toBeVisible();
+          await b.waitForLoadState("networkidle");
+          const lists = (await household()).shoppingLists.filter(list => list.label === label);
+          console.log(`retry: requests=${requests} persisted=${lists.length}`);
+          assert.deepEqual(requests, ["PUT", "GET", "GET"]);
+          assert.equal(lists.length, 1);
+        } finally {
+          b.off("request", observe);
+          for (const list of (await household()).shoppingLists.filter(list => list.label === label))
+            await write(`shopping-lists/${list.id}`, "DELETE", { expectedRevision: list.revision });
+        }
+      });
+      await check("lost write response reconciles against the household", async () => {
+        const path = `shopping-lists/${ids.list}/items/${ids.grocery}`;
+        await open(b, `#/shopping?list=${ids.list}&mode=focus`);
+        let reads = 0;
+        let writes = 0;
+        await b.route("**/api/household", route => ++reads === 1 ? route.abort() : route.continue());
+        await b.route(`**/api/${path}`, async route => {
+          writes++;
+          assert.equal((await route.fetch()).status(), 200);
+          await route.abort();
+        });
+        try {
+          const item = b.getByLabel("Picked up State smoke lentils", { exact: true });
+          await item.click();
+          await expect(b.getByRole("alert")).toContainText("couldn’t be confirmed");
+          await b.waitForLoadState("networkidle");
+          const saved = (await household()).shoppingItems.find(row => row.groceryId === ids.grocery);
+          console.log(`lost response: writes=${writes} reads=${reads} stored=${saved?.checked} checked=${await item.isChecked()}`);
+          assert.equal(saved?.checked, 1);
+          assert.equal(reads, 1);
+          await expect(item).toBeChecked();
+          await expect(item).toBeDisabled();
+          await b.getByRole("button", { name: "Retry", exact: true }).click();
+          await expect(item).toBeEnabled();
+          await expect(item).toBeChecked();
+          await expect(b.getByRole("alert")).toHaveCount(0);
+          assert.equal(writes, 1);
+          assert.equal(reads, 2);
+          console.log(`reconciled: writes=${writes} reads=${reads} checked=${await item.isChecked()}`);
+        } finally {
+          await b.unroute("**/api/household");
+          await b.unroute(`**/api/${path}`);
+          await write(path, "PATCH", { checked: 0 });
+        }
+      });
       await check("recipe conflict survives resume and explicit recovery", async () => {
         const route = `#/recipes?view=editor&id=${ids.recipe}`;
         await open(a, route); await open(b, route);
