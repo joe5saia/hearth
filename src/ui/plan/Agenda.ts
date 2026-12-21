@@ -2,7 +2,14 @@ import { Effect, Layer, Schema, Stream } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { Command, Component, Mount, UiSchema, type View } from "effect/ui";
 import { Html } from "effect/ui/html";
-import { type ApiError, type ApiUnavailable, explained, failureText, HouseholdClient } from "../../api";
+import {
+  type ApiError,
+  type ApiUnavailable,
+  explained,
+  failureText,
+  HouseholdClient,
+  writeUnconfirmed,
+} from "../../api";
 import {
   agendaLines,
   basicDraft,
@@ -30,14 +37,13 @@ import { readableDate } from "../../format";
 import { icon } from "../../icons";
 import { Dialog } from "../Dialog";
 import {
-  activeTimers,
+  agendaWork,
   CookAction,
   Cooking,
   dispatchCooking,
   GetCookingDay,
-  linkedOf,
-  pendingChecks,
-  TimerSnapshot,
+  snapshotOf,
+  WorkSnapshot,
   type LinkedTimer,
 } from "../cooking";
 import { Action, type Builder, type State } from "../State";
@@ -77,7 +83,7 @@ const Model = Schema.Struct({
 const press = { taskId: Schema.String, requestId: Schema.String, now: Schema.Number, close: Schema.Boolean };
 
 const Message = UiSchema.TaggedEnum({
-  DayLoaded: { snapshot: TimerSnapshot },
+  DayLoaded: { snapshot: WorkSnapshot },
   SelectedTab: { tab: Schema.String },
   ToggledPrep: { open: Schema.Boolean },
   ToggledEarlier: {},
@@ -115,7 +121,7 @@ const settle = <A, R>(call: Effect.Effect<A, ApiError | ApiUnavailable, R>) =>
       onFailure: (failure) =>
         Message.Failed({
           error: failureText(failure, unconfirmed),
-          unconfirmed: failure._tag === "ApiUnavailable",
+          unconfirmed: writeUnconfirmed(failure),
         }),
     }),
   );
@@ -231,7 +237,7 @@ const Agenda = Html.component({
       restore: false,
       onChange: (result) =>
         AsyncResult.isSuccess(result) && !result.waiting
-          ? Message.DayLoaded({ snapshot: linkedOf(result.value.day) })
+          ? Message.DayLoaded({ snapshot: snapshotOf(result.value.day) })
           : undefined,
     },
   },
@@ -406,7 +412,7 @@ const Agenda = Html.component({
             request: message.unconfirmed ? model.request : null,
           });
         case "DismissedError":
-          return $.evolve({ error: "" }).send(Cooking, dispatchCooking(CookAction.DismissedError()));
+          return $.evolve({ error: "" }).send(Cooking, dispatchCooking(CookAction.DismissedError({ date })));
         case "Requested":
           return $.emit(message.action);
       }
@@ -561,15 +567,7 @@ const Agenda = Html.component({
           );
       }
 
-      // The saved day with checks that are still on their way to the server.
-      const checks = pendingChecks(cooking, date);
-
-      const day: CookingDay = {
-        ...saved,
-        tasks: saved.tasks.map((task) => ({ ...task, done: checks.get(task.id) ?? task.done })),
-      };
-
-      const timers = activeTimers(cooking).filter((timer) => timer.date === date);
+      const { day, timers, error: workError } = agendaWork(cooking, saved);
       const timerOf = new Map(timers.map((timer) => [timer.taskId, timer]));
       const dishOf = new Map(day.dishes.map((dish, index) => [dish.mealId, { ...dish, index }]));
 
@@ -716,7 +714,7 @@ const Agenda = Html.component({
       const openedTimer = opened && timerOf.get(opened.id);
       const blockers = opened?.kind === "step" ? blockersOf(agenda, opened) : [];
       const serving = dialog?.kind === "serve" ? day.groups.find((g) => g.id === dialog.groupId) : undefined;
-      const error = model.error || cooking.error;
+      const error = model.error || workError;
 
       return h.div
         .class("agenda")

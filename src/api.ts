@@ -22,6 +22,13 @@ export class ApiUnavailable extends Schema.TaggedError<ApiUnavailable>()("ApiUna
   cause: Schema.Defect(),
 }) {}
 
+/** Only a client error other than a timeout establishes that a write was refused. */
+export const writeUnconfirmed = (failure: ApiError | ApiUnavailable) =>
+  failure._tag === "ApiUnavailable" ||
+  failure.status < 400 ||
+  failure.status >= 500 ||
+  failure.status === 408;
+
 /** Operation ID for requests in its scope; a write's follow-up read repeats the write's ID for correlation. */
 export const OperationId = Context.Reference<string | undefined>("hearth/OperationId", {
   defaultValue: () => undefined,

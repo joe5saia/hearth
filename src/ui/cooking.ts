@@ -2,7 +2,7 @@ import { Effect, Option, Schema, Stream } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { Command, Component, Subscription, UiHttpApi, UiSchema } from "effect/ui";
 import { HtmlSubscription } from "effect/ui/html";
-import { explained, failureText, HouseholdClient } from "../api";
+import { explained, HouseholdClient, writeUnconfirmed } from "../api";
 import { CookingActionSchema, stepsOf, type CookingDay } from "../cooking-contract";
 import { DateSchema } from "../domain";
 import { HouseholdApi } from "../household-api";
@@ -41,8 +41,12 @@ const LinkedTimerSchema = Schema.Struct({
 /** A countdown linked to an agenda step, as the header and the agenda show it. */
 export type LinkedTimer = typeof LinkedTimerSchema.Type;
 
-/** An empty list can confirm a stop, so the day's sequence travels with the list, not each timer. */
-export const TimerSnapshot = Schema.Struct({ sequence: Schema.Int, timers: Schema.Array(LinkedTimerSchema) });
+/** A read or a save confirms checks and timers together, including undos and stops. */
+export const WorkSnapshot = Schema.Struct({
+  sequence: Schema.Int,
+  checked: Schema.Array(Schema.String),
+  timers: Schema.Array(LinkedTimerSchema),
+});
 
 const Pending = Schema.Struct({
   requestId: Schema.String,
@@ -50,6 +54,7 @@ const Pending = Schema.Struct({
   name: Schema.String,
   action: CookingActionSchema,
   at: Schema.Number,
+  state: Schema.Literals(["sending", "uncertain"]),
 });
 
 // An empty owner list still follows another cook's timer, silently.
@@ -65,22 +70,22 @@ const sameOwners = Schema.toEquivalence(Followed.fields.own);
 const Day = Schema.Struct({
   ...Followed.fields,
   /** Null until the first successful read, distinct from a confirmed empty day. */
-  confirmed: Schema.NullOr(TimerSnapshot),
+  confirmed: Schema.NullOr(WorkSnapshot),
   pending: Schema.Array(Pending),
+  error: Schema.String,
 });
 
 type Day = typeof Day.Type;
 
 const Model = Schema.Struct({
   days: Schema.Array(Day),
-  error: Schema.String,
   now: Schema.Number,
 });
 
 /** What the agenda and the timer header ask of the shared cooking day. */
 export const CookAction = UiSchema.TaggedEnum({
-  /** The open agenda passes on the timers it just read, so a timer started elsewhere shows here too. */
-  Synced: { date: DateSchema, snapshot: TimerSnapshot },
+  /** The open agenda shares progress even before this device follows a timer on that date. */
+  Synced: { date: DateSchema, snapshot: WorkSnapshot },
   Acted: {
     date: DateSchema,
     taskId: Schema.String,
@@ -89,15 +94,16 @@ export const CookAction = UiSchema.TaggedEnum({
     requestId: Schema.String,
     now: Schema.Number,
   },
-  DismissedError: {},
+  DismissedError: { date: DateSchema },
 });
 
 const Message = UiSchema.TaggedEnum({
   Dispatched: { action: CookAction },
   Restored: Stored.fields,
-  DaysChanged: { changes: Schema.Array(Schema.Struct({ date: DateSchema, snapshot: TimerSnapshot })) },
-  Saved: { requestId: Schema.String, date: DateSchema, snapshot: TimerSnapshot },
-  Failed: { requestId: Schema.String, date: DateSchema, error: Schema.String },
+  DaysChanged: { changes: Schema.Array(Schema.Struct({ date: DateSchema, snapshot: WorkSnapshot })) },
+  Saved: { requestId: Schema.String, date: DateSchema, snapshot: WorkSnapshot },
+  Refused: { requestId: Schema.String, date: DateSchema, error: Schema.String },
+  Unanswered: { requestId: Schema.String, date: DateSchema },
   Ticked: { now: Schema.Number },
 });
 
@@ -145,8 +151,8 @@ const Remember = Command.make(
 );
 
 /**
- * Records one check, undo or linked-timer action. The request ID makes a resend after a lost response apply
- * once, so an unanswered request is sent again before the change is given up and undone on screen.
+ * Records one check, undo or linked-timer action. Retries reuse the original request ID. After the
+ * last lost answer, only reads continue: a missing response says nothing about whether the write landed.
  * Changes to one day are sent in the order they were tapped: a quick check, undo and check again would
  * otherwise race, and the server would keep whichever arrived last.
  */
@@ -172,16 +178,11 @@ class UpdateTask extends Command.Service<UpdateTask>()("Cooking/UpdateTask", {
         ).pipe(
           Effect.retry({ times: 2, while: (error) => error._tag === "ApiUnavailable" }),
           Effect.match({
-            onSuccess: ({ day }) => Message.Saved({ requestId, date, snapshot: linkedOf(day) }),
+            onSuccess: ({ day }) => Message.Saved({ requestId, date, snapshot: snapshotOf(day) }),
             onFailure: (failure) =>
-              Message.Failed({
-                date,
-                requestId,
-                error: failureText(
-                  failure,
-                  "That change couldn’t be saved, so it was undone here. Check the connection and try it again; the agenda shows what was saved.",
-                ),
-              }),
+              writeUnconfirmed(failure)
+                ? Message.Unanswered({ requestId, date })
+                : Message.Refused({ requestId, date, error: failure.message }),
           }),
         );
     }),
@@ -191,9 +192,10 @@ class UpdateTask extends Command.Service<UpdateTask>()("Cooking/UpdateTask", {
 /** The layer of the Command the cooking provider issues; provide it on the root beside the provider. */
 export const cookingWrites = UpdateTask.layer;
 
-/** Linked timers of a day as the header lists them, named after their step. */
-export const linkedOf = (day: CookingDay | null): typeof TimerSnapshot.Type => ({
+/** Project only shared progress; the query still owns the schedule and the planned dishes. */
+export const snapshotOf = (day: CookingDay | null): typeof WorkSnapshot.Type => ({
   sequence: day?.sequence ?? 0,
+  checked: day?.tasks.filter((task) => task.done).map((task) => task.id) ?? [],
   timers: day
     ? stepsOf(day).flatMap((step) =>
         step.timer
@@ -214,13 +216,16 @@ export const linkedOf = (day: CookingDay | null): typeof TimerSnapshot.Type => (
     : [],
 });
 
-function timersOf({ date, confirmed, pending }: Day): LinkedTimer[] {
+function workOf({ date, confirmed, pending }: Day) {
+  const checked = new Set(confirmed?.checked);
   let list = [...(confirmed?.timers ?? [])];
 
   for (const change of pending) {
     const { action } = change;
 
-    if (action.type === "startTimer") {
+    if (action.type === "complete") checked.add(change.taskId);
+    else if (action.type === "uncheck") checked.delete(change.taskId);
+    else if (action.type === "startTimer") {
       if (action.minutes && !list.some((t) => t.taskId === change.taskId))
         list.push({
           id: change.requestId,
@@ -248,48 +253,67 @@ function timersOf({ date, confirmed, pending }: Day): LinkedTimer[] {
       list = list.filter((t) => !(t.id === action.timerId && t.version === action.timerVersion));
   }
 
-  return list;
+  return { checked, timers: list.sort((a, b) => a.endsAt - b.endsAt) };
 }
 
-/** Shared countdowns include pending edits, earliest deadline first. */
-export const activeTimers = ({ days }: Pick<typeof Model.Type, "days">) =>
-  days.flatMap(timersOf).sort((a, b) => a.endsAt - b.endsAt);
+const activeTimers = ({ days }: typeof Model.Type) => days.flatMap((day) => workOf(day).timers);
 
-/** Checks and undos still on their way, by task. */
-export const pendingChecks = ({ days }: Pick<typeof Model.Type, "days">, date: string) =>
-  new Map(
-    days
-      .find((day) => day.date === date)
-      ?.pending.flatMap((change) =>
-        change.action.type === "complete" || change.action.type === "uncheck"
-          ? [[change.taskId, change.action.type === "complete"] as const]
-          : [],
-      ),
+const emptyDay = (date: Day["date"]): Day => ({ date, confirmed: null, own: [], pending: [], error: "" });
+
+/** Use the newest progress, even on the render before the open agenda forwards a fresh read. */
+export function agendaWork({ days }: typeof Model.Type, saved: CookingDay) {
+  const current = days.find((day) => day.date === saved.date) ?? emptyDay(saved.date);
+
+  const { checked, timers } = workOf(
+    current.confirmed && current.confirmed.sequence >= saved.sequence
+      ? current
+      : { ...current, confirmed: snapshotOf(saved) },
   );
+
+  const day: CookingDay = {
+    ...saved,
+    tasks: saved.tasks.map((task) => ({ ...task, done: checked.has(task.id) })),
+  };
+
+  return { day, timers, error: current.error };
+}
 
 const following = (day: Day) =>
   day.confirmed === null || day.confirmed.timers.length > 0 || day.own.length > 0;
 
 function changeDay(days: readonly Day[], date: Day["date"], change: (day: Day) => Day) {
   const current = days.find((day) => day.date === date);
-  const next = change(current ?? { date, confirmed: null, own: [], pending: [] });
+  const next = change(current ?? emptyDay(date));
 
   return current ? days.map((day) => (day === current ? next : day)) : [...days, next];
 }
 
-// Late answers settle only their own request. A newer read can already include another cook's stop.
-function settle(day: Day, snapshot?: typeof TimerSnapshot.Type, requestId?: string): Day {
-  const confirmed =
-    snapshot && snapshot.sequence >= (day.confirmed?.sequence ?? 0) ? snapshot : day.confirmed;
+// A late answer retires its own request without replacing a newer snapshot. The queue orders saves
+// by date, and invalidation restarts any GET in flight before the write finished. Either the next
+// such read or a later save covers prior uncertain edits. Mounting an agenda can replay cached data.
+function settle(
+  day: Day,
+  result:
+    | Extract<typeof Message.Type, { _tag: "Saved" | "Refused" }>
+    | { _tag: "Read" | "Synced"; snapshot: typeof WorkSnapshot.Type },
+): Day {
+  const snapshot = result._tag === "Refused" ? null : result.snapshot;
+  const fresh = snapshot && snapshot.sequence >= (day.confirmed?.sequence ?? 0);
+  const confirmed = fresh ? snapshot : day.confirmed;
+  const reconciles = fresh && result._tag !== "Synced";
 
-  const pending = day.pending.filter((change) => change.requestId !== requestId);
+  const pending = day.pending.filter(
+    (change) =>
+      !("requestId" in result && change.requestId === result.requestId) &&
+      !(reconciles && change.state === "uncertain"),
+  );
 
   const own = day.own.filter(
     (id) =>
       confirmed?.timers.some((timer) => timer.id === id) || pending.some((change) => change.requestId === id),
   );
 
-  return { date: day.date, confirmed, pending, own };
+  return { ...day, confirmed, pending, own, error: result._tag === "Refused" ? result.error : day.error };
 }
 
 const tick = () => Message.Ticked({ now: Date.now() });
@@ -313,7 +337,7 @@ export const Cooking = Component.define({
       onChange: (_, results) => {
         const changes = results.flatMap(({ args, result }) =>
           AsyncResult.isSuccess(result) && !result.waiting
-            ? [{ date: args.date, snapshot: linkedOf(result.value.day) }]
+            ? [{ date: args.date, snapshot: snapshotOf(result.value.day) }]
             : [],
         );
 
@@ -323,12 +347,12 @@ export const Cooking = Component.define({
   },
   shares: { value: ({ model }) => ({ ...model, timers: activeTimers(model) }), receives: ["Dispatched"] },
 }).make({
-  init: ($) => $.set({ days: [], error: "", now: Date.now() }).run(Restore.make()),
+  init: ($) => $.set({ days: [], now: Date.now() }).run(Restore.make()),
   update: ($, message) => {
     const model = $.model;
 
-    const update = (days: readonly Day[], error = model.error, now = model.now) => {
-      const next = $.evolve({ days, error, now });
+    const update = (days: readonly Day[], now = model.now) => {
+      const next = $.evolve({ days, now });
       const changed: (typeof Followed.Type)[] = [];
       const removed: Day["date"][] = [];
 
@@ -362,18 +386,24 @@ export const Cooking = Component.define({
       case "DaysChanged":
         return update(
           message.changes.reduce<readonly Day[]>(
-            (days, { date, snapshot }) => changeDay(days, date, (day) => settle(day, snapshot)),
+            (days, { date, snapshot }) =>
+              changeDay(days, date, (day) => settle(day, { _tag: "Read", snapshot })),
             model.days,
           ),
         );
       case "Saved":
+      case "Refused":
+        return update(changeDay(model.days, message.date, (day) => settle(day, message)));
+      case "Unanswered":
         return update(
-          changeDay(model.days, message.date, (day) => settle(day, message.snapshot, message.requestId)),
-        );
-      case "Failed":
-        return update(
-          changeDay(model.days, message.date, (day) => settle(day, undefined, message.requestId)),
-          message.error,
+          changeDay(model.days, message.date, (day) => ({
+            ...day,
+            pending: day.pending.map((change) =>
+              change.requestId === message.requestId ? { ...change, state: "uncertain" } : change,
+            ),
+            error:
+              "That change couldn’t be confirmed. Check the connection and the agenda before making it again.",
+          })),
         );
       case "Dispatched":
         break;
@@ -383,23 +413,23 @@ export const Cooking = Component.define({
 
     switch (action._tag) {
       case "DismissedError":
-        return $.evolve({ error: "" });
+        return update(changeDay(model.days, action.date, (day) => ({ ...day, error: "" })));
       case "Synced":
-        return update(changeDay(model.days, action.date, (day) => settle(day, action.snapshot)));
+        return update(changeDay(model.days, action.date, (day) => settle(day, action)));
       case "Acted": {
         const { date, taskId, name, requestId, now } = action;
 
         const days = changeDay(model.days, date, (day) => ({
           ...day,
+          error: "",
           own: action.action.type === "startTimer" ? [...day.own, requestId] : day.own,
-          pending: [...day.pending, { requestId, taskId, name, action: action.action, at: now }],
+          pending: [
+            ...day.pending,
+            { requestId, taskId, name, action: action.action, at: now, state: "sending" },
+          ],
         }));
 
-        return update(days, "", now).run(
-          UpdateTask.make({ date, taskId, requestId, action: action.action }).pipe(
-            Command.afterRefetch(poll),
-          ),
-        );
+        return update(days, now).run(UpdateTask.make({ date, taskId, requestId, action: action.action }));
       }
     }
   },

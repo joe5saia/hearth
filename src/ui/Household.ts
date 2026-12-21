@@ -1,7 +1,7 @@
 import { Context, Effect, Layer, Option, Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { Command, Query, UiSchema } from "effect/ui";
-import { ApiError, ApiUnavailable, draft, explained, HouseholdClient } from "../api";
+import { ApiError, ApiUnavailable, draft, explained, HouseholdClient, writeUnconfirmed } from "../api";
 import { browserEvent, browserOperation, browserResponse } from "../browser-observability";
 import {
   dateKey,
@@ -610,7 +610,7 @@ export class Write extends Command.Service<Write>()("Hearth/Write", {
                 ),
               onFailure: (failure) => {
                 const status = failure._tag === "ApiError" ? failure.status : undefined;
-                const uncertain = status === undefined || status < 400 || status >= 500 || status === 408;
+                const uncertain = writeUnconfirmed(failure);
 
                 const rejected: typeof receipt.Type = {
                   ...start,

@@ -235,6 +235,118 @@ try {
         await expect(task).toBeVisible();
       });
 
+      check("a confirmed check survives a failed refresh and a stale day until a newer undo", async () => {
+        const title = "Roll the meatballs";
+        const day = `**/api/cooking-days/${saturday}`;
+        await open(page, saturday);
+        const before = await fixture.day(saturday);
+        assert(before);
+        let failed = 0;
+        await page.route(day, async (route) => { await route.abort(); failed++; });
+        const response = page.waitForResponse(`${day}/tasks/**`);
+        await row(title).getByRole("button", { name: `Complete ${title}` }).click();
+        assert.equal((await response).status(), 200);
+        // Wait past settlement, not just for the immediate prediction.
+        await expect.poll(() => failed, { timeout: 15000 }).toBeGreaterThanOrEqual(2);
+        const checked = (await fixture.day(saturday))?.tasks.find((task) => task.id === ids.roll)?.done;
+        console.log("  check 200; failed GETs:", failed, "API done:", checked, "agenda:", await progress().innerText());
+        assert.equal(checked, true);
+        await expect(row(title)).toHaveClass(/done/);
+        await expect(progress()).toContainText("17 of 37 done");
+        await shot("confirmed-check");
+        await page.unroute(day);
+        await page.route(day, (route) => route.fulfill({ json: { day: before } }));
+        await (await page.waitForResponse(day)).finished();
+        await (await page.waitForResponse(day)).finished();
+        await expect(row(title)).toHaveClass(/done/);
+        await fixture.act(saturday, ids.roll, { type: "uncheck" });
+        await page.unroute(day);
+        await expect(progress()).toContainText("16 of 37 done", { timeout: 15000 });
+        await expect(row(title)).not.toHaveClass(/done/);
+      });
+
+      check("an unanswered start reconciles off the agenda without a second start", async () => {
+        const title = "Bake at 425°F";
+        const day = `**/api/cooking-days/${saturday}`;
+        const task = `${day}/tasks/**`;
+        const header = page.locator(".timer-toggle");
+        await open(page, saturday);
+        const sequence = (await fixture.day(saturday))?.sequence;
+        assert(sequence);
+        const requests: string[] = [];
+        let failed = 0;
+        let release = () => {};
+        const gate = new Promise<void>((resolve) => { release = resolve; });
+        await page.route(day, async (route) => { await route.abort(); failed++; });
+        await page.route(task, async (route) => {
+          const response = await route.fetch();
+          assert.equal(response.status(), 200);
+          requests.push(route.request().postDataJSON().requestId);
+          await gate;
+          await route.abort();
+        });
+        try {
+          await row(title).locator(".agenda-timer").click();
+          await expect.poll(() => requests.length).toBe(1);
+          await agenda.getByRole("button", { name: "Meal plan" }).click();
+          await expect(agenda).toHaveCount(0);
+          await expect(header).toContainText(title);
+          const before = failed;
+          release();
+          await expect.poll(() => requests.length).toBe(3);
+          await expect.poll(() => failed).toBeGreaterThan(before);
+          await saved();
+          const timer = await timerOn(saturday, ids.bake);
+          assert(timer);
+          assert.deepEqual(requests, [timer.id, timer.id, timer.id]);
+          assert.equal((await fixture.day(saturday))?.sequence, sequence + 1);
+          console.log("  answers lost:", requests.length, "distinct IDs:", new Set(requests).size, "API:", timer.status, "header:", await header.innerText());
+          await expect(header).toContainText(title);
+          await fixture.act(saturday, ids.bake, { type: "extendTimer", timerId: timer.id, timerVersion: timer.version, minutes: 5 });
+          await page.unroute(day);
+          await expect(header).toContainText(/00:19:\d\d/, { timeout: 15000 });
+          const updated = await timerOn(saturday, ids.bake);
+          assert(updated && updated.id === timer.id && updated.version === 2);
+          assert.equal(requests.length, 3);
+          console.log("  after recovery:", await header.innerText(), "version:", updated.version, "requests:", requests.length);
+          await shot("reconciled-start");
+          const tones = await expire(page, updated.endsAt);
+          await expect.poll(() => tones.jsonValue()).toEqual([523.25, 659.25]);
+          await fixture.act(saturday, ids.bake, { type: "stopTimer", timerId: updated.id, timerVersion: updated.version });
+        } finally {
+          release();
+          await page.unroute(task);
+          await page.unroute(day);
+          await page.reload({ waitUntil: "networkidle" });
+        }
+      });
+
+      check("a real refusal restores a predicted timer stop even when the refresh fails", async () => {
+        await fixture.act(saturday, ids.bake, { type: "startTimer", minutes: 15 });
+        const timer = await timerOn(saturday, ids.bake);
+        assert(timer);
+        await open(page, saturday);
+        const day = `**/api/cooking-days/${saturday}`;
+        const task = `${day}/tasks/**`;
+        await page.route(day, (route) => route.abort());
+        await fixture.act(saturday, ids.bake, { type: "extendTimer", timerId: timer.id, timerVersion: timer.version, minutes: 5 });
+        let release = () => {};
+        const gate = new Promise<void>((resolve) => { release = resolve; });
+        await page.route(task, async (route) => { await gate; await route.continue(); });
+        const response = page.waitForResponse(task);
+        await tray.getByRole("button", { name: "Cancel Bake at 425°F timer" }).click();
+        await expect(tray).toHaveCount(0);
+        release();
+        assert.equal((await response).status(), 409);
+        await expect(agenda.getByRole("alert")).toContainText("changed since it was shown");
+        await expect(tray).toContainText("Bake at 425°F");
+        assert.equal((await timerOn(saturday, ids.bake))?.version, 2);
+        console.log("  stop 409; restored:", await tray.innerText());
+        await page.unroute(task);
+        await page.unroute(day);
+        await fixture.act(saturday, ids.bake, { type: "stopTimer", timerId: timer.id, timerVersion: 2 });
+      });
+
       check("a confirmed timer survives leaving the agenda and a failed read, and only its starter rings", async () => {
         const title = "Bake at 425°F";
         const day = `**/api/cooking-days/${saturday}`;
@@ -524,15 +636,21 @@ try {
       check("a failed check rolls back, a failed or stale serve-time save explains itself", async () => {
         await open(page, sunday);
         const done = (await progress().innerText()).match(/\d+ of \d+ done/)?.[0] ?? "";
-        const tasks = `**/api/cooking-days/${sunday}/tasks/**`;
+        const day = `**/api/cooking-days/${sunday}`;
+        const tasks = `${day}/tasks/**`;
+        let resume = () => {};
+        const gate = new Promise<void>((resolve) => { resume = resolve; });
+        await page.route(day, async (route) => { await gate; await route.continue(); });
         await page.route(tasks, (route) => route.abort());
         await row("Mix the cucumber yogurt").getByRole("button", { name: "Complete Mix the cucumber yogurt" }).click();
-        // Shown at once, then undone when the save is given up.
+        // A lost request stays uncertain until the next read shows that nothing was saved.
+        await expect(agenda.getByRole("alert")).toContainText(/couldn’t be confirmed/i, { timeout: 30000 });
         await expect(row("Mix the cucumber yogurt")).toHaveClass(/done/);
-        await expect(agenda.getByRole("alert")).toContainText(/couldn’t be saved|couldn’t be reached|connection/i, { timeout: 30000 });
+        resume();
         await expect(row("Mix the cucumber yogurt")).not.toHaveClass(/done/);
         await expect(progress()).toContainText(done);
         await shot("failed-check");
+        await page.unroute(day);
         await page.unroute(tasks);
         await agenda.getByRole("alert").getByRole("button", { name: "Dismiss" }).click();
         await expect(agenda.getByRole("alert")).toHaveCount(0);
