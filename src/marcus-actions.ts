@@ -1,20 +1,6 @@
 import { Option, Schema } from "effect";
 import type { Outcome, Publication } from "./storage";
 
-/** Household tools that never change data; calls to them need no idempotency key and leave no record. */
-export const readOnlyTools = new Set([
-  "list_collections",
-  "search_recipes",
-  "get_recipes",
-  "list_groceries",
-  "list_meals",
-  "list_shopping_lists",
-  "get_shopping_list",
-  "get_cooking_day",
-  "propose_cooking_day",
-  "support_messages",
-]);
-
 /** A household member's message a support call acts through. */
 export type TicketMessage = { ticketId: string; messageId: string; authorId: string; authorName: string };
 
@@ -96,12 +82,13 @@ export async function actOnce(
   db: D1Database,
   principal: string,
   message: TicketMessage,
+  isWrite: (name: string) => boolean,
   serve: (request: Request, action?: Action) => Promise<Response>,
 ) {
   const body = await request.clone().text();
   const parsed = decodeToolCall(body);
 
-  if (Option.isNone(parsed) || readOnlyTools.has(parsed.value.params.name)) return serve(request);
+  if (Option.isNone(parsed) || !isWrite(parsed.value.params.name)) return serve(request);
   const call = parsed.value;
   const key = request.headers.get("Idempotency-Key");
 

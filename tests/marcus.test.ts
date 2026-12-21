@@ -7,9 +7,14 @@ import { readFile, readdir } from "node:fs/promises";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { exportJWK, generateKeyPair, SignJWT, type JSONWebKeySet } from "jose";
 import { Schema } from "effect";
-import { CallToolResultSchema, JSONRPCResponseSchema, OAuthTokensSchema } from "@modelcontextprotocol/core";
+import {
+  CallToolResultSchema,
+  JSONRPCResponseSchema,
+  ListToolsResultSchema,
+  OAuthTokensSchema,
+} from "@modelcontextprotocol/core";
 import { TicketDetailSchema, TicketSummarySchema } from "../src/tickets-contract";
-import { actOnce, ticketMessage } from "../src/marcus-actions";
+import { ticketMessage } from "../src/marcus-actions";
 import { recipeMcp } from "../src/mcp";
 import server from "../src/server";
 import type { WebsiteEnv } from "../alchemy.run";
@@ -78,6 +83,12 @@ async function outbound(request: Request) {
     return Response.json(publicKeys);
 
   if (request.url === marcusClient || request.url === otherClient) return clientDocument(request.url);
+
+  if (new URL(request.url).hostname === "cloudflare-dns.com")
+    return Response.json({ Status: 0, Answer: [{ type: 1, data: "1.1.1.1" }] });
+
+  if (request.url === "https://recipes.example.com/coq-au-vin")
+    return new Response(await readFile("tests/fixtures/nyt-coq-au-vin.html", "utf8"));
 
   if (request.url === hookUrl) {
     deliveries.push({ headers: Object.fromEntries(request.headers), body: await request.text() });
@@ -377,6 +388,74 @@ it("grants support only to Marcus's client and keeps it out of other grants", as
   // A ticket message that doesn't exist cannot unlock household tools.
   const forged = await rpc(token, "tools/list", {}, { "Hearth-Ticket-Message": randomUUID() });
   expect(forged.status).toBe(403);
+});
+
+it("requires a ticket key exactly for the writes advertised by discovery", async () => {
+  const { token } = await login(marcusClient, ["support"]);
+
+  if (!token) throw new Error("No support token");
+  const messageId = randomUUID();
+  await site("joe", "/api/marcus/tickets", { ticketId: randomUUID(), messageId, text: "Review a recipe" });
+  const headers = { "Hearth-Ticket-Message": messageId };
+  const listed = await result(token, "tools/list", {}, headers);
+
+  if (!("result" in listed)) throw new Error("Missing ticket tools");
+  const { tools } = ListToolsResultSchema.parse(listed.result);
+  expect(tools).toHaveLength(33);
+  expect(tools.filter((tool) => tool.annotations?.readOnlyHint)).toHaveLength(11);
+  expect(tools.find(({ name }) => name === "import_recipe")?.annotations).toMatchObject({
+    readOnlyHint: true,
+    openWorldHint: true,
+    destructiveHint: false,
+  });
+  expect(tools.find(({ name }) => name === "create_recipes")?.annotations?.readOnlyHint).toBe(false);
+  expect(tools.find(({ name }) => name === "support_update")?.annotations?.readOnlyHint).toBe(false);
+
+  for (const { name, annotations } of tools) {
+    const response = await rpc(token, "tools/call", { name, arguments: {} }, headers);
+    expect(annotations?.readOnlyHint, name).toBeDefined();
+    expect.soft(response.status, name).toBe(annotations?.readOnlyHint ? 200 : 400);
+
+    if (!annotations?.readOnlyHint) expect(response.body, name).toContain("Idempotency-Key");
+  }
+}, 30000);
+
+it("checks ticket access and the import URL before fetching an unsaved draft without a key", async () => {
+  const { token } = await login(marcusClient, ["support"]);
+
+  if (!token) throw new Error("No support token");
+  const messageId = randomUUID();
+  const url = "https://recipes.example.com/coq-au-vin";
+  const params = { name: "import_recipe", arguments: { url } };
+  const headers = { "Hearth-Ticket-Message": messageId };
+  expect((await rpc(token, "tools/call", params, headers)).status).toBe(403);
+  const denied = await result(token, "tools/call", params);
+  expect("error" in denied || denied.result.isError).toBe(true);
+  await site("joe", "/api/marcus/tickets", { ticketId: randomUUID(), messageId, text: "Check this page" });
+
+  const invalid = await rpc(
+    token,
+    "tools/call",
+    { name: params.name, arguments: { url: "http://localhost" } },
+    headers,
+  );
+
+  expect.soft(invalid.body).toContain("Use an HTTPS recipe link from a public website.");
+  const imported = await rpc(token, "tools/call", params, headers);
+  expect.soft(imported.status, imported.body).toBe(200);
+  const keyed = await tool(token, params.name, params.arguments, { ...headers, "Idempotency-Key": "unused" });
+  expect(keyed.structuredContent).toMatchObject({ recipe: { title: "Coq au Vin", source: url } });
+  const db = await worker.getD1Database("DB", "mcp");
+
+  const counts = await db
+    .prepare(`SELECT (SELECT count(*) FROM recipes) recipes,
+    (SELECT count(*) FROM marcus_actions) audits, (SELECT count(*) FROM mcp_idempotency) receipts`)
+    .first();
+
+  expect.soft(counts).toEqual({ recipes: 0, audits: 0, receipts: 0 });
+  expect(JSON.parse(imported.body)).toMatchObject({
+    result: { structuredContent: { recipe: { title: "Coq au Vin", source: url } } },
+  });
 });
 
 it("delivers a signed event for each new household message and lets Marcus reply", async () => {
@@ -919,7 +998,7 @@ it.each(["stale count", "missing attachment target"])(
   },
 );
 
-const interruptions = ["audit rejected", "response lost", "catalog unavailable"];
+const interruptions = ["audit rejected", "response lost", "catalog unavailable", "D1 acknowledgement lost"];
 
 it.each(interruptions)("replays one Marcus commit after %s", async (failure) => {
   const db = await worker.getD1Database("DB", "mcp");
@@ -938,8 +1017,27 @@ it.each(interruptions)("replays one Marcus commit after %s", async (failure) => 
       .first();
 
   let loseResponse = failure === "response lost";
+  let lostAcknowledgement = false;
 
-  const create = (id: number, title = soup.title) => {
+  // Commit to real D1, then lose the answer before the MCP handler can see the batch result.
+  const interruptedDb: D1Database = {
+    prepare: db.prepare.bind(db),
+    exec: db.exec.bind(db),
+    dump: db.dump.bind(db),
+    withSession: db.withSession.bind(db),
+    async batch<T>(statements: D1PreparedStatement[]) {
+      const results = await db.batch<T>(statements);
+
+      if (!lostAcknowledgement && (await db.prepare("SELECT 1 FROM recipes").first())) {
+        lostAcknowledgement = true;
+        throw new Error("D1 acknowledgement lost");
+      }
+
+      return results;
+    },
+  };
+
+  const create = async (id: number, title = soup.title) => {
     const request = new Request(`${mcpOrigin}/mcp`, {
       method: "POST",
       headers: {
@@ -967,27 +1065,29 @@ it.each(interruptions)("replays one Marcus commit after %s", async (failure) => 
       }),
     });
 
-    return actOnce(request, db, "support", message, async (req, action) => {
-      const response = await recipeMcp(
-        db,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        {},
-        { household: true, action },
-      ).fetch(req);
+    const response = await recipeMcp(
+      failure === "D1 acknowledgement lost" ? interruptedDb : db,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      {},
+      { household: true, ticket: { principal: "support", message } },
+    ).fetch(request);
 
-      if (loseResponse) {
-        loseResponse = false;
-        throw new Error("response lost");
-      }
+    if (loseResponse) {
+      loseResponse = false;
+      throw new Error("response lost");
+    }
 
-      return response;
-    });
+    return response;
   };
 
-  if (failure === "catalog unavailable") {
+  if (failure === "D1 acknowledgement lost") {
+    const recovered = await (await create(1)).json();
+    expect(lostAcknowledgement).toBe(true);
+    expect(recovered).toMatchObject({ id: 1, result: { structuredContent: { recipes: [soup] } } });
+  } else if (failure === "catalog unavailable") {
     await db.prepare("ALTER TABLE groceries RENAME TO unavailable").run();
     expect(await (await create(1)).json()).toMatchObject({ result: { isError: true } });
     await db.prepare("ALTER TABLE unavailable RENAME TO groceries").run();
@@ -1011,7 +1111,8 @@ it.each(interruptions)("replays one Marcus commit after %s", async (failure) => 
   expect((await create(4, "Other")).status).toBe(422);
   const one = { recipes: 1, audits: 1, receipts: 1 };
   expect({ interrupted, final: await counts() }).toEqual({
-    interrupted: failure === "response lost" ? one : { recipes: 0, audits: 0, receipts: 0 },
+    interrupted:
+      failure === "response lost" || lostAcknowledgement ? one : { recipes: 0, audits: 0, receipts: 0 },
     final: one,
   });
   expect(retry).toMatchObject({ id: 2, result: { structuredContent: { recipes: [row] } } });

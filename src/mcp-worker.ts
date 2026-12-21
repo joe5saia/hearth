@@ -16,7 +16,7 @@ import {
   pruneCookingSubscriptions,
   SUPPORT_MESSAGE,
 } from "./events";
-import { actOnce, ticketMessage, type Action } from "./marcus-actions";
+import { ticketMessage } from "./marcus-actions";
 import { consentPage } from "./mcp-consent";
 import {
   background,
@@ -299,25 +299,22 @@ export default {
             const delivered = () => void observation.run(background(ctx, deliverEvents(env)), tracer);
             const events = { principal, env, delivered };
 
-            const serve = (request: Request, action?: Action) =>
-              recipeMcp(env.DB, env.AI, observation, tracer, ctx, env, {
-                action,
-                household: auth.scope.includes("recipes") || message !== undefined,
-                ...(support && { support: events }),
-                // The grant's own scope, not a ticket message, opens a day's changes to its webhook.
-                ...(auth.scope.includes("recipes") && cookingEventsEnabled(env) && { cooking: events }),
-                changed: delivered,
-              }).fetch(request, {
-                authInfo: {
-                  token: auth.token,
-                  clientId: auth.clientId ?? "",
-                  scopes: auth.scope,
-                  ...(auth.expiresAt !== undefined && { expiresAt: auth.expiresAt }),
-                  resource: new URL(auth.audience),
-                },
-              });
-
-            return message ? actOnce(request, env.DB, principal, message, serve) : serve(request);
+            return recipeMcp(env.DB, env.AI, observation, tracer, ctx, env, {
+              ...(message && { ticket: { principal, message } }),
+              household: auth.scope.includes("recipes") || message !== undefined,
+              ...(support && { support: events }),
+              // The grant's own scope, not a ticket message, opens a day's changes to its webhook.
+              ...(auth.scope.includes("recipes") && cookingEventsEnabled(env) && { cooking: events }),
+              changed: delivered,
+            }).fetch(request, {
+              authInfo: {
+                token: auth.token,
+                clientId: auth.clientId ?? "",
+                scopes: auth.scope,
+                ...(auth.expiresAt !== undefined && { expiresAt: auth.expiresAt }),
+                resource: new URL(auth.audience),
+              },
+            });
           },
         },
         defaultHandler: {

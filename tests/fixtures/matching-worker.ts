@@ -1,6 +1,5 @@
 import server from "../../src/server";
 import { recipeMcp } from "../../src/mcp";
-import { actOnce, type Action } from "../../src/marcus-actions";
 import type { WebsiteEnv } from "../../alchemy.run";
 
 /**
@@ -57,23 +56,25 @@ export default {
       if (new URL(request.url).pathname !== "/mcp")
         return await server.fetch(incoming, { ...env, AI: ai }, background);
 
-      const serve = (req: Request, action?: Action) =>
-        recipeMcp(env.DB, ai, undefined, undefined, background, {}, { household: true, action }).fetch(req);
+      const message = {
+        ticketId: "matching",
+        messageId: "message",
+        authorId: "member",
+        authorName: "Member",
+      };
 
-      if (!request.headers.has("Idempotency-Key")) return await serve(incoming);
-
-      return await actOnce(
-        incoming,
+      return await recipeMcp(
         env.DB,
-        "support",
+        ai,
+        undefined,
+        undefined,
+        background,
+        {},
         {
-          ticketId: "matching",
-          messageId: "message",
-          authorId: "member",
-          authorName: "Member",
+          household: true,
+          ...(request.headers.has("Idempotency-Key") && { ticket: { principal: "support", message } }),
         },
-        serve,
-      );
+      ).fetch(incoming);
     } catch (error) {
       if (controller?.signal.aborted) return new Response(null, { status: 499 });
       throw error;
