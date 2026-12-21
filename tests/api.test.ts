@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, expectTypeOf, it } from "vitest";
 import { convertV4MiniflareOptions } from "miniflare";
 import { TestWorker as Miniflare, type JsonBody } from "./fixtures/test-worker";
+import { sampleRace } from "./fixtures/sample-race";
 import { shoppingRace } from "./fixtures/shopping-race";
 import { rolldown } from "rolldown";
 import { readFile, readdir } from "node:fs/promises";
@@ -4398,6 +4399,29 @@ describe("real Worker with disposable SQLite D1", () => {
       (await worker.dispatchFetch("http://localhost/api/recipes", { method: "PUT", body: "{}" })).status,
     ).toBe(415);
   });
+  it.each(["lemon-chicken", "personal-soup"])(
+    "refuses sample setup when %s wins the first recipe",
+    async (id) => {
+      const { racingDb, checkHousehold } = sampleRace(await worker.getD1Database("DB"), id);
+      // SAFETY: LOCAL_DEV routes this request to the same disposable D1 as the other website races.
+      const env = { DB: racingDb, LOCAL_DEV: "true" } as WebsiteEnv;
+
+      const response = await server.fetch(
+        new Request("http://localhost/api/demo?today=2026-09-27", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+        }),
+        env,
+      );
+
+      expect.soft(response.status).toBe(409);
+      expect
+        .soft(await response.json())
+        .toEqual({ error: "Sample recipes are only added to an empty household." });
+      await checkHousehold();
+    },
+  );
   it("seeds only an empty household and refuses overwriting an existing collection", async () => {
     const grocery = {
       id: "demo-link",

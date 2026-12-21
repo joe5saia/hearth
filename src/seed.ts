@@ -1,5 +1,14 @@
 import { Schema } from "effect";
-import { addDays, weekStart, RecipeSchema, MealSchema, GroceryItemSchema } from "./domain";
+import {
+  addDays,
+  weekStart,
+  RecipeSchema,
+  MealSchema,
+  GroceryItemSchema,
+  type CalendarDate,
+  type GroceryItem,
+  type Recipe,
+} from "./domain";
 
 /** Illustrative catalog packages and links, not a live store catalog. */
 export const sampleGroceries = Schema.decodeSync(Schema.Array(GroceryItemSchema))([
@@ -226,10 +235,7 @@ export const sampleRecipes = Schema.decodeSync(Schema.Array(RecipeSchema))([
   },
 ]);
 
-/** Creates starter meals relative to the Saturday week start containing the supplied local calendar date. */
-export function sampleMeals(today: string) {
-  const start = weekStart(today);
-
+function sampleMeals(start: CalendarDate) {
   return Schema.decodeSync(Schema.Array(MealSchema))([
     {
       id: "sample-1",
@@ -265,4 +271,49 @@ export function sampleMeals(today: string) {
       note: "Taco night!",
     },
   ]);
+}
+
+/** Publish from the list insert, with all dependent writes following it in the same D1 batch. */
+export function sampleStatements(
+  db: D1Database,
+  today: CalendarDate,
+  groceries: readonly GroceryItem[],
+  recipes: readonly Recipe[],
+) {
+  const start = weekStart(today);
+  // An existing sample-list cannot authorize this request. Only this transaction can
+  // see the new list under its temporary ID, even after the first recipe is inserted.
+  const listId = crypto.randomUUID();
+  const admitted = "EXISTS (SELECT 1 FROM shopping_lists WHERE id=?1)";
+
+  return {
+    admission: db
+      .prepare("INSERT INTO shopping_lists(id,date) SELECT ?,? WHERE NOT EXISTS (SELECT 1 FROM recipes)")
+      .bind(listId, start),
+    following: [
+      db
+        .prepare(`INSERT INTO groceries(id,name,url,aisle,quantity,unit,aliases)
+          SELECT value->>'id',value->>'name',value->>'url',value->>'aisle',
+            value->>'quantity',value->>'unit',value->>'aliases'
+          FROM json_each(?2) WHERE ${admitted}`)
+        .bind(listId, JSON.stringify(groceries)),
+      db
+        .prepare(`INSERT INTO recipes(id,title,description,servings,minutes,category,photo,source,ingredients,instructions)
+          SELECT value->>'id',value->>'title',value->>'description',value->>'servings',value->>'minutes',
+            coalesce((SELECT name FROM collections WHERE name=value->>'category' COLLATE BINARY),''),
+            value->>'photo',value->>'source',value->>'ingredients',value->>'instructions'
+          FROM json_each(?2) WHERE ${admitted}`)
+        .bind(listId, JSON.stringify(recipes)),
+      // The meal insert trigger captures each newly linked recipe, including household grocery IDs.
+      db
+        .prepare(`INSERT INTO meals(id,recipeId,date,slot,scale,note)
+          SELECT value->>'id',value->>'recipeId',value->>'date',value->>'slot',value->>'scale',value->>'note'
+          FROM json_each(?2) WHERE ${admitted}`)
+        .bind(listId, JSON.stringify(sampleMeals(start))),
+      // Attach items only to the list just renamed. An occupied ID rolls back the entire batch.
+      db.prepare("UPDATE shopping_lists SET id='sample-list' WHERE id=?").bind(listId),
+      db.prepare(`INSERT INTO shopping_list_items(list_id,grocery_id,sources)
+        SELECT 'sample-list',id,'[]' FROM groceries WHERE changes()=1 AND id IN ('sample-beans','sample-spinach')`),
+    ],
+  };
 }

@@ -28,7 +28,6 @@ import {
   type ShoppingOrder,
   type CalendarDate,
   type GroceryId,
-  weekStart,
 } from "./domain";
 import {
   commit,
@@ -40,9 +39,9 @@ import {
   staleWrite,
   deleteVersion,
 } from "./storage";
-import { decodeRecipes, recipeStatement, matchRecipeIngredients } from "./recipes";
-import { decodeGroceries, getGroceries, groceryStatement, matchGrocery } from "./groceries";
-import { sampleRecipes, sampleMeals, sampleGroceries } from "./seed";
+import { decodeRecipes, matchRecipeIngredients } from "./recipes";
+import { decodeGroceries, getGroceries, matchGrocery } from "./groceries";
+import { sampleRecipes, sampleStatements, sampleGroceries } from "./seed";
 import { record } from "./observability";
 import { preparePhoto } from "./photos";
 
@@ -54,8 +53,6 @@ const ok = { ok: true } as const;
 const decodeCollection = decodeStored(SavedCollectionSchema);
 
 const decodeCollections = decodeStored(Schema.Array(SavedCollectionSchema));
-
-const decodeCollectionNames = decodeStored(Schema.Array(Schema.Struct({ name: Schema.String })));
 
 const decodeShoppingList = decodeStored(ShoppingListSchema);
 
@@ -688,21 +685,12 @@ export const setShoppingOrder = Effect.fn("household.setShoppingOrder")(function
   return { ...ok, ...token };
 });
 
-/** Atomically adds sample content only after observing an empty recipe catalog. */
+/** Adds the entire sample week only if the recipe catalog is empty at commit. */
 export const addDemoData = Effect.fn("household.addDemoData")(function* (
   db: D1Database,
   today: CalendarDate,
 ) {
   yield* validate(DateSchema, today, "Choose a valid sample week.");
-  const existing = yield* database(() => db.prepare("SELECT id FROM recipes LIMIT 1").first());
-
-  if (existing)
-    return yield* new Conflict({ message: "Sample recipes are only added to an empty household." });
-
-  const collections = yield* database(() => db.prepare("SELECT name FROM collections").all());
-
-  const namesInStorage = yield* decodeCollectionNames(collections.results);
-
   const groceries = yield* getGroceries(db);
 
   const additions = sampleGroceries.filter(
@@ -714,40 +702,11 @@ export const addDemoData = Effect.fn("household.addDemoData")(function* (
   );
 
   const linkedSamples = yield* matchRecipeIngredients(db, sampleRecipes, [...groceries, ...additions]);
-  const meals: D1PreparedStatement[] = [];
+  const { admission, following } = sampleStatements(db, today, additions, linkedSamples);
+  const [list] = yield* commit(db, [admission], {}, following);
 
-  for (const meal of sampleMeals(today)) {
-    const change = mealRecipeChange(meal, null);
-
-    if ("error" in change) return yield* new ValidationError({ message: change.error });
-    meals.push(mealStatement(db, meal, change, null));
-  }
-
-  yield* commit(
-    db,
-    [
-      ...additions.map((grocery) => groceryStatement(db, grocery, null)),
-      ...linkedSamples.map((recipe) =>
-        recipeStatement(
-          db,
-          {
-            ...recipe,
-            category: namesInStorage.some((collection) => collection.name === recipe.category)
-              ? recipe.category
-              : "",
-          },
-          null,
-        ),
-      ),
-      ...meals,
-      db.prepare("INSERT INTO shopping_lists(id,date) VALUES('sample-list',?)").bind(weekStart(today)),
-      db.prepare(
-        `INSERT INTO shopping_list_items(list_id,grocery_id,sources)
-          SELECT 'sample-list',id,'[]' FROM groceries WHERE id IN ('sample-beans','sample-spinach')`,
-      ),
-    ],
-    { when: "1" },
-  );
+  if (!list.meta.changes)
+    return yield* new Conflict({ message: "Sample recipes are only added to an empty household." });
 
   return ok;
 });

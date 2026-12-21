@@ -1,6 +1,7 @@
 import { beforeAll, beforeEach, afterEach, expect, it } from "vitest";
 import { convertV4MiniflareOptions } from "miniflare";
 import { TestWorker as Miniflare } from "./fixtures/test-worker";
+import { sampleRace } from "./fixtures/sample-race";
 import { shoppingRace } from "./fixtures/shopping-race";
 import { recipeMcp } from "../src/mcp";
 import { sentrySink } from "./fixtures/sentry";
@@ -2600,6 +2601,66 @@ it("imports an unsaved non-NYT draft, refuses unsafe URLs, and saves the reviewe
   expect(saved).toEqual({ ...imported.recipe, id: saved.id, revision: expect.any(String) });
   await success("delete_recipe", { id: saved.id });
 });
+
+it.each(["lemon-chicken", "personal-soup"])(
+  "refuses sample setup without an audit when %s wins the first recipe",
+  async (id) => {
+    const db = await worker.getD1Database("DB");
+    const { racingDb, checkHousehold } = sampleRace(db, id);
+    const message = { ticketId: "sample", messageId: "request", authorId: "cook", authorName: "Cook" };
+    await db
+      .prepare(
+        "INSERT INTO marcus_tickets(id,title,opened_by,opened_by_name) VALUES('sample','Add samples','cook','Cook')",
+      )
+      .run();
+
+    const mcp = recipeMcp(
+      racingDb,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      {},
+      {
+        household: true,
+        ticket: { principal: "support", message },
+      },
+    );
+
+    const setup = async (key: string) => {
+      const init = rpcRequest(
+        "tools/call",
+        { name: "add_demo_data", arguments: { today: "2033-04-04" } },
+        token,
+      );
+
+      const request = new Request(`${origin}/mcp`, init);
+      request.headers.set("Idempotency-Key", key);
+
+      return (await mcp.fetch(request)).json();
+    };
+
+    const audits = () =>
+      db.prepare("SELECT count(*) AS n FROM marcus_actions WHERE tool='add_demo_data'").first("n");
+
+    const refusal = await setup("original");
+    expect.soft(refusal).toMatchObject({
+      result: {
+        isError: true,
+        content: [{ type: "text", text: "Sample recipes are only added to an empty household." }],
+      },
+    });
+    expect.soft(await audits()).toBe(0);
+    await checkHousehold();
+
+    await db.prepare("DELETE FROM recipes WHERE id=?").bind(id).run();
+    expect(await setup("original")).toEqual(refusal);
+    expect(await audits()).toBe(0);
+    expect(await setup("fresh")).toMatchObject({ result: { structuredContent: { ok: true } } });
+    expect(await audits()).toBe(1);
+    expect((await success("search_recipes", {})).pagination.total).toBe(6);
+  },
+);
 
 it("does not derive shopping needs from scaled meals and seeds only an empty household", async () => {
   const {
