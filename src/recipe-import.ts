@@ -131,51 +131,63 @@ const fractions = new Map(
   }),
 );
 
-/** Keeps ambiguous ingredient wording intact and flags it for quantity/unit review. */
-export function parseIngredient(line: string) {
-  const original = plainText(line);
-
-  const normalized = original
+function expandFractions(text: string) {
+  return text
     .replace(/[¼½¾⅓⅔⅛⅜⅝⅞]/g, (value) => ` ${fractions.get(value)}`)
     .replace(/⁄/g, "/")
     .trim();
+}
 
-  const match = normalized.match(/^(\d+\s+\d+\/\d+|\d+\/\d+|\d+(?:\.\d+)?)\s+(.+)$/);
+function leadingAmount(original: string) {
+  // Capture the remainder before expanding fractions so preparation notes keep their spelling.
+  const match = original.match(/^((?:\d+\s+)?\d+[/⁄]\d+|(?:\d+\s*)?[¼½¾⅓⅔⅛⅜⅝⅞]|\d+(?:\.\d+)?)\s+(.+)$/);
+
+  if (!match) return;
+  const [, token, rest] = match;
+
+  const quantity = expandFractions(token)
+    .split(/\s+/)
+    .reduce((sum, part) => {
+      const [numerator, denominator = "1"] = part.split("/");
+
+      return sum + Number(numerator) / Number(denominator);
+    }, 0);
+
+  // Another amount, range or alternative measure needs review. Allow "plus more for serving".
+  if (
+    !Number.isFinite(quantity) ||
+    quantity <= 0 ||
+    /^(?:to\s|or\s|[\p{N}./⁄+–—-])/iu.test(rest) ||
+    /\b(?:plus|minus|or|x)\s+\p{N}/iu.test(rest) ||
+    /^[a-z.]+\s*[/⁄]\s*\p{N}/iu.test(rest)
+  )
+    return;
+
+  return { quantity, rest };
+}
+
+/** Keeps ambiguous ingredient wording intact and flags it for quantity/unit review. */
+export function parseIngredient(line: string) {
+  const original = plainText(line);
   const pinch = original.match(/^pinch\s+(.+)$/i);
 
   if (pinch) return { ingredient: { quantity: 1, unit: "pinch" as const, name: pinch[1] }, review: false };
 
-  if (!match) return { ingredient: { quantity: 1, unit: "each" as const, name: original }, review: true };
+  const review = { ingredient: { quantity: 1, unit: "each" as const, name: original }, review: true };
+  const amount = leadingAmount(original);
 
-  const amount = match[1].split(/\s+/).reduce((sum, part) => {
-    const [numerator, denominator = "1"] = part.split("/");
-
-    return sum + Number(numerator) / Number(denominator);
-  }, 0);
-
-  // Only normalize the leading amount; keep fractions in preparation notes intact.
-  const rest = original.replace(/^[\d\s./⁄¼½¾⅓⅔⅛⅜⅝⅞]+/, "").trim();
-
-  // Ranges, arithmetic and alternative measures need review rather than a guessed amount.
-  // Match numeric additions, not notes such as "plus more for serving".
-  if (
-    !Number.isFinite(amount) ||
-    amount <= 0 ||
-    /^(?:to\s|[-–])/i.test(rest) ||
-    /\b(?:plus|minus)\s+\d/i.test(normalized) ||
-    /^[a-z.]+\s*\/\s*\d/i.test(match[2])
-  )
-    return { ingredient: { quantity: 1, unit: "each" as const, name: original }, review: true };
+  if (!amount) return review;
+  const { quantity, rest } = amount;
   const [word] = rest.split(/\s+/);
   const unit = unitNames.get(word.toLowerCase().replace(/\.$/, ""));
   const garlic = rest.match(/^(?:garlic cloves?\b|cloves?\s+(?:of\s+)?garlic\b)(.*)$/i);
   const name = garlic ? `garlic${garlic[1]}` : unit ? rest.slice(word.length).trim() : rest;
 
-  if (!name) return { ingredient: { quantity: 1, unit: "each" as const, name: original }, review: true };
+  if (!name) return review;
 
   return {
     ingredient: {
-      quantity: amount,
+      quantity,
       unit: garlic ? ("clove" as const) : (unit ?? ("each" as const)),
       name,
     },
@@ -412,9 +424,7 @@ async function htmlItems(html: string) {
 }
 
 const comparable = (text: string) =>
-  plainText(text)
-    .replace(/[¼½¾⅓⅔⅛⅜⅝⅞]/g, (value) => ` ${fractions.get(value)}`)
-    .replace(/⁄/g, "/")
+  expandFractions(plainText(text))
     .toLowerCase()
     .replace(/[^\p{L}\p{N}/.]+/gu, " ")
     .trim();

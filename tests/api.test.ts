@@ -172,6 +172,9 @@ function options(
           }
 
           if (url.hostname === "recipes.example.com") {
+            if (url.pathname === "/amounts")
+              return new Response(await readFile("tests/fixtures/ingredient-amounts.html", "utf8"));
+
             if (url.pathname === "/sections-edge")
               return new Response(
                 `<script type="application/ld+json">${JSON.stringify({
@@ -4465,6 +4468,50 @@ describe("real Worker with disposable SQLite D1", () => {
     const before = await (await worker.dispatchFetch("http://localhost/api/household")).json();
     expect((await send("demo?today=2026-09-27", "POST", "{}")).status).toBe(500);
     expect(await (await worker.dispatchFetch("http://localhost/api/household")).json()).toEqual(before);
+  });
+  it("imports ambiguous amounts for review without changing the household", async () => {
+    const household = async () => (await worker.dispatchFetch("http://localhost/api/household")).json();
+    const before = await household();
+
+    const response = await send(
+      "recipes/import",
+      "POST",
+      JSON.stringify({ url: "https://recipes.example.com/amounts" }),
+    );
+
+    expect(response.status).toBe(200);
+
+    const { recipe, warnings } = Schema.decodeUnknownSync(
+      Schema.Struct({ recipe: RecipeSchema, warnings: Schema.Array(Schema.String) }),
+    )(await response.json());
+
+    expect(await household()).toEqual(before);
+    const review = (name: string) => ({ name, originalText: name, quantity: 1, unit: "each" });
+    expect.soft(recipe.ingredients).toEqual([
+      review("2 400 g cans tomatoes"),
+      review("1 or 2 onions"),
+      { quantity: 1.5, unit: "cup", name: "flour", originalText: "1 ½ cups flour" },
+      {
+        quantity: 1.25,
+        unit: "cup",
+        name: "cheese, cut into ½-inch cubes",
+        originalText: "1¼ cups cheese, cut into ½-inch cubes",
+      },
+      {
+        quantity: 1.5,
+        unit: "tbsp",
+        name: "oil, plus more for serving",
+        originalText: "1 1⁄2 tablespoons oil, plus more for serving",
+      },
+      review("1 cup plus ½ cup milk"),
+      review("1/0 tsp salt"),
+      review("2 cups or 3 cups spinach"),
+    ]);
+    expect(warnings).toEqual(
+      [1, 2, 6, 7, 8].map((line) =>
+        expect.stringContaining(`Review ingredient ${line}: “${recipe.ingredients[line - 1].originalText}”`),
+      ),
+    );
   });
   it("imports a draft without writing, then persists reviewed fields and the exact source URL", async () => {
     const source =

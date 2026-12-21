@@ -543,6 +543,9 @@ beforeAll(async () => {
               if (new URL(req.url).hostname === "cloudflare-dns.com")
                 return Response.json({ Status: 0, Answer: [{ type: 1, data: "1.1.1.1" }] });
 
+              if (req.url === "https://recipes.example.com/amounts")
+                return new Response(await readFile("tests/fixtures/ingredient-amounts.html", "utf8"));
+
               if (
                 req.url === "https://cooking.nytimes.com/recipes/1021434-coq-au-vin" ||
                 req.url === "https://recipes.example.com/coq-au-vin"
@@ -2549,6 +2552,20 @@ it("saves, lists, edits and deletes note-only meals through RPC without shopping
   expect((await success("list_meals", range)).meals).toEqual([{ ...edited, revision: expect.any(String) }]);
   await success("delete_meal", { id: meal.id });
   expect((await success("list_meals", range)).meals).toEqual([]);
+});
+
+it("imports ambiguous amounts with their warnings and leaves the recipe unsaved", async () => {
+  const before = await success("search_recipes", {});
+  const { recipe, warnings } = await success("import_recipe", { url: "https://recipes.example.com/amounts" });
+  expect(await success("search_recipes", {})).toEqual(before);
+  expect(recipe.ingredients[2]).toMatchObject({ quantity: 1.5, unit: "cup", name: "flour" });
+
+  for (const [index, name] of ["2 400 g cans tomatoes", "1 or 2 onions"].entries()) {
+    expect.soft(recipe.ingredients[index]).toEqual({ name, originalText: name, quantity: 1, unit: "each" });
+    expect
+      .soft(warnings)
+      .toContainEqual(expect.stringContaining(`Review ingredient ${index + 1}: “${name}”`));
+  }
 });
 
 it("imports an unsaved non-NYT draft, refuses unsafe URLs, and saves the reviewed draft", async () => {
