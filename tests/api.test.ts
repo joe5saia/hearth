@@ -3595,6 +3595,42 @@ describe("real Worker with disposable SQLite D1", () => {
     });
   });
 
+  it("attaches sources only while the reviewed grocery still exists", async () => {
+    const db = await worker.getD1Database("DB");
+    await db.batch([
+      db.prepare("INSERT INTO shopping_lists(id,date,label) VALUES('trip','2026-11-01','')"),
+      db.prepare(
+        "INSERT INTO groceries(id,name,url,aisle,quantity,unit,aliases) VALUES('rice','Rice','','',1,'each','[]'),('oil','Oil','','',1,'each','[]')",
+      ),
+    ]);
+    const path = "shopping-lists/trip/items";
+    const add = (...items: JsonBody[]) => send(path, "POST", JSON.stringify({ items }));
+    const attach = { groceryId: "rice", sources: [{ title: "Dinner" }], attachOnly: true };
+
+    const rows = async () =>
+      (
+        await db
+          .prepare("SELECT grocery_id,packages,sources FROM shopping_list_items ORDER BY grocery_id")
+          .all()
+      ).results;
+
+    expect((await add({ groceryId: "rice", packages: 4 })).status).toBe(200);
+    expect((await add(attach)).status).toBe(200);
+    expect(await rows()).toEqual([
+      { grocery_id: "rice", packages: 4, sources: JSON.stringify(attach.sources) },
+    ]);
+    await send(path, "DELETE", JSON.stringify({ groceryIds: ["rice"] }));
+    const response = await add(attach, { groceryId: "oil" });
+    expect({ status: response.status, rows: await rows() }).toEqual({ status: 400, rows: [] });
+
+    for (const change of [{ packages: 5 }, { replace: true }, { checked: 1 }])
+      expect((await add({ ...attach, ...change })).status).toBe(400);
+    expect((await add({ groceryId: "rice", sources: attach.sources })).status).toBe(200);
+    expect(await rows()).toEqual([
+      { grocery_id: "rice", packages: 1, sources: JSON.stringify(attach.sources) },
+    ]);
+  });
+
   it("only replaces the reviewed purchase, including its checked state", async () => {
     const db = await worker.getD1Database("DB");
     await db.batch([

@@ -341,6 +341,51 @@ try {
           }
         } finally { for (const entry of edgeMeals) await api("meals", "PUT", entry); }
       });
+      for (const refresh of [false, true]) await check(`removed rice stays off ${refresh ? "with" : "without"} refresh`, async () => {
+        const path = `shopping-lists/${list.id}/items`;
+        const rice = { ...grocery, id: id(), name: "Rice", aliases: [] }, oil = { ...rice, id: id(), name: "Oil" };
+        const dinner = { ...recipe, id: id(), title: "Fried rice", ingredients: [
+          { name: rice.name, groceryItemId: rice.id, quantity: 2000, unit: "g" },
+          { name: oil.name, groceryItemId: oil.id, quantity: 200, unit: "g" },
+        ] };
+        try {
+          for (const product of [rice, oil]) await api("groceries", "PUT", product);
+          await api("recipes", "PUT", dinner);
+          await api(path, "POST", { items: [{ groceryId: rice.id, packages: 4 }] });
+          await open(`#/shopping?list=${list.id}&view=shopping-recipes`);
+          await dialog().getByRole("checkbox", { name: /Fried rice/ }).check();
+          await dialog().getByRole("button", { name: "Review items" }).click();
+          await expect(dialog()).toContainText("1 already on this list");
+          await api(path, "DELETE", { groceryIds: [rice.id] });
+          const removed = dialog().getByRole("checkbox", { name: /Rice/ });
+          if (refresh) {
+            await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+            await expect(removed).toBeVisible();
+            console.log(`refreshed rice selected=${await removed.isChecked()}`);
+            await expect(removed).not.toBeChecked();
+          }
+          const response = page.waitForResponse(r => r.url().endsWith(path) && r.request().method() === "POST");
+          await dialog().getByRole("button", { name: "Add 1 item" }).click();
+          const result = await response;
+          const state = Schema.decodeUnknownSync(HouseholdSchema)(await (await fetch(`${root}/api/household`)).json());
+          const rows = listItems(state);
+          console.log(`refresh=${refresh} status=${result.status()} rice=${rows.find(row => row.groceryId === rice.id)?.packages ?? "absent"} oil=${rows.some(row => row.groceryId === oil.id)}`);
+          assert.equal(rows.some(row => row.groceryId === rice.id), false);
+          assert.equal(rows.some(row => row.groceryId === oil.id), refresh);
+          assert.equal(result.status(), refresh ? 200 : 400);
+          if (!refresh) {
+            await expect(dialog()).toContainText("no items were added");
+            await expect(removed).toBeVisible();
+            await expect(removed).not.toBeChecked();
+            await expect(dialog().getByRole("checkbox", { name: /Oil/ })).toBeChecked();
+            await shot("rice-removed");
+          }
+        } finally {
+          await api(path, "DELETE", { groceryIds: [rice.id, oil.id] });
+          await api(`recipes/${dinner.id}`, "DELETE");
+          for (const product of [rice, oil]) await api(`groceries/${product.id}`, "DELETE");
+        }
+      });
       for (const refresh of [false, true]) await check(`replacement approval keeps 5 ${refresh ? "with" : "without"} refresh`, async () => {
         const path = `shopping-lists/${list.id}/items`;
         const dinner = { ...recipe, id: id(), title: "Two bags of lentils", ingredients: [{ ...recipe.ingredients[0], quantity: 1000 }] };

@@ -23,6 +23,7 @@ import {
   ShoppingListSchema,
   ShoppingListItemSchema,
   ShoppingPurchaseSchema,
+  ShoppingAdditionSchema,
   PackageCountSchema,
   ExpectedRevisionSchema,
   RecipeInputFields,
@@ -156,6 +157,10 @@ const shoppingSource = Schema.Struct({
 
 const shoppingAddition = Schema.Struct({
   groceryId: GroceryId,
+  attachOnly: ShoppingAdditionSchema.fields.attachOnly.annotate({
+    description:
+      "Send true with sources alone to credit an existing purchase. A removed item rejects the batch.",
+  }),
   packages: Schema.optionalKey(
     PackageCountSchema.annotate({
       description:

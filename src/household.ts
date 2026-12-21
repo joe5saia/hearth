@@ -423,7 +423,12 @@ export const addShoppingItems = Effect.fn("household.addShoppingItems")(function
     "Add between 1 and 500 groceries, each once, with whole package counts.",
   );
 
-  for (const { groceryId, replace, expectedPurchase } of additions) {
+  for (const { groceryId, replace, expectedPurchase, attachOnly, packages, checked, sources } of additions) {
+    if (attachOnly && (!sources?.length || replace || packages !== undefined || checked !== undefined))
+      return yield* new ValidationError({
+        message: "Attach sources without changing the package count or pickup status.",
+      });
+
     if (
       expectedPurchase &&
       (!replace || expectedPurchase.listId !== listId || expectedPurchase.groceryId !== groceryId)
@@ -456,6 +461,7 @@ export const addShoppingItems = Effect.fn("household.addShoppingItems")(function
             COALESCE(json_extract(j.value,'$.checked'),0) AS pickup,
             COALESCE(json_extract(j.value,'$.sources'),'[]') AS reasons,
             COALESCE(json_extract(j.value,'$.replace'),0) AS replacing,
+            json_extract(j.value,'$.attachOnly') AS attaching,
             json_extract(j.value,'$.expectedPurchase.packages') AS expected_count,
             json_extract(j.value,'$.expectedPurchase.checked') AS expected_check
           FROM chunks CROSS JOIN json_each(chunks.payload) j
@@ -467,7 +473,7 @@ export const addShoppingItems = Effect.fn("household.addShoppingItems")(function
           COALESCE(quantity,saved,1),reasons,CASE WHEN pickup THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') END
         FROM requested
         WHERE EXISTS (SELECT 1 FROM shopping_lists WHERE id=?1)
-          AND NOT EXISTS (SELECT 1 FROM requested WHERE id IS NULL OR (expected_count IS NOT NULL AND saved IS NULL))
+          AND NOT EXISTS (SELECT 1 FROM requested WHERE id IS NULL OR (saved IS NULL AND (attaching OR expected_count IS NOT NULL)))
           AND (saved IS NULL
             OR (replacing AND (expected_count IS NULL OR (saved=expected_count AND picked=expected_check)))
             OR (NOT replacing AND picked=0 AND (quantity IS NULL OR saved=quantity)))

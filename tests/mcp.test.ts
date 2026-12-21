@@ -2010,6 +2010,13 @@ it("manages dated shopping lists by ID: sources, conflicts, replace, checks, rem
   expect(
     await success("remove_shopping_items", { listId: weekly.id, groceryIds: [milk.id, "lifecycle-absent"] }),
   ).toEqual({ removed: 1 });
+  const attachment = { groceryId: milk.id, attachOnly: true, sources: [porridge] };
+  const removed = await call("add_shopping_items", { listId: weekly.id, items: [attachment] });
+  expect(removed.isError).toBe(true);
+  expect(removed.content[0].text).toContain("no items were added");
+  expect((await success("add_shopping_items", { listId: topUp.id, items: [attachment] })).unchanged).toEqual([
+    milk.id,
+  ]);
   expect((await read(weekly.id)).items.map((item) => item.groceryId)).toEqual([eggs.id, oats.id]);
   expect((await read(topUp.id)).items.map((item) => item.groceryId)).toEqual([milk.id]);
   expect(await success("remove_shopping_items", { listId: weekly.id, groceryIds: [milk.id] })).toEqual({

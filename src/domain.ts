@@ -311,9 +311,10 @@ export const ShoppingListItemSchema = Schema.Struct({
 /** Validated list membership with its purchase progress and package count. */
 export type ShoppingListItem = typeof ShoppingListItemSchema.Type;
 
-/** One requested addition. Existing rows only change when replace is true. */
+/** Only replace changes a purchase. An attachment can merge sources but cannot create a purchase. */
 export const ShoppingAdditionSchema = Schema.Struct({
   groceryId: GroceryId,
+  attachOnly: Schema.optionalKey(Schema.Literal(true)),
   packages: Schema.optional(PackageCountSchema).annotate({
     description: "Whole packages to buy. Omit for one on new rows, or to keep an existing row's count.",
   }),
@@ -361,6 +362,8 @@ export function decideShoppingAddition<P extends typeof ShoppingPurchaseSchema.T
   item: ShoppingAddition,
   prior: P | undefined,
 ) {
+  if (item.attachOnly && !prior) return { kind: "conflict", prior } as const;
+
   if (item.expectedPurchase && (!prior || !samePurchase(item.expectedPurchase, prior)))
     return { kind: "conflict", prior } as const;
 

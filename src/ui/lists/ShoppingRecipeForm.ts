@@ -52,6 +52,12 @@ function membership<A>(values: ReadonlySet<A>, value: A, included: boolean) {
   return next;
 }
 
+function purchases({ data, list }: { data: State["data"]; list: typeof ShoppingListSchema.Type }) {
+  return new Map(
+    data.shoppingItems.filter((item) => item.listId === list.id).map((item) => [item.groceryId, item]),
+  );
+}
+
 const Form = Html.component({
   name: "ShoppingRecipeForm",
   props: Schema.Struct({
@@ -75,12 +81,15 @@ const Form = Html.component({
     $.set({
       selected: new Set<string>(),
       reviewing: false,
-      excluded: new Set<GroceryId>(),
+      excluded: new Set(purchases($.props).keys()),
       updates: new Map<GroceryId, typeof ShoppingPurchaseSchema.Type>(),
       packageCounts: new Map<GroceryId, string>(),
     }).run(focusHeading),
   onPropsChange: (next, previous) =>
-    next.list.id !== previous.list.id || next.data.shoppingItems !== previous.data.shoppingItems
+    !next.busy &&
+    (previous.busy ||
+      next.list.id !== previous.list.id ||
+      next.data.shoppingItems !== previous.data.shoppingItems)
       ? Message.RefreshedPurchases()
       : undefined,
   update: {
@@ -97,22 +106,18 @@ const Form = Html.component({
       return $.evolve({ updates });
     },
     RefreshedPurchases: ($) => {
-      if (!$.model.updates.size) return $.model;
       const updates = new Map($.model.updates);
-      const excluded = new Set($.model.excluded);
+
+      const entries = purchases($.props);
 
       for (const [id, purchase] of updates) {
-        const entry = $.props.data.shoppingItems.find(
-          (item) => item.listId === $.props.list.id && item.groceryId === id,
-        );
+        const entry = entries.get(id);
 
         if (!entry || !samePurchase(purchase, entry)) updates.delete(id);
-
-        // A removed purchase must not turn into a preselected new addition.
-        if (!entry) excluded.add(id);
       }
 
-      return $.evolve({ updates, excluded });
+      // Existing purchases never confer permission to buy a missing item. Ignore our own optimistic rows.
+      return $.evolve({ updates, excluded: (current) => new Set([...current, ...entries.keys()]) });
     },
     ChangedPackages: ($, { id, value }) =>
       $.evolve({ packageCounts: (current) => new Map(current).set(id, value) }),
@@ -125,7 +130,7 @@ const Form = Html.component({
   },
   view: (h, { selected, reviewing, excluded, updates, packageCounts }) => {
     const {
-      data: { recipes, meals, groceries, shoppingItems },
+      data: { recipes, meals, groceries },
       list,
       busy,
       error,
@@ -168,9 +173,7 @@ const Form = Html.component({
 
     type Row = (typeof linked)[number];
 
-    const entries = new Map(
-      shoppingItems.filter((entry) => entry.listId === list.id).map((entry) => [entry.groceryId, entry]),
-    );
+    const entries = purchases(h.props);
 
     const countFor = (row: Row) =>
       packageCounts.get(row.item.id) ??
@@ -254,7 +257,7 @@ const Form = Html.component({
           replace: !!expectedPurchase,
           expectedPurchase,
         })),
-        ...same.map(({ item, sources }) => ({ groceryId: item.id, sources })),
+        ...same.map(({ item, sources }) => ({ groceryId: item.id, sources, attachOnly: true as const })),
       ];
 
       return Message.Submitted({ action: Action.AddedFromMeals({ list, additions }) });
