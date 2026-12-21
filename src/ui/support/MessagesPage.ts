@@ -71,7 +71,7 @@ const Model = Schema.Struct({
   selected,
   reading: Schema.Boolean,
   draft: Schema.String,
-  sending: Schema.Boolean,
+  pending: Schema.NullOr(Schema.Literals(["submitted", "edited"])),
   retry: Schema.NullOr(outgoing),
   error: Schema.String,
   generation: Schema.Number,
@@ -87,7 +87,8 @@ const Message = UiSchema.TaggedEnum({
   Failed: { generation: Schema.Number, retry: outgoing, error: Schema.String },
 });
 
-class Send extends Command.Service<Send>()("Marcus/Send", {
+/** Only an unconfirmed send of the same text to the same ticket may reuse IDs. */
+export class Send extends Command.Service<Send>()("Marcus/Send", {
   args: {
     ticketId: selected,
     text: Schema.String,
@@ -98,6 +99,7 @@ class Send extends Command.Service<Send>()("Marcus/Send", {
   // A send may have landed even when it wasn't confirmed, so the list and every open conversation reread.
   invalidates: () => [ListTickets, GetTicket],
 }) {
+  /** Posts through the signed-in household client and returns the conversation generation. */
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const { marcus } = yield* HouseholdClient;
@@ -134,7 +136,8 @@ class Send extends Command.Service<Send>()("Marcus/Send", {
   );
 }
 
-const Conversations = Html.component({
+/** Desktop and touch share one composer for the selected conversation. */
+export const Conversations = Html.component({
   name: "Conversations",
   props: Schema.Struct({ touch: Schema.Boolean }),
   model: Model,
@@ -156,7 +159,7 @@ const Conversations = Html.component({
       selected: null,
       reading: false,
       draft: "",
-      sending: false,
+      pending: null,
       retry: null,
       error: "",
       generation: 0,
@@ -174,37 +177,39 @@ const Conversations = Html.component({
               generation: (n) => n + 1,
             }),
       ReturnedToList: ($) => $.evolve({ reading: false }),
-      Edited: ($, { draft }) => $.evolve({ draft }),
+      // Even retyping identical text starts a new draft once the previous one is on its way.
+      Edited: ($, { draft }) => $.evolve({ draft, pending: $.model.pending ? "edited" : null }),
       PressedSendShortcut: ($) => $.run(HtmlCommand.requestSubmit(composerField, () => Component.noop)),
       Submitted: ($) => {
-        const { selected, draft, sending, retry, generation } = $.model;
+        const { selected, draft, pending, retry, generation } = $.model;
         const text = draft.trim();
 
-        if (!text || sending) return $.model;
+        if (!text || pending) return $.model;
 
         // The result waits for the reread it triggers, so the sent message shows as the composer clears.
-        return $.evolve({ sending: true, error: "" }).run(
+        return $.evolve({ pending: "submitted", error: "" }).run(
           Send.make({ ticketId: selected, text, retry, generation }).pipe(Command.afterRefetch(poll)),
         );
       },
       Sent: ($, { generation, detail }) => {
         // A send answered after the person moved to another conversation leaves that one alone.
-        if (generation !== $.model.generation) return $.evolve({ sending: false });
+        if (generation !== $.model.generation) return $.evolve({ pending: null });
 
         return $.evolve({
-          sending: false,
+          pending: null,
           selected: detail.ticketId,
-          draft: "",
+          draft: $.model.pending === "submitted" ? "" : $.model.draft,
           retry: null,
           generation: generation + 1,
         });
       },
       Failed: ($, { generation, retry, error }) =>
         generation !== $.model.generation
-          ? $.evolve({ sending: false })
-          : $.evolve({ sending: false, retry, error }),
+          ? $.evolve({ pending: null })
+          : $.evolve({ pending: null, retry, error }),
     },
-    view: (h, { selected, reading, draft, sending, error }) => {
+    view: (h, { selected, reading, draft, pending, error }) => {
+      const sending = pending !== null;
       const { touch } = h.props;
       // A failed reread keeps the last copy on screen; the next poll tries again.
       const tickets = AsyncResult.getOrElse(h.queries.tickets, () => []);
