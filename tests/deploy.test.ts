@@ -1,5 +1,5 @@
 import type { PluginAPI, PluginThread, PluginToolContext, PluginToolDefinition } from "@ampcode/plugin";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +8,17 @@ import { expect, it, vi } from "vitest";
 import { z } from "zod";
 import plugin from "../.amp/plugins/hearth-deploy.ts";
 import { DeploymentState } from "../tools/deploy/state.ts";
+
+it("passes the CI approval flag only to Alchemy, never to the asset build", () => {
+  const run = spawnSync("task", ["--dry", "deploy", "--", "--yes"], { encoding: "utf8" });
+
+  expect(run.status, run.stderr).toBe(0);
+  const commands = `${run.stdout}\n${run.stderr}`.split("\n");
+  expect(commands.some((line) => line.includes("npm run build"))).toBe(true);
+  expect(commands.filter((line) => line.includes("--yes"))).toEqual([
+    expect.stringContaining("alchemy deploy --stage production --yes"),
+  ]);
+});
 
 it("claims real origin/main and persists interruption recovery and deduplication across reloads", async () => {
   const directory = mkdtempSync(join(tmpdir(), "hearth-deploy-smoke-"));

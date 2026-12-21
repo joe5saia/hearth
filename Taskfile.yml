@@ -30,7 +30,7 @@ tasks:
   dev:
     desc: Start Effect UI, the local Worker, and persistent local SQLite through Alchemy
     cmds:
-      - task: build
+      - npm run build
       - task --parallel dev:worker dev:web
   dev:worker:
     desc: Prepare this thread's production seed before starting the local Worker
@@ -58,6 +58,7 @@ tasks:
     cmds: [node node_modules/vite/bin/vite.js --experimental-bundle]
   build:
     desc: Build production assets (optional -- Vite build flags)
+    # Nested tasks inherit CLI_ARGS. Only this direct entry point forwards them to Vite.
     cmds: ["npm run build -- {{.CLI_ARGS}}"]
   dev:built:
     desc: Serve a minified build as the desktop UI on 4173, rebuilt on every save, with /api proxied to the local Worker (no HMR)
@@ -121,7 +122,7 @@ tasks:
   benchmark:
     desc: Measure local API, shopping CPU, and production bundle sizes (optional -- report.json)
     cmds:
-      - task: build
+      - npm run build
       - node tests/benchmark.ts {{.CLI_ARGS}}
   benchmark:browser:
     desc: Measure the built app's load, transfer, heap, navigation and scrolling in headless Chromium (run ui:setup first; local URL; optional -- --rounds N --cpu 4 --out report.json)
@@ -286,12 +287,12 @@ tasks:
     env:
       CI: "true"
     cmds:
-      - task: build
+      - npm run build
       - npx alchemy plan --stage production
   deploy:
     desc: Deploy Worker, assets, and D1 migrations (requires explicit approval; optional -- --yes)
     env:
       CI: "true"
     cmds:
-      - task: build
+      - npm run build
       - npx alchemy deploy --stage production {{.CLI_ARGS}}
