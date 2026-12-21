@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, beforeEach, expect, it } from "vitest";
 import { convertV4MiniflareOptions } from "miniflare";
 import { TestWorker as Miniflare } from "./fixtures/test-worker";
-import { waitForRetry } from "./fixtures/webhook";
+import { lateAnswer, waitForRetry } from "./fixtures/webhook";
 import { rolldown } from "rolldown";
 import { readFile, readdir } from "node:fs/promises";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
@@ -39,6 +39,8 @@ let publicKeys: JSONWebKeySet;
 let worker: Miniflare;
 
 let hookStatus = 200;
+
+let hookGate: Promise<void> | undefined;
 
 type Delivery = { headers: Record<string, string>; body: string };
 
@@ -80,6 +82,7 @@ async function outbound(request: Request) {
   if (request.url === hookUrl) {
     deliveries.push({ headers: Object.fromEntries(request.headers), body: await request.text() });
     delivered();
+    await hookGate;
 
     return new Response(null, { status: hookStatus });
   }
@@ -114,6 +117,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   hookStatus = 200;
+  hookGate = undefined;
   deliveries.length = 0;
 
   const secrets = {
@@ -606,6 +610,35 @@ it("refuses a competing opening that claimed the message ID for a different tick
       .status,
   ).toBe(404);
 });
+
+it.each(["success", "exhausted failure", "lease takeover"])(
+  "ignores a late support answer: %s",
+  async (scenario) => {
+    const { token } = await login(marcusClient, ["support"]);
+
+    if (!token) throw new Error("No support token");
+    await subscribe(token);
+    hookStatus = 503;
+    await site("joe", "/api/marcus/tickets", {
+      ticketId: randomUUID(),
+      messageId: randomUUID(),
+      text: "Plan Friday",
+    });
+    await lateAnswer(worker, "event_outbox", scenario, {
+      hold(answer, gate) {
+        hookStatus = answer;
+        hookGate = gate;
+      },
+      receive: async (n) => (await waitForDeliveries(n))[n - 1].headers["webhook-id"],
+      async replace() {
+        expect(
+          await result(token, "events/unsubscribe", { name: "support.message", delivery: { url: hookUrl } }),
+        ).toMatchObject({ result: {} });
+        expect(await subscribe(token, hookUrl, "0")).toMatchObject({ result: { cursor: "0" } });
+      },
+    });
+  },
+);
 
 it("retries failed deliveries and replays from the cursor after a resubscribe", async () => {
   const { token } = await login(marcusClient, ["support"]);

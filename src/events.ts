@@ -516,14 +516,22 @@ export const pruneCookingSubscriptions = Effect.fn("events.pruneCooking")(functi
 // Five attempts over about 15 minutes, then the subscription is suspended until the client refreshes.
 const backoffMs = [30_000, 60_000, 180_000, 300_000, 360_000];
 
-const decodeClaims = decodeStored(
-  Schema.Array(Schema.Struct({ subscription_id: Schema.String, seq: Schema.Number })),
-);
-
-const due = {
+// Replay replaces the webhook ID. A retry retains it, but can only reclaim an expired lease with a later deadline.
+const Claim = Schema.Struct({
   subscription_id: Schema.String,
   seq: Schema.Number,
   webhook_id: Schema.String,
+  leased_until: Schema.Number,
+});
+
+const decodeClaims = decodeStored(Schema.Array(Claim));
+
+const held = `o.subscription_id=? AND o.seq=? AND o.webhook_id=? AND o.leased_until=? AND o.state='pending'`;
+
+const identity = (row: typeof Claim.Type) => [row.subscription_id, row.seq, row.webhook_id, row.leased_until];
+
+const due = {
+  ...Claim.fields,
   attempts: Schema.Number,
   url: Schema.String,
   secret: Schema.String,
@@ -608,7 +616,7 @@ export const deliverEvents = Effect.fn("events.deliver")(function* (env: EventsE
          WHERE o.state='pending' AND o.next_attempt_at <= ?1 AND o.leased_until <= ?1
            AND s.active=1 AND s.expires_at > ?1 ${table === "cooking_event_outbox" ? inOrder : ""}
          ORDER BY o.seq LIMIT ?2)
-       RETURNING subscription_id, seq`,
+       RETURNING subscription_id, seq, webhook_id, leased_until`,
         )
         .bind(at, limit, at + 60_000)
         .all(),
@@ -626,6 +634,7 @@ export const deliverEvents = Effect.fn("events.deliver")(function* (env: EventsE
     row: Schema.Schema.Type<Schema.Struct<typeof due>>,
     body: string,
   ) {
+    if (row.leased_until <= Date.now()) return false;
     const timestamp = String(Math.floor(Date.now() / 1000));
 
     const { outcome, error } = yield* Effect.gen(function* () {
@@ -672,18 +681,14 @@ export const deliverEvents = Effect.fn("events.deliver")(function* (env: EventsE
 
     const attempts = row.attempts + 1;
     const exhausted = outcome === "retry" && attempts >= backoffMs.length;
-    yield* record(exhausted || outcome === "abandoned" ? "delivery_failed" : "delivery", {
-      attempts,
-      outcome: exhausted ? "exhausted" : outcome,
-      reason: error ?? outcome,
-    });
 
-    yield* database(() =>
+    // Only the immediately preceding claim settlement can authorize a change to subscription health.
+    const [settled] = yield* database(() =>
       db.batch([
         db
           .prepare(
-            `UPDATE ${table} SET state=?, attempts=?, next_attempt_at=?, leased_until=0
-               WHERE subscription_id=? AND seq=?`,
+            `UPDATE ${table} AS o SET state=?, attempts=?, next_attempt_at=?, leased_until=0
+               WHERE ${held} AND o.leased_until>?`,
           )
           .bind(
             outcome === "delivered"
@@ -693,22 +698,31 @@ export const deliverEvents = Effect.fn("events.deliver")(function* (env: EventsE
                 : "pending",
             attempts,
             Date.now() + (backoffMs[attempts - 1] ?? 0),
-            row.subscription_id,
-            row.seq,
+            ...identity(row),
+            Date.now(),
           ),
         outcome === "delivered"
           ? db
-              .prepare("UPDATE event_subscriptions SET last_delivery_at=?, last_error=NULL WHERE id=?")
+              .prepare(
+                "UPDATE event_subscriptions SET last_delivery_at=?, last_error=NULL WHERE id=? AND changes()=1",
+              )
               .bind(Date.now(), row.subscription_id)
           : db
               .prepare(
                 `UPDATE event_subscriptions SET last_error=COALESCE(?, last_error),
                      failed_since=COALESCE(failed_since, ?), active=CASE WHEN ? THEN 0 ELSE active END
-                   WHERE id=?`,
+                   WHERE id=? AND changes()=1`,
               )
               .bind(error, Date.now(), exhausted ? 1 : 0, row.subscription_id),
       ]),
     );
+
+    if (!settled.meta.changes) return false;
+    yield* record(exhausted || outcome === "abandoned" ? "delivery_failed" : "delivery", {
+      attempts,
+      outcome: exhausted ? "exhausted" : outcome,
+      reason: error ?? outcome,
+    });
 
     return outcome !== "retry";
   });
@@ -726,13 +740,13 @@ export const deliverEvents = Effect.fn("events.deliver")(function* (env: EventsE
         const value = yield* database(() =>
           db
             .prepare(
-              `SELECT o.subscription_id,o.seq,o.webhook_id,o.attempts,s.url,s.secret,
+              `SELECT o.subscription_id,o.seq,o.webhook_id,o.leased_until,o.attempts,s.url,s.secret,
                   m.ticket_id,m.id AS message_id,m.created_at
            FROM event_outbox o JOIN event_subscriptions s ON s.id=o.subscription_id
            JOIN marcus_messages m ON m.seq=o.seq
-           WHERE o.subscription_id=? AND o.seq=?`,
+           WHERE ${held}`,
             )
-            .bind(claimed.subscription_id, claimed.seq)
+            .bind(...identity(claimed))
             .first(),
         );
 
@@ -756,36 +770,20 @@ export const deliverEvents = Effect.fn("events.deliver")(function* (env: EventsE
     { concurrency: "unbounded", discard: true },
   );
 
-  const sendCooking = Effect.fn("events.sendCooking")(function* (
-    claimed: { subscription_id: string; seq: number },
-    lease: number,
-  ) {
-    // Still this run's row: a run that outlived its lease must not send what another run has since taken.
-    const held = yield* database(() =>
-      db
-        .prepare(
-          `UPDATE cooking_event_outbox SET leased_until=?1
-           WHERE subscription_id=?2 AND seq=?3 AND state='pending' AND leased_until=?4 RETURNING seq`,
-        )
-        .bind(Date.now() + 60_000, claimed.subscription_id, claimed.seq, lease)
-        .all(),
-    );
-
-    if (!held.results.length) return false;
-
+  const sendCooking = Effect.fn("events.sendCooking")(function* (claimed: typeof Claim.Type) {
     const value = yield* database(() =>
       db
         .prepare(
-          `SELECT o.subscription_id,o.seq,o.webhook_id,o.attempts,s.url,s.secret,
+          `SELECT o.subscription_id,o.seq,o.webhook_id,o.leased_until,o.attempts,s.url,s.secret,
              e.id AS event_id,e.type,e.day_id,d.date,e.revision,e.task_id,e.timer_id,e.timer_version,
              e.ends_at,e.previous_ends_at,e.occurred_at,
              (e.actor IS NOT NULL AND e.actor=s.principal) AS own
            FROM cooking_event_outbox o JOIN event_subscriptions s ON s.id=o.subscription_id
            JOIN cooking_events e ON e.day_id=o.day_id AND e.seq=o.seq
            JOIN cooking_days d ON d.id=e.day_id
-           WHERE o.subscription_id=? AND o.seq=?`,
+           WHERE ${held}`,
         )
-        .bind(claimed.subscription_id, claimed.seq)
+        .bind(...identity(claimed))
         .first(),
     );
 
@@ -794,16 +792,18 @@ export const deliverEvents = Effect.fn("events.deliver")(function* (env: EventsE
     // Its day is gone or it does not read as a change, so it can never be sent. It is given up, not left
     // pending, where it would hold the subscription's cursor and every later change behind it.
     if (Option.isNone(row)) {
-      yield* record("delivery_failed", { reason: "unreadable_change", outcome: "abandoned" });
-      yield* database(() =>
+      const abandoned = yield* database(() =>
         db
           .prepare(
-            `UPDATE cooking_event_outbox SET state='abandoned', leased_until=0
-             WHERE subscription_id=? AND seq=? AND state='pending'`,
+            `UPDATE cooking_event_outbox AS o SET state='abandoned', leased_until=0
+             WHERE ${held} AND o.leased_until>?`,
           )
-          .bind(claimed.subscription_id, claimed.seq)
+          .bind(...identity(claimed), Date.now())
           .run(),
       );
+
+      if (!abandoned.meta.changes) return false;
+      yield* record("delivery_failed", { reason: "unreadable_change", outcome: "abandoned" });
 
       return true;
     }
@@ -841,10 +841,8 @@ export const deliverEvents = Effect.fn("events.deliver")(function* (env: EventsE
    * wait until it has been retried.
    */
   const round = Effect.fn("events.cookingRound")(function* () {
-    const at = Date.now();
-    const lease = at + 60_000;
-    const claims = yield* claim("cooking_event_outbox", at);
-    const cooking = new Map<string, { subscription_id: string; seq: number }[]>();
+    const claims = yield* claim("cooking_event_outbox", Date.now());
+    const cooking = new Map<string, (typeof Claim.Type)[]>();
 
     for (const claimed of claims)
       cooking.set(claimed.subscription_id, [...(cooking.get(claimed.subscription_id) ?? []), claimed]);
@@ -856,7 +854,7 @@ export const deliverEvents = Effect.fn("events.deliver")(function* (env: EventsE
           const ordered = rows.toSorted((a, b) => a.seq - b.seq);
 
           for (const [index, claimed] of ordered.entries()) {
-            if (Date.now() < until && (yield* sendCooking(claimed, lease))) continue;
+            if (Date.now() < until && (yield* sendCooking(claimed))) continue;
 
             // Hand back what this run still holds, so the next run takes it up in order: the changes behind
             // one that was not accepted, or this one too when the run is out of time. A change that was
@@ -866,13 +864,9 @@ export const deliverEvents = Effect.fn("events.deliver")(function* (env: EventsE
                 .prepare(
                   `UPDATE cooking_event_outbox SET leased_until=0
                    WHERE subscription_id=?1 AND state='pending' AND leased_until=?2
-                     AND seq IN (SELECT value FROM json_each(?3))`,
+                     AND (seq,webhook_id) IN (SELECT value->>'$.seq',value->>'$.webhook_id' FROM json_each(?3))`,
                 )
-                .bind(
-                  claimed.subscription_id,
-                  lease,
-                  JSON.stringify(ordered.slice(index).map((later) => later.seq)),
-                )
+                .bind(claimed.subscription_id, claimed.leased_until, JSON.stringify(ordered.slice(index)))
                 .run(),
             );
 

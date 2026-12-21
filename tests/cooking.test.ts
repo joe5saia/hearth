@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, beforeEach, expect, it } from "vitest";
 import { convertV4MiniflareOptions } from "miniflare";
 import { TestWorker as Miniflare, type JsonBody } from "./fixtures/test-worker";
-import { waitForRetry } from "./fixtures/webhook";
+import { lateAnswer, waitForRetry } from "./fixtures/webhook";
 import { rolldown } from "rolldown";
 import { readFile, readdir } from "node:fs/promises";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
@@ -1630,6 +1630,34 @@ it("delivers one day's changes to its subscriber: signed, in order, once, and on
   expect(deliveries).toHaveLength(13);
   expect(await db.prepare("SELECT COUNT(*) AS n FROM cooking_event_outbox").first("n")).toBe(0);
 }, 30000);
+
+it.each(["success", "exhausted failure", "lease takeover"])(
+  "ignores a late cooking answer: %s",
+  async (scenario) => {
+    const token = await login();
+    await setUpSalmon();
+    await subscribe(token, sunday);
+    hookStatus = 503;
+    await act("joe", sunday, "boil", { type: "complete" });
+    await lateAnswer(worker, "cooking_event_outbox", scenario, {
+      hold(answer, gate) {
+        hookStatus = answer;
+        hookGate = gate;
+      },
+      receive: async (n) => (await waitForDeliveries(n))[n - 1].headers["webhook-id"],
+      async replace() {
+        expect(
+          await rpc(token, "events/unsubscribe", {
+            name: "cooking_day.changed",
+            arguments: { date: sunday },
+            delivery: { url: hookUrl },
+          }),
+        ).toMatchObject({ result: {} });
+        expect(await subscribe(token, sunday, { cursor: "1" })).toMatchObject({ result: { cursor: "1" } });
+      },
+    });
+  },
+);
 
 it("delivers a day's changes oldest first through a failed delivery and overlapping sends", async () => {
   const token = await login();
