@@ -22,6 +22,7 @@ import {
   stepsOf,
   type CookingDay,
 } from "../src/cooking-contract";
+import { moveStep, putTask, removeTask } from "../src/cooking-edits";
 import server from "../src/server";
 import type { WebsiteEnv } from "../alchemy.run";
 
@@ -2828,3 +2829,52 @@ it("sends a change made during an earlier send as soon as that send finishes, wi
     [3, "season"],
   ]);
 }, 10000);
+
+it("saves a cook's edits with room made for them and progress untouched", async () => {
+  await setUpSalmon();
+  await act("joe", sunday, "boil", { type: "complete" });
+  const day = await act("joe", sunday, "cover", { type: "startTimer", minutes: 600 });
+  const adding = draftOf(day).tasks.find((task) => task.id === "add");
+
+  if (adding?.kind !== "step") throw new Error("Missing step");
+
+  const save = async (from: CookingDay, edit: ReturnType<typeof removeTask>) => {
+    if (!edit.ok) throw new Error(edit.problems.join(" "));
+
+    return agenda("joe", "PUT", sunday, {
+      requestId: randomUUID(),
+      expectedRevision: from.revision,
+      draft: edit.draft,
+    });
+  };
+
+  // Four more minutes before the 6:23 PM check start the salmon, and the open steps before it, four sooner.
+  const longer = await save(day, putTask(day, { ...adding, minutes: 12 }));
+  expect(clockTimes(longer)).toEqual({
+    boil: 1080,
+    cover: 1081,
+    season: 1082,
+    add: 1091,
+    yogurt: 1096,
+    check: 1103,
+    fluff: 1105,
+  });
+  expect(longer.tasks.filter((task) => task.done)).toEqual(day.tasks.filter((task) => task.done));
+  expect(timerOf(longer, "cover")).toEqual(timerOf(day, "cover"));
+
+  const removed = removeTask(longer, "cover");
+  expect(removed.ok ? "removed" : removed.problems.join(" ")).toContain("has a timer running");
+
+  // Dropped above the coriander's step, the yogurt takes the time that keeps it there.
+  const moved = await save(longer, moveStep(longer, { source: "step:yogurt", target: "step:season" }));
+  expect(clockTimes(moved)).toMatchObject({ yogurt: 1082, season: 1082 });
+  const order = stepsOf(moved).map((task) => task.id);
+  expect(order.indexOf("yogurt")).toBeLessThan(order.indexOf("season"));
+
+  // With the check gone, plating waits on the salmon itself and the prep stays with its own step.
+  const shorter = await save(moved, removeTask(moved, "check"));
+  expect(stepsOf(shorter).find((task) => task.id === "fluff")?.after).toContain("add");
+  expect(shorter.tasks.find((task) => task.id === "measure-coriander")).toMatchObject({
+    neededBy: "season",
+  });
+});

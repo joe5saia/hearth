@@ -14,7 +14,7 @@ import {
 } from "../../domain";
 import { icon } from "../../icons";
 import { Action, LocationState, OperationId, State } from "../State";
-import { Reorder, ReorderList } from "./Reorder";
+import { Reorder, ReorderList } from "../Reorder";
 
 const Props = Schema.Struct({
   items: Schema.Array(
@@ -476,7 +476,7 @@ export const ShoppingItems = Html.component({
     return ReorderList(h)
       .style({ display: "block" })
       .on("reordered", Message.Moved)
-      .onMount(Reorder({ keys, mode, order: JSON.stringify([order.aisles, order.items]) }))
+      .onMount(Reorder({ keys, mode, order: JSON.stringify([order.aisles, order.items]), direct: false }))
       .children(
         aisles
           ? aisleEditor(h, aisles, busy, draft?._tag === "Aisle" ? draft : null)

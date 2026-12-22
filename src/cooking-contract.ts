@@ -115,7 +115,8 @@ export const StepTaskDraftSchema = Schema.Struct({
 /** A task as an agent or the setup screen drafts it, before Hearth schedules it. */
 export const CookingTaskDraftSchema = Schema.Union([PrepTaskDraftSchema, StepTaskDraftSchema]);
 
-const dayLimits = { groups: 12, dishes: 30, tasks: 300 } as const;
+/** The most serving times, dishes and tasks one agenda holds. */
+export const dayLimits = { groups: 12, dishes: 30, tasks: 300 } as const;
 
 /** A whole cooking day to validate and schedule. */
 export const CookingDayDraftSchema = Schema.Struct({
@@ -528,7 +529,8 @@ type Links<T extends TaskDraft> = {
   readonly byId: ReadonlyMap<string, LinkedStep<T>>;
 };
 
-type InvalidAgenda = { readonly ok: false; readonly problems: readonly string[] };
+/** Every reason an agenda cannot be scheduled or saved. */
+export type InvalidAgenda = { readonly ok: false; readonly problems: readonly string[] };
 
 type Agenda = Links<CookingTask> & { readonly day: CookingDay };
 
@@ -801,6 +803,43 @@ export function planDay(draft: CookingDayDraft, day: CookingDay | undefined): Pl
     tasks: planned,
     flags: scheduleFlags(planned.filter(isStep)),
   };
+}
+
+/** A changed draft with a start for every step that can have one, or every reason it cannot be saved. */
+export type FitResult = { readonly ok: true; readonly draft: CookingDayDraft } | InvalidAgenda;
+
+/**
+ * Makes room for a cook's change: every open step keeps its start unless what follows no longer leaves it
+ * enough time, and then it starts earlier. A step with a duration and no start gets the latest one that
+ * works. `pinned` names a step whose start the cook chose, which is refused rather than moved. Checked steps
+ * stay where they are.
+ */
+export function fitDraft(draft: CookingDayDraft, day: CookingDay, pinned?: string): FitResult {
+  const links = resolveAgenda(draft);
+
+  if (!links.ok) return links;
+  const moved = new Map<string, MovedStart>();
+
+  for (const { step } of links.steps)
+    if (step.startAt != null || step.minutes !== null)
+      moved.set(step.id, { at: step.startAt ?? Infinity, shifted: step.id !== pinned });
+
+  const { placed } = placeSteps(links, draft.groups, day, {
+    moved,
+    movedGroups: new Set(draft.groups.map((group) => group.id)),
+  });
+
+  const fitted = {
+    ...draft,
+    tasks: draft.tasks.map((task, index) =>
+      task.kind === "step" ? { ...task, startAt: placed[index].start } : task,
+    ),
+  };
+
+  const plan = planDay(fitted, day);
+  const problems = [...(plan.ok ? [] : plan.problems), ...progressProblems(day, fitted)];
+
+  return problems.length ? { ok: false, problems } : { ok: true, draft: fitted };
 }
 
 const running = (step: StepTask) => step.timer?.status === "running";
@@ -1124,6 +1163,8 @@ function withMeals(
   const tasks = [...base.tasks];
   // Reserve even removed tasks: a new dish must never inherit an old task's progress.
   const used = new Set(day?.tasks.map((task) => task.id));
+  // How many of its recipe's steps still follow each new step.
+  const remaining = new Map<string, number>();
 
   for (const meal of meals) {
     if (dishes.some((dish) => dish.mealId === meal.id)) continue;
@@ -1159,6 +1200,7 @@ function withMeals(
       }
 
       used.add(id);
+      remaining.set(id, recipe.instructions.length - index);
       tasks.push({
         kind: "step",
         id,
@@ -1193,7 +1235,13 @@ function withMeals(
   const draft = {
     timeZone: base.timeZone,
     dishes,
-    tasks,
+    // Untimed dishes interleave so that they finish together; the cook can reorder them afterwards.
+    tasks: [
+      ...base.tasks,
+      ...tasks
+        .slice(base.tasks.length)
+        .toSorted((a, b) => (remaining.get(b.id) ?? 0) - (remaining.get(a.id) ?? 0)),
+    ],
     groups: groups.sort((a, b) => a.serveAt - b.serveAt),
   };
 
@@ -1299,8 +1347,8 @@ function stepTitle(text: string) {
 
 /**
  * Steps top to bottom with the moment each is listed at. A step is never above one it waits on: an untimed
- * step sits just before the first step that waits on it, or before its serving time when none does, and a
- * timed step whose prerequisite is listed later moves down with it.
+ * step sits just before the first timed step that waits on it, or before its serving time when none does, and a
+ * timed step whose prerequisite is listed later moves down with it. Steps with the same place keep saved order.
  */
 function placed({ steps, order }: Agenda) {
   const keys: number[] = [];
@@ -1309,7 +1357,10 @@ function placed({ steps, order }: Agenda) {
   for (const { index, step, group, before, later } of order.toReversed()) {
     keys[index] =
       step.startAt ??
-      later.reduce((earliest, next) => Math.min(earliest, keys[next.index] - 0.001), group.serveAt - 0.5);
+      later.reduce(
+        (earliest, next) => Math.min(earliest, keys[next.index] - (next.step.startAt === null ? 0 : 0.001)),
+        group.serveAt - 0.5,
+      );
     pending[index] = before.length;
   }
 

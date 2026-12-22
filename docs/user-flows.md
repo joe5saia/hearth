@@ -155,7 +155,8 @@ complete feature audit or permission to implement extra features in an unrelated
   instructions, or from a schedule an agent saved through MCP; Hearth does not derive durations
   or prep from recipe prose itself. The agenda is built from the planned meals at the time it is
   made and flags later meal edits for an explicit update instead of following them. An agent
-  may write a day's steps, titles and details directly. Once the cook has started, a change an
+  may write a day's steps, titles and details directly, and the cook can change any of them, reorder
+  steps, and move or drop dishes from the agenda's own Edit mode. Once the cook has started, a change an
   agent wants is a suggestion: it is made in the agent's own conversation and never shown in
   Hearth, and it reaches the agenda only as an edit the cook agreed to.
 - Earlier dated lists are the record of past shops: they show what was added, picked up, and

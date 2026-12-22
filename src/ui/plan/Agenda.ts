@@ -23,20 +23,26 @@ import {
   prepDate,
   prepOf,
   prepWindow,
+  draftOf,
   progressOf,
   reconcileDraft,
   resolveDay,
   slotTargets,
   stepsOf,
+  type AgendaLine,
   type CookingDay,
   type CookingGroup,
   type CookingTask,
+  type FitResult,
   type StepTask,
 } from "../../cooking-contract";
+import { lineKey, moveStep, previewDay, putServing, putTask, removeTask } from "../../cooking-edits";
 import { DateSchema, SavedMealSchema as MealSchema } from "../../domain";
 import { readableDate } from "../../format";
 import { icon } from "../../icons";
 import { Dialog } from "../Dialog";
+import { Reorder, ReorderList } from "../Reorder";
+import { ServingEditor, ServingEvents, TaskEditor, TaskEvents } from "./AgendaEditor";
 import {
   agendaWork,
   CookAction,
@@ -48,7 +54,7 @@ import {
   type LinkedTimer,
 } from "../cooking";
 import { Action, type Builder, type State } from "../State";
-import { finish, FormAnswer, formJob, reconcile, savingForm, submit, work } from "../Settlement";
+import { finish, FormAnswer, formJob, owns, reconcile, savingForm, submit, work } from "../Settlement";
 import { dispatchTimer, TimerAction, Timers } from "../timers/provider";
 
 const slots = MealSchema.fields.slot.literals;
@@ -83,6 +89,8 @@ const Model = Schema.Struct({
   /** Null follows the day: prep is open until cooking starts. */
   prepOpen: Schema.NullOr(Schema.Boolean),
   earlier: Schema.Boolean,
+  /** The agenda's rows open for changes instead of for cooking. */
+  editing: Schema.Boolean,
   dialog: Schema.NullOr(
     Schema.Union([
       Schema.Struct({ kind: Schema.Literal("step"), taskId: Schema.String }),
@@ -93,8 +101,17 @@ const Model = Schema.Struct({
         /** The schedule this dialog opened on; a save is refused once the agenda's times differ from it. */
         schedule: Schema.String,
       }),
+      /** Changes a task, or adds one when `taskId` is null. */
+      Schema.Struct({
+        kind: Schema.Literal("task"),
+        taskId: Schema.NullOr(Schema.String),
+        prep: Schema.Boolean,
+      }),
+      Schema.Struct({ kind: Schema.Literal("serving"), groupId: Schema.String }),
     ]),
   ),
+  /** The edit being saved: the row that takes focus after it, and whether a drag made it, which the list shows. */
+  edit: Schema.NullOr(Schema.Struct({ focus: Schema.NullOr(Schema.String), dropped: Schema.Boolean })),
   /** Setup choices: meals left out, and serving targets by slot where they differ from the usual ones. */
   excluded: Schema.Array(Schema.String),
   serveAt: Schema.Record(Schema.String, Schema.Number),
@@ -112,6 +129,24 @@ const press = {
 };
 
 const Message = UiSchema.TaggedEnum({
+  ToggledEditing: {},
+  OpenedTask: { taskId: Schema.NullOr(Schema.String), prep: Schema.Boolean },
+  OpenedServing: { groupId: Schema.String },
+  Edited: {
+    edit: Schema.Union([
+      TaskEvents.cases.PutTask,
+      TaskEvents.cases.RemovedTask,
+      ServingEvents.cases.PutServing,
+    ]),
+    requestId: Schema.String,
+    now: Schema.Number,
+  },
+  MovedStep: {
+    source: Schema.String,
+    target: Schema.String,
+    groupId: Schema.NullOr(Schema.String),
+    requestId: Schema.String,
+  },
   DayLoaded: { snapshot: WorkSnapshot },
   SelectedTab: { tab: Schema.String },
   ToggledPrep: { open: Schema.Boolean },
@@ -199,14 +234,26 @@ export class AdjustDay extends Command.Service<AdjustDay>()("Cooking/AdjustDay",
   );
 }
 
-// Closing a step puts focus back on its row without moving the page.
-const Refocus = Command.make("Agenda/Refocus", { args: { taskId: Schema.String } }, ({ taskId }) =>
-  Effect.sync(() => {
-    requestAnimationFrame(() => {
-      for (const row of document.querySelectorAll<HTMLButtonElement>(".agenda-task"))
-        if (row.dataset.task === taskId) return row.focus({ preventScroll: true });
-    });
-  }),
+// Closing a step puts focus back on its row without moving the page. A saved change may have moved the row, so
+// that one also comes into view.
+const Refocus = Command.make(
+  "Agenda/Refocus",
+  { args: { taskId: Schema.String, reveal: Schema.Boolean } },
+  ({ taskId, reveal }) =>
+    Effect.sync(() => {
+      requestAnimationFrame(() => {
+        for (const row of document.querySelectorAll<HTMLButtonElement>(".agenda-task")) {
+          if (row.dataset.task !== taskId) continue;
+          row.focus({ preventScroll: true });
+          const box = row.getBoundingClientRect();
+
+          if (reveal && (box.top < 190 || box.bottom > innerHeight - 90))
+            row.scrollIntoView({ block: "center" });
+
+          return;
+        }
+      });
+    }),
 );
 
 // Opens at the top, then brings the next unfinished step into view once the day has loaded or the tab changes.
@@ -241,6 +288,11 @@ const countdown = (endsAt: number, now: number) => {
 
   return seconds > 0 ? `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}` : "Check now";
 };
+
+const sameDraft = Schema.toEquivalence(CookingDayDraftSchema);
+
+const outdatedDish = (title: string) =>
+  `“${title}” changed in the meal plan. Choose Update agenda first, then edit the steps.`;
 
 const nudge = (minute: number, by: number) => Math.max(0, Math.min(1425, minute + by));
 
@@ -287,6 +339,8 @@ export const Agenda = Html.component({
       tab: "all",
       prepOpen: null,
       earlier: false,
+      editing: false,
+      edit: null,
       dialog: null,
       excluded: [],
       serveAt: {},
@@ -300,6 +354,60 @@ export const Agenda = Html.component({
       const day = savedDay($.queries.day, model.pending);
       const planned = meals.filter((meal) => meal.date === date);
 
+      const { edit } = model;
+
+      // An edit is made against the newest agenda read here, so another cook's checks never refuse it. `focus`
+      // names the row to return to, and `dropped` shows a drag's result while it saves.
+      const save = (change: FitResult, requestId: string, focus: string | null, dropped = false) => {
+        if (!day || savingForm(model.pending)) return model;
+        const outdated = day.dishes.find((dish) => dish.status !== "current");
+
+        if (outdated) return $.evolve({ error: outdatedDish(outdated.title) });
+
+        if (!change.ok) return $.evolve({ error: change.problems.join(" ") });
+
+        const job = submit(
+          model.pending,
+          model.editor,
+          { date, expectedRevision: day.revision, draft: change.draft },
+          requestId,
+        );
+
+        if (!job) return model;
+
+        return $.evolve({ pending: { job }, error: "", edit: { focus, dropped } }).run(
+          ApplyDay.make(job).pipe(Command.afterRefetch("5 seconds")),
+        );
+      };
+
+      const settled = (pending: typeof model.pending) => {
+        const next = $.evolve({
+          pending,
+          // A drag saves while the cook may already have opened the next step.
+          dialog: edit?.dropped ? model.dialog : null,
+          error: "",
+          edit: null,
+        });
+
+        return edit?.focus
+          ? next.run(Refocus.make({ taskId: edit.focus, reveal: true }).pipe(Command.asNoop))
+          : next;
+      };
+
+      // The answer to an edit was lost, but a read shows it was saved. A sheet opened since is left alone.
+      const landed = () => {
+        const job = model.pending?.job;
+
+        return (
+          !!day &&
+          !!edit &&
+          !!job &&
+          "draft" in job.proposal &&
+          (edit.dropped || owns(job, model.editor)) &&
+          sameDraft(draftOf(day), job.proposal.draft)
+        );
+      };
+
       switch (message._tag) {
         case "DayLoaded": {
           const slot = model.pending;
@@ -310,12 +418,66 @@ export const Agenda = Html.component({
               ? (reconcile([slot], () => message.snapshot.sequence >= saved.sequence).pending[0] ?? null)
               : slot;
 
-          return $.evolve({ pending }).send(
-            Cooking,
-            dispatchCooking(CookAction.Synced({ date, snapshot: message.snapshot })),
-          );
+          return (
+            slot?.receipt?.outcome === "unknown" && landed() ? settled(null) : $.evolve({ pending })
+          ).send(Cooking, dispatchCooking(CookAction.Synced({ date, snapshot: message.snapshot })));
         }
 
+        case "ToggledEditing": {
+          const outdated = !model.editing && day?.dishes.find((dish) => dish.status !== "current");
+
+          return outdated
+            ? $.evolve({ error: outdatedDish(outdated.title) })
+            : $.evolve({ editing: !model.editing, earlier: false, error: "" });
+        }
+
+        case "OpenedTask":
+          return $.evolve({
+            editor: model.editor + 1,
+            dialog: { kind: "task", taskId: message.taskId, prep: message.prep },
+            error: "",
+          });
+        case "OpenedServing":
+          return $.evolve({
+            editor: model.editor + 1,
+            dialog: { kind: "serving", groupId: message.groupId },
+            error: "",
+          });
+        case "Edited": {
+          const { edit, requestId, now } = message;
+
+          if (!day) return model;
+
+          if (edit._tag === "RemovedTask") return save(removeTask(day, edit.taskId), requestId, null);
+
+          // The cook edited what the sheet opened on; someone else's change to it is not theirs to undo.
+          const current =
+            edit._tag === "PutTask"
+              ? draftOf(day).tasks.find((task) => task.id === edit.task.id)
+              : day.groups.find((group) => group.id === edit.groupId);
+
+          if (edit.opened !== null && JSON.stringify(current) !== edit.opened)
+            return $.evolve({
+              error: current
+                ? "Someone changed this while it was open, so nothing was saved. Close it and open it again to see the change."
+                : "Someone removed this while it was open, so nothing was saved.",
+            });
+
+          if (edit._tag === "PutServing") return save(putServing(day, edit, now), requestId, null);
+          const put = putTask(day, edit.task);
+
+          return save(put, requestId, put.id);
+        }
+
+        case "MovedStep":
+          return day
+            ? save(
+                moveStep(day, { ...message, groupId: message.groupId ?? undefined }),
+                message.requestId,
+                null,
+                true,
+              )
+            : model;
         case "SelectedTab":
           return $.evolve({ tab: message.tab, earlier: false });
         case "ToggledPrep":
@@ -346,8 +508,8 @@ export const Agenda = Html.component({
         case "ClosedDialog": {
           const closed = $.evolve({ editor: model.editor + 1, dialog: null, error: "" });
 
-          return model.dialog?.kind === "step"
-            ? closed.run(Refocus.make({ taskId: model.dialog.taskId }).pipe(Command.asNoop))
+          return (model.dialog?.kind === "step" || model.dialog?.kind === "task") && model.dialog.taskId
+            ? closed.run(Refocus.make({ taskId: model.dialog.taskId, reveal: false }).pipe(Command.asNoop))
             : closed;
         }
 
@@ -382,7 +544,7 @@ export const Agenda = Html.component({
               : acted;
 
           return message.close
-            ? sounded.run(Refocus.make({ taskId: task.id }).pipe(Command.asNoop))
+            ? sounded.run(Refocus.make({ taskId: task.id, reveal: false }).pipe(Command.asNoop))
             : sounded;
         }
 
@@ -410,7 +572,7 @@ export const Agenda = Html.component({
 
           if (!job) return model;
 
-          return $.evolve({ pending: { job }, error: "" }).run(
+          return $.evolve({ pending: { job }, error: "", edit: null }).run(
             AdjustDay.make(job).pipe(Command.afterRefetch("5 seconds")),
           );
         }
@@ -464,7 +626,7 @@ export const Agenda = Html.component({
 
           if (!job) return model;
 
-          return $.evolve({ pending: { job }, error: "" }).run(
+          return $.evolve({ pending: { job }, error: "", edit: null }).run(
             ApplyDay.make(job).pipe(Command.afterRefetch("5 seconds")),
           );
         }
@@ -479,12 +641,17 @@ export const Agenda = Html.component({
 
           if (!result) return model;
 
-          if (!result.owns) return $.evolve({ pending: result.pending });
+          // A dropped step has no sheet of its own, so its answer counts whichever sheet is open by then.
+          if (!result.owns && !edit?.dropped) return $.evolve({ pending: result.pending });
+
+          if (message.outcome === "accepted") return settled(result.pending);
+
+          if (message.outcome === "unknown" && landed()) return settled(null);
 
           return $.evolve({
             pending: result.pending,
             error: message.error,
-            dialog: message.outcome === "accepted" ? null : model.dialog,
+            edit: message.outcome === "unknown" && !edit?.dropped ? edit : null,
           });
         }
 
@@ -496,6 +663,8 @@ export const Agenda = Html.component({
     },
     view: (h, model) => {
       const { date, meals } = h.props;
+      const { editing } = model;
+
       const cooking = h.reads.cooking;
       const result = h.queries.day;
       const saved = savedDay(result, model.pending);
@@ -535,9 +704,10 @@ export const Agenda = Html.component({
                 .children(
                   readableDate(date, { weekday: "long", month: "short", day: "numeric", year: "numeric" }),
                 ),
-              h.h2("Cooking agenda"),
+              h.h2(editing ? "Edit agenda" : "Cooking agenda"),
             ),
-          progress &&
+          !editing &&
+            progress &&
             h.div
               .class("agenda-progress")
               .children(
@@ -548,6 +718,11 @@ export const Agenda = Html.component({
                     h.i.style({ width: `${progress.total ? (100 * progress.done) / progress.total : 0}%` }),
                   ),
               ),
+          progress &&
+            h.button
+              .class(`agenda-mode ${editing ? "primary" : "secondary"}`)
+              .on("click", Message.ToggledEditing())
+              .children(editing ? "Done" : [icon(h, "Pencil", 16), "Edit"]),
         );
 
       if (saved === undefined)
@@ -645,7 +820,9 @@ export const Agenda = Html.component({
           );
       }
 
-      const { day, timers, error: workError } = agendaWork(cooking, saved);
+      const sent = model.pending?.job.proposal;
+      const shown = model.edit?.dropped && sent && "draft" in sent ? previewDay(saved, sent.draft) : saved;
+      const { day, timers, error: workError } = agendaWork(cooking, shown);
       const timerOf = new Map(timers.map((timer) => [timer.taskId, timer]));
       const dishOf = new Map(day.dishes.map((dish, index) => [dish.mealId, { ...dish, index }]));
 
@@ -774,6 +951,100 @@ export const Agenda = Html.component({
           );
       };
 
+      // Editing keeps the list's shape and swaps what a row is for: the text opens the step's fields, the grip moves it.
+      const openTask = (taskId: string | null, prep: boolean) => Message.OpenedTask({ taskId, prep });
+
+      const facts = (task: CookingTask) =>
+        (task.kind === "step"
+          ? [
+              task.minutes !== null && `${task.minutes} min`,
+              task.timerMinutes !== null && `${task.timerMinutes} min timer`,
+              task.ovenF !== null && `${task.ovenF}°F`,
+              task.done && "Done",
+            ]
+          : [task.done && "Done"]
+        ).filter(Boolean);
+
+      const editRow = (task: CookingTask, when: View.Input<typeof Message.Type, never>) =>
+        h.div
+          .key(`edit:${task.id}`)
+          .class(`agenda-row editing${task.done ? " done" : ""}`)
+          .attr("data-reorder-row", task.kind === "step" ? "true" : undefined)
+          .children(
+            when,
+            h.button
+              .class("agenda-task")
+              .attrs({ "data-task": task.id, "aria-label": `Edit ${task.title}` })
+              .on("click", openTask(task.id, task.kind === "prep"))
+              .children(
+                h.span(
+                  h.b(task.title),
+                  h.small(
+                    dot(task.mealId),
+                    [dishOf.get(task.mealId)?.title ?? "", ...facts(task)].join(" · "),
+                  ),
+                ),
+                task.kind === "prep" && icon(h, "ChevronRight", 18),
+              ),
+            task.kind === "step" &&
+              h.button
+                .class("route-drag agenda-grip")
+                .attrs({ "aria-label": `Drag ${task.title}`, tabindex: "-1" })
+                .disabled(saving || task.done)
+                .children(icon(h, "GripVertical", 20)),
+          );
+
+      const editServing = (group: CookingGroup) =>
+        h.div
+          .key(`edit-serve:${group.id}`)
+          .class("agenda-serve editing")
+          .attr("data-reorder-row", "true")
+          .children(
+            h.button
+              .attr("aria-label", `Edit ${group.label} serving time`)
+              .on("click", Message.OpenedServing({ groupId: group.id }))
+              .children(
+                h.b(`${clock(group.serveAt)} · Serve ${group.label.toLowerCase()}`),
+                icon(h, "ChevronRight", 18),
+              ),
+          );
+
+      const addRow = (label: string, prep: boolean) =>
+        h.button
+          .key(`add:${label}`)
+          .class("agenda-add")
+          .on("click", openTask(null, prep))
+          .children(icon(h, "Plus", 18), label);
+
+      const editLines = (lines: readonly AgendaLine[]) =>
+        ReorderList(h)
+          .key(`edit:${tab}`)
+          .attr("data-reorder-group", "true")
+          .style({ display: "block" })
+          .on("reordered", (move) =>
+            Message.MovedStep({ ...move, groupId: selected?.id ?? null, requestId: crypto.randomUUID() }),
+          )
+          .onMount(
+            Reorder({
+              keys: lines.map(lineKey),
+              order: JSON.stringify(lines.map(lineKey)),
+              mode: tab,
+              direct: true,
+            }),
+          )
+          .children(
+            lines.map((line) =>
+              "step" in line
+                ? editRow(
+                    line.step,
+                    h.div
+                      .class("agenda-time")
+                      .children(line.step.startAt === null ? "Untimed" : clock(line.step.startAt)),
+                  )
+                : editServing(line.group),
+            ),
+          );
+
       const nextAt = items.findIndex((item) => "step" in item && item.step === next);
 
       const hidden = model.earlier
@@ -792,6 +1063,15 @@ export const Agenda = Html.component({
 
       const openedTimer = opened && timerOf.get(opened.id);
       const blockers = opened?.kind === "step" ? blockersOf(agenda, opened) : [];
+
+      const edited = (event: typeof TaskEvents.Type | typeof ServingEvents.Type) =>
+        event._tag === "Closed"
+          ? Message.ClosedDialog()
+          : Message.Edited({ edit: event, requestId: crypto.randomUUID(), now: Date.now() });
+
+      const editable = (task: CookingTask) =>
+        saved.tasks.some((item) => item.id === task.id) && flagged.length === 0;
+
       const serving = dialog?.kind === "serve" ? day.groups.find((g) => g.id === dialog.groupId) : undefined;
       const error = model.error || workError;
 
@@ -837,7 +1117,7 @@ export const Agenda = Html.component({
                     );
                 }),
               ),
-          error && !serving && alert(error),
+          error && !serving && dialog?.kind !== "task" && dialog?.kind !== "serving" && alert(error),
           (flagged.length > 0 || unplanned.length > 0) &&
             h.div
               .class("agenda-notice")
@@ -889,6 +1169,7 @@ export const Agenda = Html.component({
               ),
               h.span.class("agenda-grow"),
               selected &&
+                !editing &&
                 h.button
                   .class("text-button")
                   .on(
@@ -901,7 +1182,21 @@ export const Agenda = Html.component({
                   )
                   .children("Edit serve time"),
             ),
-          prep.length > 0 &&
+          editing &&
+            h.section
+              .key("edit-prep")
+              .class("agenda-sheet agenda-prep")
+              .children(
+                h.div
+                  .class("agenda-summary")
+                  .children(h.b("Prep ahead"), h.small("Whole day · No fixed time")),
+                prep.map((task) =>
+                  editRow(task, h.div.class("agenda-window").children(prepWindow(task.daysAhead))),
+                ),
+                addRow("Add prep", true),
+              ),
+          !editing &&
+            prep.length > 0 &&
             h.section.class("agenda-sheet agenda-prep").children(
               h.div.class("agenda-summary").children(
                 h.button
@@ -937,40 +1232,60 @@ export const Agenda = Html.component({
                   ),
               ],
             ),
-          h.section.class("agenda-sheet").children(
-            h.div.class("agenda-summary").children(
-              list.length === 0
-                ? h.b("No steps yet")
-                : h.button
-                    .attr("aria-expanded", `${hidden === 0}`)
-                    .disabled(hidden === 0 && !model.earlier)
-                    .on("click", Message.ToggledEarlier())
-                    .children(
-                      hiddenSteps
-                        ? [
-                            icon(h, "ChevronDown", 17),
-                            ` Show ${hiddenSteps} earlier step${hiddenSteps === 1 ? "" : "s"}`,
-                          ]
-                        : model.earlier
-                          ? [icon(h, "ChevronRight", 17), " Hide earlier steps"]
-                          : `${list.length} step${list.length === 1 ? "" : "s"}`,
-                    ),
-              h.small(selected ? `${selected.label} for ${clock(selected.serveAt)}` : "All day, in order"),
+          editing &&
+            h.section
+              .key("edit-steps")
+              .class("agenda-sheet")
+              .attr("aria-busy", `${saving}`)
+              .children(
+                h.div
+                  .class("agenda-summary")
+                  .children(h.b("Steps"), h.small("Tap to edit · Drag to reorder")),
+                editLines(items),
+                addRow("Add a step", false),
+              ),
+          !editing &&
+            h.section.class("agenda-sheet").children(
+              h.div.class("agenda-summary").children(
+                list.length === 0
+                  ? h.b("No steps yet")
+                  : h.button
+                      .attr("aria-expanded", `${hidden === 0}`)
+                      .disabled(hidden === 0 && !model.earlier)
+                      .on("click", Message.ToggledEarlier())
+                      .children(
+                        hiddenSteps
+                          ? [
+                              icon(h, "ChevronDown", 17),
+                              ` Show ${hiddenSteps} earlier step${hiddenSteps === 1 ? "" : "s"}`,
+                            ]
+                          : model.earlier
+                            ? [icon(h, "ChevronRight", 17), " Hide earlier steps"]
+                            : `${list.length} step${list.length === 1 ? "" : "s"}`,
+                      ),
+                h.small(selected ? `${selected.label} for ${clock(selected.serveAt)}` : "All day, in order"),
+              ),
+              items
+                .slice(hidden)
+                .flatMap((item) => ("step" in item ? stepRow(item.step) : [serveRow(item.group)])),
             ),
-            items
-              .slice(hidden)
-              .flatMap((item) => ("step" in item ? stepRow(item.step) : [serveRow(item.group)])),
-          ),
           opened &&
             Dialog(h, {
               title: opened.title,
               close: Message.ClosedDialog(),
               shareable: false,
               children: h.div.class("agenda-step").children(
-                h.button
-                  .class("secondary small-button")
-                  .on("click", Message.ClosedDialog())
-                  .children(icon(h, "ChevronLeft", 16), " Back to agenda"),
+                h.div.class("agenda-step-bar").children(
+                  h.button
+                    .class("secondary small-button")
+                    .on("click", Message.ClosedDialog())
+                    .children(icon(h, "ChevronLeft", 16), " Back to agenda"),
+                  editable(opened) &&
+                    h.button
+                      .class("text-button")
+                      .on("click", openTask(opened.id, opened.kind === "prep"))
+                      .children(icon(h, "Pencil", 15), "Edit"),
+                ),
                 h.p
                   .class("agenda-step-dish")
                   .children(
@@ -1032,6 +1347,31 @@ export const Agenda = Html.component({
                     ],
                 ),
               ),
+            }),
+          dialog?.kind === "task" &&
+            TaskEditor(h, {
+              key: `task:${dialog.taskId}`,
+              props: {
+                day: saved,
+                taskId: dialog.taskId,
+                prep: dialog.prep,
+                groupId: selected?.id ?? null,
+                busy: saving,
+                error: model.error,
+              },
+              onEmit: edited,
+            }),
+          dialog?.kind === "serving" &&
+            ServingEditor(h, {
+              key: `serving:${dialog.groupId}`,
+              props: {
+                groups: saved.groups,
+                dishes: saved.dishes,
+                groupId: dialog.groupId,
+                busy: saving,
+                error: model.error,
+              },
+              onEmit: edited,
             }),
           serving &&
             dialog?.kind === "serve" &&

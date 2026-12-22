@@ -4394,6 +4394,309 @@ button.day-number:hover,
   color: #9b2c1c;
   font-weight: 600;
 }
+/* Editing the agenda: the same rows, opened for changes */
+.agenda-mode {
+  min-width: 92px;
+  min-height: 46px;
+  border-radius: 12px;
+  font-size: 15px;
+  font-weight: 650;
+}
+/* Done stays in reach however long the list is, below the page's own sticky bar. */
+.agenda-bar:has(.agenda-mode.primary) {
+  position: sticky;
+  top: 60px;
+  z-index: 4;
+  margin: 0 -4px 8px;
+  padding: 8px 4px;
+  background: #faf9f5;
+}
+@media (max-width: 850px) {
+  .agenda-bar:has(.agenda-mode.primary) {
+    top: 56px;
+  }
+  /* A running timer takes a second line of the page's bar at this width. */
+  main:has(.topbar .timer-header-actions) .agenda-bar:has(.agenda-mode.primary) {
+    top: 103px;
+  }
+}
+.agenda-row.editing {
+  padding-right: 6px;
+}
+.agenda-row.editing.done .agenda-task b {
+  text-decoration: none;
+}
+.agenda-grip {
+  width: 48px;
+  height: 50px;
+  border-radius: 12px;
+  color: #7a816d;
+  touch-action: none;
+}
+.agenda-grip:disabled {
+  opacity: 0.25;
+}
+.agenda-row.is-dragging {
+  position: relative;
+  z-index: 2;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 6px 22px #252e2330;
+  user-select: none;
+}
+.is-dragging .agenda-grip {
+  color: var(--olive);
+}
+.agenda-serve.editing {
+  padding: 0;
+}
+.agenda-serve.editing button {
+  flex: 1;
+  min-height: 52px;
+  padding: 6px 20px 6px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+}
+.agenda-serve.editing svg {
+  color: #7a816d;
+}
+.agenda-serve.editing button:hover {
+  background: #e6e8db;
+}
+.agenda-add {
+  width: 100%;
+  min-height: 54px;
+  padding: 0 16px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-top: 1px solid var(--line);
+  color: var(--olive);
+  font-weight: 650;
+}
+.agenda-add:hover {
+  background: #f4f5ee;
+}
+.agenda-sheet button:focus-visible {
+  outline-offset: -3px;
+}
+.agenda-step-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.agenda-step-bar button {
+  min-height: 46px;
+}
+.agenda-step-bar .text-button {
+  padding: 0 10px;
+  font-size: 14px;
+  font-weight: 650;
+}
+.modal:has(> .agenda-form) {
+  width: min(600px, calc(100% - 32px));
+}
+.modal:has(> .agenda-form) > .modal-heading {
+  padding-inline: 20px 12px;
+}
+.modal-form.agenda-form {
+  gap: 16px;
+  padding: 18px 20px 16px;
+}
+.agenda-field {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.modal-form.agenda-form .agenda-field > label,
+.agenda-after legend {
+  padding: 0;
+  font-size: 13px;
+  font-weight: 650;
+  color: #606951;
+}
+.agenda-control {
+  position: relative;
+  display: flex;
+}
+.agenda-control i {
+  position: absolute;
+  right: 13px;
+  top: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  font-size: 14px;
+  font-style: normal;
+  color: #606951;
+  pointer-events: none;
+}
+.modal-form.agenda-form :is(input:not([type="checkbox"]), select, textarea) {
+  min-height: 48px;
+  border-color: #cfd4c3;
+  border-radius: 10px;
+  background-color: #fff;
+  font-size: 16px;
+}
+.modal-form.agenda-form select {
+  appearance: none;
+  padding-right: 36px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23606951' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-position: right 11px center;
+  background-repeat: no-repeat;
+  background-size: 17px;
+  text-overflow: ellipsis;
+}
+.modal-form.agenda-form [aria-invalid="true"] {
+  border-color: #b4533a;
+}
+.modal-form.agenda-form textarea {
+  min-height: 76px;
+  max-height: 34vh;
+  line-height: 1.5;
+  resize: none;
+}
+.modal-form.agenda-form input[type="time"] {
+  appearance: none;
+  height: 48px;
+  padding-block: 0;
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+}
+.modal-form.agenda-form input::-webkit-date-and-time-value {
+  text-align: left;
+}
+.agenda-fields {
+  display: grid;
+  align-items: start;
+  gap: 16px 12px;
+}
+.agenda-fields.two {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.agenda-fields.three {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.agenda-hint,
+.agenda-outcome {
+  font-size: 14px;
+  line-height: 1.45;
+  color: #596050;
+}
+.agenda-outcome {
+  margin-top: -4px;
+  display: flex;
+  gap: 8px;
+}
+.agenda-outcome svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+.agenda-outcome.problem,
+.modal-form.agenda-form .field-error {
+  margin: 0;
+  color: #9b2c1c;
+  font-size: 14px;
+}
+.agenda-more {
+  border-top: 1px solid var(--line);
+}
+.agenda-more > summary {
+  min-height: 48px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--olive);
+  font-weight: 650;
+  list-style: none;
+  cursor: pointer;
+}
+.agenda-more > summary::-webkit-details-marker {
+  display: none;
+}
+.agenda-more > summary svg {
+  transition: transform 0.18s;
+}
+.agenda-more[open] > summary svg {
+  transform: rotate(90deg);
+}
+.agenda-more > summary small {
+  margin-left: auto;
+  font-size: 14px;
+  font-weight: 500;
+  color: #606951;
+}
+.agenda-more > :not(summary) {
+  margin-bottom: 16px;
+}
+.agenda-after small {
+  margin-left: auto;
+  font-size: 13px;
+  color: #606951;
+  text-align: right;
+}
+.agenda-after {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.modal-form.agenda-form .agenda-after label {
+  min-height: 46px;
+  flex-direction: row;
+  align-items: center;
+  gap: 12px;
+  border-bottom: 1px solid var(--line);
+  font-size: 15px;
+}
+.modal-form.agenda-form .agenda-after input {
+  width: 22px;
+  height: 22px;
+}
+.agenda-served {
+  display: grid;
+  gap: 14px;
+}
+.modal-form.agenda-form .agenda-served label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 240px);
+  align-items: center;
+  gap: 12px;
+  font-size: 15px;
+  font-weight: 650;
+}
+.agenda-served select {
+  font-weight: 400;
+}
+.modal > .modal-form.agenda-form > .form-actions {
+  gap: 12px;
+  padding: 12px 0;
+}
+.agenda-form .form-actions button {
+  min-height: 46px;
+  padding-inline: 20px;
+  border-radius: 12px;
+  font-size: 15px;
+  font-weight: 650;
+}
+.agenda-form .form-actions .text-button {
+  padding-inline: 0;
+}
+.agenda-form .form-actions > .primary {
+  min-width: 108px;
+}
+.agenda-confirm p {
+  flex: 1;
+  min-width: 180px;
+  font-weight: 650;
+}
+.agenda-form .agenda-danger {
+  border-color: #9b3d26;
+  background: #9b3d26;
+}
 @media (max-width: 650px) {
   .agenda {
     padding-top: 10px;
@@ -4452,5 +4755,37 @@ button.day-number:hover,
   .agenda-adjust {
     min-width: 0;
     width: 100%;
+  }
+  .agenda-row.editing {
+    flex-wrap: nowrap;
+  }
+  .agenda-prep .agenda-row.editing {
+    flex-wrap: wrap;
+  }
+  .modal-form.agenda-form {
+    padding-inline: 16px;
+  }
+  .modal:has(> .agenda-form) > .modal-heading {
+    padding-left: 16px;
+  }
+  .modal-form.agenda-form .agenda-served label {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+  .agenda-row.editing .agenda-window {
+    padding-left: 4px;
+  }
+  /* The way in and out of editing shares the first line with the way back. */
+  .agenda-bar:has(.agenda-mode) > :is(.agenda-heading, .agenda-progress) {
+    order: 1;
+  }
+  .agenda-mode {
+    margin-left: auto;
+  }
+  .agenda-bar:has(.agenda-mode.primary) h2 {
+    display: none;
+  }
+  .agenda-fields.three {
+    grid-template-columns: 1.45fr 1fr 1fr;
   }
 }

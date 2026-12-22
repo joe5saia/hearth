@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
-import { clock } from "../src/cooking-contract.ts";
+import { clock, draftOf, stepsOf } from "../src/cooking-contract.ts";
 import { addDays } from "../src/domain.ts";
 import { seedCookingWeekend, type CookingFixture } from "./cooking-fixtures.ts";
 import { smokeArgs } from "./smoke-args.ts";
@@ -447,6 +447,13 @@ try {
         assert.equal(await timeOf("Lower the oven to 350°F"), "12:10 PM", "An extension never moves the schedule");
         await expect.poll(async () => (await fixture.day(saturday))?.tasks.find((task) => task.id === ids.bake && task.kind === "step" && task.timer?.version === 2)?.id).toBe(ids.bake);
         await shot("timers");
+        // Running timers can make the page's bar taller; Done still sits below it however far the list scrolls.
+        await agenda.getByRole("button", { name: "Edit", exact: true }).click();
+        await page.evaluate(() => window.scrollTo(0, 900));
+        const done = await agenda.getByRole("button", { name: "Done" }).boundingBox();
+        const bar = await page.locator(".topbar").boundingBox();
+        assert(done && bar && done.y >= bar.y + bar.height, "Done is not covered by the page's bar");
+        await agenda.getByRole("button", { name: "Done" }).click();
         // Timers keep running while reading other steps and meals, and after a reload.
         await agenda.getByRole("button", { name: /^Dinner/ }).click();
         await expect(tray.locator("> span")).toHaveCount(2);
@@ -840,6 +847,300 @@ try {
         await expect(row("Plate the gougères")).not.toHaveClass(/now/);
         await agenda.getByRole("button", { name: /earlier step/ }).click();
         await shot("mixed-order");
+      });
+
+      // Editing has a day of its own: soup and bread for one dinner, timed by hand so every expected time is plain.
+      const editDate = () => addDays(sunday, 5);
+      const seedEditing = async () => {
+        const date = editDate();
+        let current = await fixture.day(date);
+        // Tasks keep their progress by ID, so an earlier check's ticks are cleared.
+        for (const task of current?.tasks ?? []) if (task.done) await fixture.act(date, task.id, { type: "uncheck" });
+        current = await fixture.day(date);
+        const dishes: { mealId: string; title: string; revision: string | undefined; groupId: string }[] = [];
+        for (const [key, title] of [["edit-soup", "Corn Soup"], ["edit-bread", "Skillet Bread"]]) {
+          const id = fixture.mealId(key);
+          if (!current) await planChecklist(date, id, title, 1, ["Cook."]);
+          dishes.push({ mealId: id, title, revision: (await fixture.household()).meals.find((meal) => meal.id === id)?.revision, groupId: "dinner" });
+        }
+        const step = (id: string, dish: number, title: string, minutes: number, after: string[], extra = {}) => ({ kind: "step", id, mealId: dishes[dish].mealId, title, detail: `${title}.`, steps: [1], quantities: [], minutes, after, attention: "hands-on", ...extra });
+        await fixture.call(`cooking-days/${date}`, "PUT", { requestId: crypto.randomUUID(), expectedRevision: current?.revision ?? null, draft: {
+          timeZone: "America/New_York", groups: [{ id: "dinner", label: "Dinner", serveAt: 1110 }], dishes,
+          tasks: [step("chop", 0, "Chop the corn", 10, []), step("simmer", 0, "Simmer the soup", 30, ["chop"], { timerMinutes: 25 }), step("season", 0, "Season the soup", 5, ["simmer"]),
+            step("mix", 1, "Mix the batter", 10, []), step("bake", 1, "Bake the bread", 20, ["mix"], { ovenF: 425 })],
+        } });
+        await open(page, date);
+        await agenda.getByRole("button", { name: "Edit", exact: true }).click();
+        await expect(agenda.getByRole("heading", { name: "Edit agenda" })).toHaveCount(profile === "iphone" ? 0 : 1);
+        return date;
+      };
+      const editLines = async () => (await agenda.locator("hearth-reorder [data-reorder-row]").evaluateAll((rows) => rows.map((element) => [element.querySelector(".agenda-time")?.textContent, element.querySelector("b")?.textContent].filter(Boolean).join(" "))));
+      const field = (name: string) => dialog().getByLabel(name, { exact: true });
+      const openStep = (title: string) => agenda.getByRole("button", { name: `Edit ${title}`, exact: true }).click();
+      const drag = async (title: string, onto: string) => {
+        const grip = agenda.getByRole("button", { name: `Drag ${title}` });
+        await grip.scrollIntoViewIfNeeded();
+        const from = await grip.boundingBox();
+        const to = await agenda.locator("hearth-reorder [data-reorder-row]", { hasText: onto }).boundingBox();
+        assert(from && to);
+        const x = from.x + from.width / 2;
+        const y = to.y + to.height / 2 + (to.y > from.y ? 6 : -6);
+        await page.mouse.move(x, from.y + from.height / 2);
+        await page.mouse.down();
+        await page.mouse.move(x, y, { steps: 12 });
+        await page.waitForTimeout(80);
+        await page.mouse.up();
+      };
+
+      check("editing a step changes every field, makes room for a longer one and keeps checks and timers", async () => {
+        const date = await seedEditing();
+        assert.deepEqual(await editLines(), ["5:45 PM Chop the corn", "5:55 PM Simmer the soup", "6:00 PM Mix the batter", "6:10 PM Bake the bread", "6:25 PM Season the soup", "6:30 PM · Serve dinner"]);
+        for (const target of [agenda.getByRole("button", { name: "Done" }), agenda.locator(".agenda-row.editing .agenda-task").first(), agenda.locator(".agenda-grip").first(), agenda.getByRole("button", { name: "Add a step" })]) {
+          const box = await target.boundingBox();
+          assert(box && box.width >= 44 && box.height >= 44, "Editing targets are at least 44 px");
+        }
+        await fixture.act(date, "mix", { type: "complete" });
+        await fixture.act(date, "bake", { type: "startTimer", minutes: 20 });
+        await expect(tray).toContainText("Bake the bread", { timeout: 15000 });
+        const timer = await timerOn(date, "bake");
+        await shot("edit-mode");
+        await openStep("Simmer the soup");
+        await expect(field("Starts")).toHaveValue("17:55");
+        await field("Name").fill("Simmer until sweet");
+        await field("Details").fill("Keep it at a low bubble.");
+        await field("Takes").fill("40");
+        await field("Timer").fill("35");
+        await expect(dialog().locator(".agenda-outcome")).toHaveText("5:45 PM to 6:25 PM. One other step starts sooner to make room.");
+        await dialog().getByText("More", { exact: true }).click();
+        await field("Amounts, one per line").fill("2 cups corn\n\n 1 tsp salt ");
+        await field("Oven").fill("200");
+        await field("Attention").selectOption("Hands-off");
+        await shot("edit-step");
+        await dialog().getByRole("button", { name: "Save" }).click();
+        await expect(dialog()).toHaveCount(0);
+        await expect(agenda.getByRole("button", { name: "Edit Simmer until sweet" })).toBeFocused();
+        const day = await fixture.day(date);
+        const simmer = day?.tasks.find((task) => task.id === "simmer");
+        assert(simmer?.kind === "step");
+        const { title, detail, minutes, timerMinutes, quantities, ovenF, attention, startAt, after } = simmer;
+        assert.deepEqual({ title, detail, minutes, timerMinutes, quantities, ovenF, attention, startAt, after }, { title: "Simmer until sweet", detail: "Keep it at a low bubble.", minutes: 40, timerMinutes: 35, quantities: ["2 cups corn", "1 tsp salt"], ovenF: 200, attention: "passive", startAt: 1065, after: ["chop"] });
+        assert.deepEqual(day?.tasks.flatMap((task) => (task.kind === "step" ? [[task.id, task.startAt, task.done]] : [])), [["chop", 1055, false], ["simmer", 1065, false], ["season", 1105, false], ["mix", 1080, true], ["bake", 1090, false]]);
+        assert.deepEqual(await timerOn(date, "bake"), timer, "The running countdown is untouched");
+        // A start the cook picks is kept or refused with the reason, never quietly moved.
+        await openStep("Simmer until sweet");
+        await field("Starts").fill("18:10");
+        await expect(dialog().locator(".agenda-outcome.problem")).toContainText("can start no later than 5:45 PM");
+        await shot("edit-too-late");
+        const revision = (await fixture.day(date))?.revision;
+        await dialog().getByRole("button", { name: "Save" }).click();
+        await expect(dialog().getByRole("alert")).toContainText("can start no later than 5:45 PM");
+        assert.equal((await fixture.day(date))?.revision, revision, "Nothing was saved");
+        await field("Starts").fill("17:30");
+        await dialog().getByRole("button", { name: "Save" }).click();
+        await expect(dialog()).toHaveCount(0);
+        assert.deepEqual((await editLines()).slice(0, 2), ["5:20 PM Chop the corn", "5:30 PM Simmer until sweet"]);
+        // Done returns to cooking with the change in place; the open step offers the same sheet.
+        await agenda.getByRole("button", { name: "Done" }).click();
+        await row("Simmer until sweet").locator(".agenda-task").click();
+        await expect(dialog()).toContainText("Keep it at a low bubble.");
+        await dialog().getByRole("button", { name: "Edit" }).click();
+        await expect(field("Name")).toHaveValue("Simmer until sweet");
+        await page.keyboard.press("Escape");
+        await expect(dialog()).toHaveCount(0);
+        assert(timer);
+        await fixture.act(date, "bake", { type: "stopTimer", timerId: timer.id, timerVersion: timer.version });
+      });
+
+      check("steps and prep are added, turned into each other, moved between dishes and removed", async () => {
+        const date = await seedEditing();
+        const task = async (name: string) => (await fixture.day(date))?.tasks.find((item) => item.title === name);
+        await agenda.getByRole("button", { name: "Add a step" }).click();
+        await dialog().getByRole("button", { name: "Add", exact: true }).click();
+        await expect(dialog()).toContainText("Give it a name.");
+        await field("Name").fill("Warm the bowls");
+        await field("Takes").fill("soon");
+        await dialog().getByRole("button", { name: "Add", exact: true }).click();
+        await expect(dialog()).toContainText("Enter 0 to 720 minutes.");
+        await field("Takes").fill("5");
+        await shot("add-step");
+        await dialog().getByRole("button", { name: "Add", exact: true }).click();
+        await expect(dialog()).toHaveCount(0);
+        // It goes at the end of its dish, and the dish starts sooner to make room.
+        assert.deepEqual((await editLines()).filter((line) => /corn|soup|bowls/.test(line)), ["5:40 PM Chop the corn", "5:50 PM Simmer the soup", "6:20 PM Season the soup", "6:25 PM Warm the bowls"]);
+        await agenda.getByRole("button", { name: "Add prep" }).click();
+        await field("Name").fill("Shuck the corn");
+        await field("When").selectOption("Prep, up to 2 days ahead");
+        await field("Needed for").selectOption("Chop the corn");
+        await dialog().getByRole("button", { name: "Add", exact: true }).click();
+        await expect(agenda.locator(".agenda-prep")).toContainText("Shuck the corn");
+        const prep = await task("Shuck the corn");
+        assert(prep?.kind === "prep" && prep.daysAhead === 2 && prep.neededBy === "chop");
+        // A step made into prep leaves the clock, and what waited on it closes up.
+        await openStep("Chop the corn");
+        await field("When").selectOption("Prep, that morning");
+        await dialog().getByRole("button", { name: "Save" }).click();
+        await expect(dialog()).toHaveCount(0);
+        const chop = await task("Chop the corn");
+        const simmer = await task("Simmer the soup");
+        assert(chop?.kind === "prep" && simmer?.kind === "step");
+        assert.deepEqual([chop.id, simmer.after, (await task("Shuck the corn"))?.kind], ["chop", [], "prep"]);
+        await openStep("Warm the bowls");
+        await field("Dish").selectOption("Skillet Bread");
+        await dialog().getByRole("button", { name: "Save" }).click();
+        await expect(dialog()).toHaveCount(0);
+        assert.equal((await task("Warm the bowls"))?.mealId, fixture.mealId("edit-bread"));
+        await openStep("Season the soup");
+        await dialog().getByRole("button", { name: "Remove" }).click();
+        await expect(dialog().getByRole("alert")).toContainText("Remove “Season the soup” from the agenda?");
+        await shot("remove-step");
+        await dialog().getByRole("button", { name: "Keep it" }).click();
+        await dialog().getByRole("button", { name: "Remove" }).click();
+        await dialog().getByRole("button", { name: "Remove", exact: true }).click();
+        await expect(dialog()).toHaveCount(0);
+        assert.equal(await task("Season the soup"), undefined);
+        await expect(agenda).not.toContainText("Season the soup");
+      });
+
+      check("dragging a step reorders it where it is dropped, across dishes, or says why it cannot", async () => {
+        const date = await seedEditing();
+        // Bread's batter goes ahead of all the soup work, and takes a time that keeps it there.
+        await drag("Mix the batter", "Chop the corn");
+        await expect.poll(editLines).toEqual(["5:45 PM Mix the batter", "5:45 PM Chop the corn", "5:55 PM Simmer the soup", "6:10 PM Bake the bread", "6:25 PM Season the soup", "6:30 PM · Serve dinner"]);
+        await saved();
+        await page.reload({ waitUntil: "networkidle" });
+        await expect(agenda.locator(".agenda-task b").first()).toHaveText("Mix the batter");
+        await agenda.getByRole("button", { name: "Edit", exact: true }).click();
+        const revision = (await fixture.day(date))?.revision;
+        await drag("Simmer the soup", "Serve dinner");
+        await expect(agenda.getByRole("alert")).toContainText("“Simmer the soup” can’t go there");
+        assert.equal((await editLines())[2], "5:55 PM Simmer the soup", "A refused drop goes back");
+        assert.equal((await fixture.day(date))?.revision, revision);
+        await agenda.getByRole("alert").getByRole("button", { name: "Dismiss" }).click();
+        // The common case: two recipes' own steps, with no times at all.
+        const untimed = addDays(sunday, 6);
+        for (const [key, title] of [["plain-a", "Beans"], ["plain-b", "Rice"]]) await planChecklist(untimed, fixture.mealId(key), title, 1, [`${title} one.`, `${title} two.`, `${title} three.`]);
+        await open(page, untimed);
+        await agenda.getByRole("button", { name: "Start cooking agenda" }).click();
+        await agenda.getByRole("button", { name: "Edit", exact: true }).click();
+        const order = async () => (await editLines()).map((line) => line.replace("Untimed ", ""));
+        assert.deepEqual(await order(), ["Beans one", "Rice one", "Beans two", "Rice two", "Beans three", "Rice three", "6:30 PM · Serve dinner"]);
+        await drag("Rice three", "Beans one");
+        await expect.poll(order).toEqual(["Rice three", "Beans one", "Rice one", "Beans two", "Rice two", "Beans three", "6:30 PM · Serve dinner"]);
+        await saved();
+        await drag("Beans one", "Rice two");
+        await expect.poll(order).toEqual(["Rice three", "Rice one", "Beans two", "Rice two", "Beans one", "Beans three", "6:30 PM · Serve dinner"]);
+        await saved();
+        assert(stepsOf(await fixture.day(untimed) ?? { tasks: [] }).every((step) => step.startAt === null), "Untimed steps stay untimed");
+        await agenda.getByRole("button", { name: "Done" }).click();
+        await expect(agenda.locator(".agenda-row.now")).toContainText("Rice three");
+        await shot("reordered");
+      });
+
+      check("a serving time is renamed and moved, and its dishes go to another time or off the agenda", async () => {
+        const date = await seedEditing();
+        await agenda.getByRole("button", { name: "Edit Dinner serving time" }).click();
+        await field("Meal").fill("Supper");
+        await field("Serve at").fill("18:50");
+        await dialog().getByLabel("When to serve Skillet Bread").selectOption("At its own time");
+        await shot("edit-serving");
+        await dialog().getByRole("button", { name: "Save" }).click();
+        await expect(dialog()).toHaveCount(0);
+        assert.deepEqual((await fixture.day(date))?.groups.map((group) => [group.label, group.serveAt]), [["Supper", 1130], ["Skillet Bread", 1130]]);
+        assert.deepEqual((await editLines()).slice(0, 2), ["6:05 PM Chop the corn", "6:15 PM Simmer the soup"]);
+        await agenda.getByRole("button", { name: "Edit Skillet Bread serving time" }).click();
+        await field("Serve at").fill("19:30");
+        await dialog().getByRole("button", { name: "Save" }).click();
+        await expect(dialog()).toHaveCount(0);
+        assert.deepEqual((await editLines()).slice(-3), ["7:00 PM Mix the batter", "7:10 PM Bake the bread", "7:30 PM · Serve skillet bread"]);
+        await agenda.getByRole("button", { name: "Edit Skillet Bread serving time" }).click();
+        await dialog().getByLabel("When to serve Skillet Bread").selectOption("Off the agenda");
+        await dialog().getByRole("button", { name: "Save" }).click();
+        await expect(dialog()).toHaveCount(0);
+        assert.deepEqual((await fixture.day(date))?.dishes.map((dish) => dish.title), ["Corn Soup"]);
+        await expect(agenda.locator(".agenda-notice")).toContainText("“Skillet Bread” is planned for this day but isn’t on the agenda");
+        assert((await fixture.household()).meals.some((meal) => meal.id === fixture.mealId("edit-bread")), "The planned meal stays");
+      });
+
+      check("an edit survives another cook's check and a lost answer, and never overwrites their change", async () => {
+        const date = await seedEditing();
+        await openStep("Simmer the soup");
+        await field("Name").fill("Simmer gently");
+        // Closing with something typed asks first.
+        await page.keyboard.press("Escape");
+        await expect(dialog().getByRole("alert")).toContainText("Discard your changes?");
+        await dialog().getByRole("button", { name: "Keep editing" }).click();
+        await expect(field("Name")).toHaveValue("Simmer gently");
+        await fixture.act(date, "chop", { type: "complete" });
+        await expect(agenda.locator(".agenda-row.editing.done")).toContainText("Chop the corn", { timeout: 15000 });
+        await expect(field("Name")).toHaveValue("Simmer gently");
+        // The save lands but its answer and the reads after it are lost: the sheet keeps the draft until a read
+        // shows the change is there, then closes by itself.
+        const path = `**/api/cooking-days/${date}`;
+        const sent: string[] = [];
+        await page.route(path, async (route) => {
+          if (route.request().method() !== "PUT") return route.abort();
+          sent.push(route.request().postDataJSON().requestId);
+          await route.fetch();
+          await route.abort();
+        });
+        const before = (await fixture.day(date))?.sequence ?? 0;
+        await dialog().getByRole("button", { name: "Save" }).click();
+        await expect(dialog().getByRole("alert")).toContainText("may or may not have been saved");
+        await page.unroute(path);
+        const after = await fixture.day(date);
+        assert.equal(after?.sequence, before + 1);
+        assert.deepEqual(after?.tasks.filter((task) => task.done).map((task) => task.id), ["chop"]);
+        await expect(dialog()).toHaveCount(0, { timeout: 15000 });
+        await expect(agenda.getByRole("button", { name: "Edit Simmer gently" })).toBeFocused();
+        await expect(agenda.getByRole("alert")).toHaveCount(0);
+        assert.equal(sent.length, 1);
+        // Discarded before the reads return: the late confirmation leaves the next sheet and its draft alone.
+        await page.route(path, async (route) => {
+          if (route.request().method() === "PUT") await route.fetch();
+          await route.abort();
+        });
+        await openStep("Bake the bread");
+        await field("Takes").fill("15");
+        await dialog().getByRole("button", { name: "Save" }).click();
+        await expect(dialog().getByRole("alert")).toContainText("may or may not have been saved");
+        await page.keyboard.press("Escape");
+        await dialog().getByRole("button", { name: "Discard" }).click();
+        await openStep("Season the soup");
+        await field("Name").fill("Season to taste");
+        await page.unroute(path);
+        await expect(agenda.locator(".agenda-row", { hasText: "Bake the bread" })).toContainText("15 min", { timeout: 15000 });
+        await expect(field("Name")).toHaveValue("Season to taste");
+        await page.keyboard.press("Escape");
+        await dialog().getByRole("button", { name: "Discard" }).click();
+        // Someone else renames the step while it is open here.
+        await openStep("Simmer gently");
+        await field("Takes").fill("20");
+        const day = await fixture.day(date);
+        assert(day);
+        const draft = draftOf(day);
+        await fixture.call(`cooking-days/${date}`, "PUT", { requestId: crypto.randomUUID(), expectedRevision: day.revision, draft: { ...draft, tasks: draft.tasks.map((task) => (task.id === "simmer" ? { ...task, title: "Simmer with thyme" } : task)) } });
+        await expect(agenda).toContainText("Simmer with thyme", { timeout: 15000 });
+        await dialog().getByRole("button", { name: "Save" }).click();
+        await expect(dialog().getByRole("alert")).toContainText("Someone changed this while it was open");
+        const simmer = (await fixture.day(date))?.tasks.find((task) => task.id === "simmer");
+        assert(simmer?.kind === "step" && simmer.title === "Simmer with thyme" && simmer.minutes === 30);
+        await shot("edit-conflict");
+        await dialog().getByRole("button", { name: "Close dialog" }).click();
+        await dialog().getByRole("button", { name: "Discard" }).click();
+        // A meal edited in the plan is brought in first, so an edit never saves against the old one.
+        const meal = (await fixture.household()).meals.find((entry) => entry.id === fixture.mealId("edit-soup"));
+        await fixture.call("meals", "PUT", { ...meal, scale: 3, expectedRevision: meal?.revision });
+        await expect(agenda.locator(".agenda-notice")).toContainText("was edited in the meal plan", { timeout: 15000 });
+        await page.reload({ waitUntil: "networkidle" });
+        await agenda.getByRole("button", { name: "Edit", exact: true }).click();
+        await expect(agenda.getByRole("alert")).toContainText("Choose Update agenda first");
+        await agenda.getByRole("button", { name: "Update agenda" }).click();
+        await expect(agenda.locator(".agenda-notice")).toHaveCount(0);
+        await agenda.getByRole("button", { name: "Edit", exact: true }).click();
+        await openStep("Simmer with thyme");
+        await expect(field("Takes")).toHaveValue("30");
+        await page.keyboard.press("Escape");
+        assert(!agentWords.test(await page.locator("body").innerText()), "No agent UI in Hearth");
       });
 
       if (!checks.length) continue;

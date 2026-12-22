@@ -13,6 +13,7 @@ type Drag = {
   handle: HTMLButtonElement;
   rows: HTMLElement[];
   startY: number;
+  pointerY: number;
   scrollY: number;
   height: number;
   source: number;
@@ -50,9 +51,15 @@ function settle(previous: Map<HTMLElement, number>, layout: Map<HTMLElement, num
 
 /** Owns pointer capture, scrolling and animation for the list's lifetime. Only completed moves leave the mount. */
 export const Reorder = Mount.make(
-  "ReorderShoppingList",
+  "ReorderList",
   {
-    args: { keys: Schema.Array(Schema.String), order: Schema.String, mode: Schema.String },
+    args: {
+      keys: Schema.Array(Schema.String),
+      order: Schema.String,
+      mode: Schema.String,
+      /** For a list in its own edit mode: a touch drags at once instead of after a hold, and scrolls at the edges. */
+      direct: Schema.Boolean,
+    },
     beforeCommit: true,
   },
   (root: HTMLElement, initial, changes) =>
@@ -134,6 +141,7 @@ export const Reorder = Mount.make(
             target: source,
             initialOffsets,
             startY: clientY,
+            pointerY: clientY,
             scrollY: window.scrollY,
             height: rects[source].height + (aisle ? parseFloat(getComputedStyle(row).marginTop) : 0),
             middles: rects.map((rect) => rect.top + rect.height / 2),
@@ -147,7 +155,7 @@ export const Reorder = Mount.make(
           });
         };
 
-        if (pointerType === "touch") {
+        if (pointerType === "touch" && !current.direct) {
           pending = { timer: window.setTimeout(start, 250), pointer: pointerId, x: clientX, y: clientY };
         } else {
           event.preventDefault();
@@ -163,9 +171,13 @@ export const Reorder = Mount.make(
         }
 
         if (!drag || drag.pointer !== event.pointerId) return;
-        const active = drag;
+        drag.pointerY = event.clientY;
+        track(drag);
+      };
+
+      const track = (active: Drag) => {
         const { source, middles, height, rows } = active;
-        const y = event.clientY + window.scrollY - active.scrollY;
+        const y = active.pointerY + window.scrollY - active.scrollY;
         let target = source;
         middles.forEach((middle, index) => {
           if (index > source && y > middle) target = index;
@@ -192,6 +204,13 @@ export const Reorder = Mount.make(
 
             row.style.transform = `translateY(${offset}px)`;
           });
+
+          if (!current.direct) return;
+          const past = Math.min(0, active.pointerY - 190) + Math.max(0, active.pointerY - innerHeight + 90);
+          const before = window.scrollY;
+          window.scrollBy({ top: past / 6, behavior: "instant" });
+
+          if (window.scrollY !== before) track(active);
         });
       };
 
