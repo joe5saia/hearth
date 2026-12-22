@@ -16,7 +16,7 @@ const request = async (path: string, method = "GET", body?: RecipeDraft | MealDr
   // Fixture resets intentionally use current tokens; browser deletion remains under test.
   let payload = body ? JSON.stringify(body) : null;
   const resource = path.split("/")[0];
-  if ((method === "PUT" || method === "DELETE") && (resource === "recipes" || resource === "meals")) {
+  if (!Object.hasOwn(body ?? {}, "expectedRevision") && (method === "PUT" || method === "DELETE") && (resource === "recipes" || resource === "meals")) {
     const current = await household();
     const id = method === "DELETE" ? decodeURIComponent(path.slice(resource.length + 1)) : body?.id;
     const saved = current[resource].find(item => item.id === id);

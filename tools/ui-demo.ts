@@ -6,8 +6,8 @@ import { resolve, join } from "node:path";
 import { Schema } from "effect";
 import { HouseholdSchema, type Household } from "../src/domain.ts";
 import { restoreShoppingLists, shoppingContent } from "./shopping-fixtures.ts";
-// @ts-ignore Browser declarations exist only after task ui:setup, outside the checkout.
-import type * as Playwright from "/tmp/hearth-ui/node_modules/playwright/index.d.ts";
+import { chromium, devices } from "playwright";
+import type * as Playwright from "playwright";
 
 declare global {
   interface Window {
@@ -16,9 +16,6 @@ declare global {
   }
 }
 
-// The pinned browser runtime is installed outside the checkout by task ui:setup.
-// @ts-expect-error task ui:setup supplies this external runtime.
-const { chromium, devices }: typeof Playwright = await import("/tmp/hearth-ui/node_modules/playwright/index.mjs");
 const root = new URL(process.argv[2] ?? "http://localhost:5173").origin;
 assert(["localhost", "127.0.0.1"].includes(new URL(root).hostname), "Demo refuses remote household writes");
 const output = resolve(".amp/in/artifacts/concept-a");

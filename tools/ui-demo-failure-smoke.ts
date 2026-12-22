@@ -33,7 +33,7 @@ try {
     await writeFile(
       hook,
       `
-      import { chromium } from '/tmp/hearth-ui/node_modules/playwright/index.mjs';
+      import { chromium } from ${JSON.stringify(import.meta.resolve("playwright"))};
       const launch = chromium.launch.bind(chromium);
       chromium.launch = async (...args) => {
         const browser = await launch(...args);

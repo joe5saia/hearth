@@ -20,7 +20,7 @@ const request = async (path: string, method = "GET", value?: GroceryDraft | Reci
   // Refresh guards only for intentional fixture setup/restoration, never browser writes.
   let payload = value === undefined ? null : JSON.stringify(value);
   const [resource, id, items] = path.split("/");
-  if ((method === "PUT" || method === "DELETE") && !items && (resource === "recipes" || resource === "groceries" || resource === "shopping-lists")) {
+  if (!Object.hasOwn(value ?? {}, "expectedRevision") && (method === "PUT" || method === "DELETE") && !items && (resource === "recipes" || resource === "groceries" || resource === "shopping-lists")) {
     const current = await household();
     const target = method === "DELETE" ? decodeURIComponent(id) : value && "id" in value ? value.id : undefined;
     const saved = current[resource === "shopping-lists" ? "shoppingLists" : resource].find(item => item.id === target);

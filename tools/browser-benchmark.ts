@@ -16,12 +16,7 @@
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
-// @ts-ignore Browser declarations exist only after task ui:setup, outside the checkout.
-import type { Page } from "/tmp/hearth-ui/node_modules/playwright/index.d.ts";
-
-// Playwright is deliberately supplied by the UI-smoke runner, not by this project.
-// @ts-expect-error The parent task installs this exact external runtime.
-const { chromium }: typeof import("/tmp/hearth-ui/node_modules/playwright/index.d.ts") = await import("/tmp/hearth-ui/node_modules/playwright/index.mjs");
+import { chromium, type Page } from "playwright";
 
 const { values } = parseArgs({
   options: {

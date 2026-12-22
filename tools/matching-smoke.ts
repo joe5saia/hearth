@@ -18,7 +18,7 @@ const request = async (path: string, method = "GET", body?: typeof GroceryItemSc
   // Fresh fixture writes must not alter the browser's captured concurrency guards.
   let payload = body ? JSON.stringify(body) : null;
   const resource = path.split("/")[0];
-  if ((method === "PUT" || method === "DELETE") && (resource === "recipes" || resource === "groceries")) {
+  if (!Object.hasOwn(body ?? {}, "expectedRevision") && (method === "PUT" || method === "DELETE") && (resource === "recipes" || resource === "groceries")) {
     const current = Schema.decodeUnknownSync(HouseholdSchema)(await (await fetch(`${url}/api/household`)).json());
     const id = method === "DELETE" ? decodeURIComponent(path.slice(resource.length + 1)) : body?.id;
     const saved = current[resource].find(item => item.id === id);

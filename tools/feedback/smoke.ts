@@ -4,8 +4,7 @@ import { resolve } from "node:path";
 import { Schema } from "effect";
 import { FeedbackDraftSchema, FeedbackInputSchema, FeedbackSchema } from "../../src/feedback-contract.ts";
 
-// Supplied by task ui:setup, not a production dependency.
-const { default: { chromium, webkit, devices } } = await import("/tmp/hearth-ui/node_modules/playwright/index.js");
+import { chromium, webkit, devices } from "playwright";
 const live = process.argv.includes("--live-intake");
 assert(process.argv.slice(2).every(arg => arg === "--live-intake"));
 const url = "http://127.0.0.1:8790";

@@ -5,13 +5,10 @@ import { Schema } from "effect";
 import { HouseholdSchema, type Household } from "../src/domain.ts";
 import { smokeArgs } from "./smoke-args.ts";
 
-// Supplied by task ui:setup, outside the production dependency graph.
-// @ts-ignore External browser declarations.
-import type * as Playwright from "/tmp/hearth-ui/node_modules/@playwright/test/index.d.ts";
-// @ts-expect-error External browser runtime.
-const { chromium, webkit, devices, expect }: typeof Playwright = await import("/tmp/hearth-ui/node_modules/@playwright/test/index.mjs");
+import { chromium, webkit, devices, expect } from "@playwright/test";
+import type * as Playwright from "@playwright/test";
 
-const { url, only, selected } = smokeArgs();
+const { url, racing, selected, verify } = smokeArgs();
 const root = new URL(url).origin;
 assert(["localhost", "127.0.0.1"].includes(new URL(root).hostname), "Disposable local fixtures only");
 const artifacts = resolve(".amp/in/artifacts");
@@ -54,6 +51,7 @@ try {
     ["desktop", chromium, { viewport: { width: 1280, height: 900 }, deviceScaleFactor: 2 }],
     ["iphone", webkit, { ...devices["iPhone 14"], deviceScaleFactor: 2 }],
   ] as const) {
+    if (racing && profile !== "desktop") continue;
     await seed();
     const browser = await engine.launch();
     const context = await browser.newContext(options);
@@ -242,7 +240,7 @@ try {
           await expect(b.locator(".item-info").filter({ hasText: "Oil" })).toContainText("Bean stew");
           await expect(amount).toContainText("5 ×");
           await expect(sources).toHaveCount(0);
-          await b.screenshot({ path: `${artifacts}/mixed-${profile}.png` });
+          if (!racing) await b.screenshot({ path: `${artifacts}/mixed-${profile}.png` });
           await retry.click();
           await expect(retry).toHaveCount(0);
           await expect(amount).toContainText("5 ×");
@@ -607,5 +605,5 @@ try {
   await clean();
   assert.deepEqual(content(await household()), content(original), "All household content restored; only revision metadata may rotate");
 }
-assert(!only || count > 0, `--only ${only} matched no checks`);
+verify(count);
 console.log(`PASS ${count} state-safety browser scenarios; original household content preserved`);

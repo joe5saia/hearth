@@ -28,7 +28,7 @@ const request = async (path: string, method = "GET", value?: GroceryDraft | Reci
   // Deliberate fixture writes read fresh guards; browser writes retain their original guards.
   let payload = value ? JSON.stringify(value) : null;
   const resource = path.split("/")[0];
-  if ((method === "PUT" || method === "DELETE") && path.split("/").length <= 2 && (resource === "recipes" || resource === "groceries" || resource === "meals" || resource === "shopping-order")) {
+  if (!Object.hasOwn(value ?? {}, "expectedRevision") && (method === "PUT" || method === "DELETE") && path.split("/").length <= 2 && (resource === "recipes" || resource === "groceries" || resource === "meals" || resource === "shopping-order")) {
     const current = Schema.decodeUnknownSync(HouseholdSchema)(await (await fetch(`${url}/api/household`)).json());
     const id = method === "DELETE" ? decodeURIComponent(path.slice(resource.length + 1)) : value && "id" in value ? value.id : undefined;
     const saved = resource === "shopping-order" ? current.shoppingOrder : current[resource].find(item => item.id === id);

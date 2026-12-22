@@ -128,12 +128,19 @@ tasks:
     desc: Measure the built app's load, transfer, heap, navigation and scrolling in headless Chromium (run ui:setup first; local URL; optional -- --rounds N --cpu 4 --out report.json)
     cmds: ["node tools/browser-benchmark.ts {{.CLI_ARGS}}"]
   check:
-    desc: Run type checking, lint, formatting checks, and integration smoke tests
+    desc: Run type checking, lint, formatting checks, integration tests and browser races
     cmds:
       - task: typecheck
       - task: lint
       - task: format:check
       - task: test
+      - task: browser:races
+  browser:races:
+    desc: Run Chromium write races against the built website and disposable Workers with isolated D1
+    cmds:
+      - npx playwright install --only-shell chromium
+      - npm run build -- --outDir .amp/in/races/dist --emptyOutDir --bypass-lock
+      - node tools/browser-races.ts
   typecheck:
     desc: Check the main TypeScript project with tsrs (Linux or Apple Silicon)
     cmds: [npm run check]
@@ -144,7 +151,7 @@ tasks:
     desc: Compare checker coverage, deliberate-error diagnostics, and fresh-process timing (temporarily edits source; optional -- report.json)
     cmds: ["node tools/tsrs-pilot.ts {{.CLI_ARGS}}"]
   typecheck:tools:
-    desc: Check first-party tooling types (run ui:setup first for external browser declarations)
+    desc: Check first-party tooling types
     cmds: [npx tsc --noEmit --project tsconfig.tools.json]
   lint:
     desc: Run Oxlint and vendored rules (optional -- paths or flags)
@@ -202,12 +209,11 @@ tasks:
     desc: Reorder-animation browser E2E (requires local sample meals and agent-browser; restores existing order; optional -- local URL)
     cmds: ["node tools/shopping-reorder-smoke.ts {{.CLI_ARGS}}"]
   ui:setup:
-    desc: Install pinned cross-browser UI inspection tools outside the checkout
+    desc: Install Playwright's Chromium, WebKit and system dependencies for the full browser smokes
     env:
       UV_USE_IO_URING: "0"
     cmds:
-      - npm install --prefix /tmp/hearth-ui --no-save --package-lock=false playwright@1.66.0 @playwright/test@1.66.0 node@22.24.0
-      - /tmp/hearth-ui/node_modules/node/bin/node /tmp/hearth-ui/node_modules/playwright/cli.js install --with-deps chromium webkit
+      - npx playwright install --with-deps chromium webkit
   ui:smoke:
     desc: Desktop and emulated iPhone/iPad usability E2E (run ui:setup first; requires local sample meals; optional -- local URL --only <regex>)
     cmds: ["node tools/ui-smoke.ts {{.CLI_ARGS}}"]

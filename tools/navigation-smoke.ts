@@ -6,9 +6,8 @@ import { HouseholdSchema, RecipeId } from "../src/domain.ts";
 import { shoppingContent } from "./shopping-fixtures.ts";
 import { smokeArgs } from "./smoke-args.ts";
 
-// Supplied by ui:setup alongside the browser runtime below.
-// @ts-ignore Browser declarations exist only after task ui:setup, outside the checkout.
-import type * as Playwright from "/tmp/hearth-ui/node_modules/@playwright/test/index.d.ts";
+import { chromium, webkit, devices, expect } from "@playwright/test";
+import type * as Playwright from "@playwright/test";
 
 declare global {
   /** Browser-only capture used to verify the share payload without opening a native sheet. */
@@ -18,10 +17,7 @@ declare global {
   }
 }
 
-// Supplied by the repository's ui:setup task, not a project dependency.
-// @ts-expect-error External browser runtime.
-const { chromium, webkit, devices, expect }: typeof Playwright = await import("/tmp/hearth-ui/node_modules/@playwright/test/index.mjs");
-const { url, only, selected } = smokeArgs();
+const { url, racing, selected, verify } = smokeArgs();
 const root = new URL(url).origin;
 assert(["localhost", "127.0.0.1"].includes(new URL(root).hostname), "Disposable local data only");
 const artifacts = resolve(".amp/in/artifacts");
@@ -49,10 +45,10 @@ const edgeMeals = [
   { ...noteMeal, id: id(), date: "2026-11-08", note: "Navigation next-week meal" },
   { ...noteMeal, id: id(), date: "2026-10-23", note: "Navigation earlier-week meal" },
 ];
-async function api(path: string, method: string, body?: unknown) {
-  // These are intentional fixture writes, not the browser's stale-write requests.
+async function api(path: string, method: string, body?: unknown, expectedStatus?: number) {
+  // Fill in a guard only for fixture resets. An explicit create or stale edit must reach the Worker unchanged.
   const resource = path.split("/")[0];
-  if ((method === "PUT" || method === "DELETE") && (resource === "recipes" || resource === "meals" || resource === "groceries" || resource === "collections" || resource === "shopping-lists") && path.split("/").length <= 2) {
+  if (!Object.hasOwn(body ?? {}, "expectedRevision") && (method === "PUT" || method === "DELETE") && (resource === "recipes" || resource === "meals" || resource === "groceries" || resource === "collections" || resource === "shopping-lists") && path.split("/").length <= 2) {
     const current = Schema.decodeUnknownSync(HouseholdSchema)(await (await fetch(`${root}/api/household`)).json());
     const id = method === "DELETE" ? decodeURIComponent(path.slice(resource.length + 1)) : Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String }))(body).id;
     const saved = current[resource === "shopping-lists" ? "shoppingLists" : resource].find(item => item.id === id);
@@ -60,7 +56,8 @@ async function api(path: string, method: string, body?: unknown) {
     body = { ...(typeof body === "object" && body !== null ? body : {}), expectedRevision: saved?.revision ?? null };
   }
   const response = await fetch(`${root}/api/${path}`, { method, headers: { "Content-Type": "application/json" }, body: body === undefined ? null : JSON.stringify(body) });
-  assert(response.ok, `${method} ${path}: HTTP ${response.status}`);
+  if (expectedStatus !== undefined) assert.equal(response.status, expectedStatus, `${method} ${path}`);
+  else assert(response.ok, `${method} ${path}: HTTP ${response.status}`);
 }
 const errors: string[] = [];
 let count = 0;
@@ -78,6 +75,7 @@ try {
     [webkit, "iphone", devices["iPhone 14"]],
     [webkit, "ipad", devices["iPad (gen 7)"]],
   ] as const) {
+    if (racing && profile !== "desktop") continue;
     const browser = await engine.launch();
     const context = await browser.newContext(options);
     const page = await context.newPage();
@@ -100,6 +98,7 @@ try {
         await expect(page.locator(".calendar,.recipe-list,.shopping-layout,.grocery-catalog").first()).toBeVisible();
       };
       const shot = async (name: string) => {
+        if (racing) return;
         await page.evaluate(() => document.fonts.ready);
         await page.screenshot({ path: resolve(artifacts, `navigation-${profile}-${name}.png`) });
       };
@@ -351,7 +350,7 @@ try {
           { name: oil.name, groceryItemId: oil.id, quantity: 500, unit: "g" },
         ] };
         try {
-          for (const target of [alpha, beta]) await api("shopping-lists", "PUT", target);
+          for (const target of [alpha, beta]) await api("shopping-lists", "PUT", { ...target, expectedRevision: null });
           for (const product of [beans, oil]) await api("groceries", "PUT", product);
           await api("recipes", "PUT", dinner);
           if (change === "recipe") await api(path, "POST", { items: [{ groceryId: oil.id, packages: 3 }] });
@@ -365,7 +364,14 @@ try {
           else {
             await row.getByRole("checkbox").check();
             await expect(row.getByRole("spinbutton")).toHaveValue("1");
-            await api("recipes", "PUT", { ...dinner, ingredients: dinner.ingredients.map(line => ({ ...line, quantity: 4000 })) });
+            const state = Schema.decodeUnknownSync(HouseholdSchema)(await (await fetch(`${root}/api/household`)).json());
+            const observed = state.recipes.find(item => item.id === dinner.id);
+            assert(observed);
+            const draft = { ...dinner, expectedRevision: observed.revision };
+            await api("recipes", "PUT", { ...draft, ingredients: dinner.ingredients.map(line => ({ ...line, quantity: 4000 })) });
+            // Neither a stale save nor a create may undo the competing change before the browser sees it.
+            await api("recipes", "PUT", draft, 409);
+            await api("recipes", "PUT", { ...dinner, expectedRevision: null }, 409);
           }
           await page.evaluate(() => window.dispatchEvent(new Event("focus")));
           if (change === "list") await expect(page.locator(".list-switcher summary")).toContainText("Beta");
@@ -1370,5 +1376,5 @@ try {
 }
 const after = Schema.decodeUnknownSync(HouseholdSchema)(await (await fetch(`${root}/api/household`)).json());
 assert.deepEqual(householdContent(after), householdContent(original), "Fixture cleanup must preserve original household");
-assert(!only || count > 0, `--only ${only} matched no checks`);
-console.log(`PASS ${count} navigation scenarios across desktop/native-touch Chromium and touch iPhone/iPad WebKit; household unchanged.`);
+verify(count);
+console.log(`PASS ${count} navigation scenarios; household unchanged.`);

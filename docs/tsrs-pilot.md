@@ -8,10 +8,9 @@ is retained for explicit comparison and tooling, including Alchemy's nested TS6.
 ## Exact gate scope
 
 - `npm run check` is `tsrs --noEmit --project tsconfig.json`.
-- `npx task typecheck` calls that script. The aggregate `npx task check` still
-  runs typecheck, lint, formatting, then integration tests, stopping on failure.
-- Ubuntu deployment CI still calls `npx task typecheck` before tests/deployment;
-  its step label now names tsrs. No workflow execution or deployment is part of validation.
+- `npx task typecheck` calls that script. The aggregate `npx task check` runs
+  typecheck, lint, formatting, integration tests and Chromium races, stopping on failure.
+- Pull requests run the aggregate check. Deployment CI repeats only the browser races.
 - `npx task typecheck:tsc` runs the retained incumbent command
   `tsc --noEmit --project tsconfig.json`; it is a comparison, not a second CI gate.
 - The root config is unchanged: it includes `src`, tests, Alchemy/Vite config,
@@ -41,13 +40,11 @@ exercised here. Native Windows and Intel Mac binaries are unavailable.
 npx task install
 npx task typecheck
 npx task typecheck:tsc
-npx task ui:setup
 npx task typecheck:tools
 ```
 
 The last command remains a separate check, not a newly required gate.
-`ui:setup` installs external
-browser tools/declarations under `/tmp/hearth-ui`, not into the application.
+The project now pins Playwright's declarations in its development dependencies.
 
 In a disposable checkout, **serially with no editor, watcher, build, or test run**:
 

@@ -5,8 +5,7 @@ import { Schema } from "effect";
 import { HouseholdSchema } from "../src/domain.ts";
 import { restoreShoppingLists, shoppingContent } from "./shopping-fixtures.ts";
 import { smokeArgs } from "./smoke-args.ts";
-// @ts-ignore Browser declarations exist only after task ui:setup, outside the checkout.
-import type { Browser, BrowserContext, ConsoleMessage, Locator, Page } from "/tmp/hearth-ui/node_modules/playwright/index.d.ts";
+import { chromium, webkit, devices, type Browser, type BrowserContext, type ConsoleMessage, type Locator, type Page } from "playwright";
 
 declare global {
   interface Window {
@@ -22,10 +21,6 @@ declare global {
     aislePointer: string;
   }
 }
-
-// Playwright is deliberately supplied by the UI-smoke runner, not by this project.
-// @ts-expect-error The parent task installs this exact external runtime.
-const { chromium, webkit, devices }: typeof import("/tmp/hearth-ui/node_modules/playwright/index.d.ts") = await import("/tmp/hearth-ui/node_modules/playwright/index.mjs");
 
 const { url: baseURL, only, selected } = smokeArgs();
 const parsed = new URL(baseURL);
@@ -79,7 +74,7 @@ async function listEveryGrocery() {
 async function api(path: string, method: string, body?: unknown) {
   // Intentional fixture writes only; never replace guards on intercepted browser requests.
   const resource = path.split("/")[0];
-  if ((method === "PUT" || method === "DELETE") && (resource === "groceries" || resource === "shopping-order")) {
+  if (!Object.hasOwn(body ?? {}, "expectedRevision") && (method === "PUT" || method === "DELETE") && (resource === "groceries" || resource === "shopping-order")) {
     const current = await household();
     const id = method === "DELETE" ? decodeURIComponent(path.slice(resource.length + 1)) : resource === "groceries" ? Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String }))(body).id : undefined;
     const saved = resource === "shopping-order" ? current.shoppingOrder : current.groceries.find(item => item.id === id);

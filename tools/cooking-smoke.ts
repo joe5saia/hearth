@@ -6,17 +6,13 @@ import { addDays } from "../src/domain.ts";
 import { seedCookingWeekend, type CookingFixture } from "./cooking-fixtures.ts";
 import { smokeArgs } from "./smoke-args.ts";
 
-// Supplied by ui:setup alongside the browser runtime below.
-// @ts-ignore Browser declarations exist only after task ui:setup, outside the checkout.
-import type * as Playwright from "/tmp/hearth-ui/node_modules/@playwright/test/index.d.ts";
+import { chromium, webkit, devices, expect } from "@playwright/test";
+import type * as Playwright from "@playwright/test";
 
 // The cooking agenda's acceptance checks on iPad landscape and portrait, iPhone and desktop. Every profile
 // seeds its own disposable weekend, so shared checks and timers never cross profiles.
 
-// Supplied by the repository's ui:setup task, not a project dependency.
-// @ts-expect-error External browser runtime.
-const { chromium, webkit, devices, expect }: typeof Playwright = await import("/tmp/hearth-ui/node_modules/@playwright/test/index.mjs");
-const { url, only, selected } = smokeArgs();
+const { url, racing, selected, verify } = smokeArgs();
 const root = new URL(url).origin;
 assert(["localhost", "127.0.0.1"].includes(new URL(root).hostname), "Disposable local data only");
 const artifacts = resolve(".amp/in/artifacts");
@@ -35,9 +31,13 @@ try {
     [webkit, "iphone", "touch", devices["iPhone 14"]],
     [chromium, "desktop", "desktop", { viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 }],
   ] as const) {
+    if (racing && profile !== "desktop") continue;
     const browser = await engine.launch();
     const context = await browser.newContext({ ...options, timezoneId: "America/New_York" });
     const page = await context.newPage();
+    // Advance the browser to its next poll. The Worker clock and all HTTP traffic remain real.
+    if (racing) await page.clock.install();
+    const nextPoll = async () => { if (racing) await page.clock.fastForward(5100); };
     let scenario = "initial load";
 
     page.on("pageerror", (error) => {
@@ -73,13 +73,15 @@ try {
       };
 
       const open = async (target: Playwright.Page, date: string) => {
-        if (target === page) await saved();
-        await target.goto(link(date), { waitUntil: "networkidle" });
-        await target.reload({ waitUntil: "networkidle" });
-        await expect(target.locator(".agenda")).toBeVisible();
+        if (target === page && !racing) await saved();
+        await target.goto("about:blank");
+        await target.goto(link(date));
+        // The loading shell is also .agenda. Only block refreshes after the initial read has rendered.
+        await expect(target.locator(".agenda-progress, .agenda-setup")).toBeVisible();
       };
 
       const shot = async (name: string, fullPage = false) => {
+        if (racing) return;
         await page.evaluate(() => document.fonts.ready);
         await page.screenshot({ path: resolve(artifacts, `cooking-${profile}-${name}.png`), fullPage });
       };
@@ -249,6 +251,8 @@ try {
         assert.equal(result.status(), 200);
         assert.equal(result.request().postDataJSON().mealId, fixture.mealId("albondigas"));
         // Wait past settlement, not just for the immediate prediction.
+        await expect.poll(() => failed).toBeGreaterThan(0);
+        await nextPoll();
         await expect.poll(() => failed, { timeout: 15000 }).toBeGreaterThanOrEqual(2);
         const checked = (await fixture.day(saturday))?.tasks.find((task) => task.id === ids.roll)?.done;
         console.log("  check 200; failed GETs:", failed, "API done:", checked, "agenda:", await progress().innerText());
@@ -258,11 +262,16 @@ try {
         await shot("confirmed-check");
         await page.unroute(day);
         await page.route(day, (route) => route.fulfill({ json: { day: before } }));
-        await (await page.waitForResponse(day)).finished();
-        await (await page.waitForResponse(day)).finished();
+        // A second poll proves the first stale response finished processing.
+        for (let i = 0; i < 2; i++) {
+          const stale = page.waitForResponse(day);
+          await nextPoll();
+          await (await stale).finished();
+        }
         await expect(row(title)).toHaveClass(/done/);
         await fixture.act(saturday, ids.roll, { type: "uncheck" });
         await page.unroute(day);
+        await nextPoll();
         await expect(progress()).toContainText("16 of 37 done", { timeout: 15000 });
         await expect(row(title)).not.toHaveClass(/done/);
       });
@@ -275,7 +284,7 @@ try {
         await open(page, saturday);
         const sequence = (await fixture.day(saturday))?.sequence;
         assert(sequence);
-        const requests: string[] = [];
+        const requests = new Set<string>();
         let failed = 0;
         let release = () => {};
         const gate = new Promise<void>((resolve) => { release = resolve; });
@@ -283,34 +292,36 @@ try {
         await page.route(task, async (route) => {
           const response = await route.fetch();
           assert.equal(response.status(), 200);
-          requests.push(route.request().postDataJSON().requestId);
+          const sent = route.request().postDataJSON();
+          assert.equal(sent.mealId, fixture.mealId("gougeres"));
+          requests.add(sent.requestId);
           await gate;
           await route.abort();
         });
         try {
           await row(title).locator(".agenda-timer").click();
-          await expect.poll(() => requests.length).toBe(1);
+          await expect.poll(() => requests.size).toBeGreaterThan(0);
           await agenda.getByRole("button", { name: "Meal plan" }).click();
           await expect(agenda).toHaveCount(0);
           await expect(header).toContainText(title);
           const before = failed;
           release();
-          await expect.poll(() => requests.length).toBe(3);
           await expect.poll(() => failed).toBeGreaterThan(before);
-          await saved();
           const timer = await timerOn(saturday, ids.bake);
           assert(timer);
-          assert.deepEqual(requests, [timer.id, timer.id, timer.id]);
+          assert.deepEqual([...requests], [timer.id]);
           assert.equal((await fixture.day(saturday))?.sequence, sequence + 1);
-          console.log("  answers lost:", requests.length, "distinct IDs:", new Set(requests).size, "API:", timer.status, "header:", await header.innerText());
+          console.log("  answers lost; distinct IDs:", requests.size, "API:", timer.status, "header:", await header.innerText());
           await expect(header).toContainText(title);
           await fixture.act(saturday, ids.bake, { type: "extendTimer", timerId: timer.id, timerVersion: timer.version, minutes: 5 });
           await page.unroute(day);
+          await nextPoll();
           await expect(header).toContainText(/00:19:\d\d/, { timeout: 15000 });
           const updated = await timerOn(saturday, ids.bake);
           assert(updated && updated.id === timer.id && updated.version === 2);
-          assert.equal(requests.length, 3);
-          console.log("  after recovery:", await header.innerText(), "version:", updated.version, "requests:", requests.length);
+          assert.deepEqual([...requests], [timer.id]);
+          assert.equal((await fixture.day(saturday))?.sequence, sequence + 2, "one start and one extension");
+          console.log("  after recovery:", await header.innerText(), "version:", updated.version, "one durable start");
           await shot("reconciled-start");
           const tones = await expire(page, updated.endsAt);
           await expect.poll(() => tones.jsonValue()).toEqual([523.25, 659.25]);
@@ -387,8 +398,9 @@ try {
           await header(other).click();
           await other.getByRole("button", { name: "Collapse timers" }).click();
           await expect(header(other)).toContainText("Next timer due");
+          // A fast load can still show 15:00. Observe a tick before advancing to the deadline.
+          await expect(header(page)).toContainText(/Bake at 425°F00:14:\d\d/);
           await shot("confirmed");
-          const countdown = await header(page).textContent();
           const observer = await expire(other, timer.endsAt);
           const starter = await expire(page, timer.endsAt);
           await expect(header(other)).toContainText("1 timer finished");
@@ -396,12 +408,12 @@ try {
           // A later poll must pick up an extension from another device without repeating the start.
           await fixture.act(saturday, ids.bake, { type: "extendTimer", timerId: timer.id, timerVersion: timer.version, minutes: 5 });
           await page.unroute(day);
+          await nextPoll();
           await expect.poll(async () => ({
-            countdown, writes, starter: await starter.jsonValue(), observer: await observer.jsonValue(),
+            writes, starter: await starter.jsonValue(), observer: await observer.jsonValue(),
             recovered: await header(page).textContent(),
           }), { timeout: 11000 }).toEqual({
-            countdown: expect.stringMatching(/Bake at 425°F00:14:\d\d/), writes: 1,
-            starter: [523.25, 659.25], observer: [], recovered: expect.stringContaining("00:05:00"),
+            writes: 1, starter: [523.25, 659.25], observer: [], recovered: expect.stringContaining("00:05:00"),
           });
           await shot("recovered");
           await fixture.act(saturday, ids.bake, { type: "stopTimer", timerId: timer.id, timerVersion: timer.version + 1 });
@@ -515,6 +527,7 @@ try {
         const b = await timerOn(sunday, ids.cover);
         assert(a && b && a.status === "running" && b.status === "running");
         await page.reload({ waitUntil: "networkidle" });
+        await expect(cards).toHaveText([second, first]);
         const restored = await cards.allTextContents();
         console.log("  API running: 2; Shopping reload:", restored);
         for (const [blocked, visible] of [[saturday, second], [sunday, first]]) {
@@ -522,11 +535,13 @@ try {
           let failed = 0;
           await page.route(path, async (route) => { failed++; await route.abort(); });
           await page.reload({ waitUntil: "networkidle" });
+          await expect(cards).toHaveText([visible]);
           const during = await cards.allTextContents();
           await page.unroute(path);
           console.log(`  ${blocked} unavailable (${failed} failed reads):`, during);
           assert(failed > 0);
           assert.deepEqual(during, [visible]);
+          await nextPoll();
           await expect(cards).toHaveText([second, first], { timeout: 15000 });
         }
         assert.deepEqual(restored, [second, first]);
@@ -862,5 +877,5 @@ try {
   for (const fixture of seeded) await fixture.remove();
 }
 
-assert(!only || count > 0, `--only ${only} matched no checks`);
+verify(count);
 console.log(`PASS ${count} cooking agenda checks across ${seeded.length} profile(s).`);

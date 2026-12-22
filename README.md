@@ -524,9 +524,18 @@ ICO frames, vector delivery, public installation reads, and anonymous denial els
 ## Check the app
 
 ```sh
-npx task check  # TypeScript, Oxlint + vendored rules, Oxfmt, and integration smoke tests
+npx task check  # TypeScript, Oxlint + vendored rules, Oxfmt, integration tests and Chromium write races
 npx task build
 ```
+
+`npx task browser:races` runs the browser part alone. It installs the pinned Chromium headless shell
+on first use, builds the site separately from `dist`, and runs selected desktop scenarios from the
+navigation, state and cooking smokes in parallel. Each suite gets its own local Worker and empty D1.
+No dev server, sample data or credentials are needed. On Linux hosts missing browser libraries,
+run `npx task ui:setup` first. The checks cover duplicate ingredient totals, shopping review choices,
+disappearing editors, partial receipts, lost cooking responses, stale reads and timers across dates.
+Keep the scenario prefixes in `tools/browser-races.ts` in sync when renaming checks: missing or
+ambiguous matches fail the run.
 
 We do not use unit tests. Every change must be validated with smoke tests or end-to-end testing of the affected behavior; static checks and builds alone are not sufficient.
 
@@ -784,8 +793,8 @@ References: [Previews](https://developers.cloudflare.com/workers/previews/),
 ### GitHub push-to-deploy automation
 
 `.github/workflows/deploy.yml` runs on every push to GitHub's `main` branch. It installs the
-Node version from `.node-version` and pinned dependencies, runs `npx task typecheck` and
-`npx task test`, then runs `npx task deploy -- --yes` and the read-only `npx task mcp:smoke`.
+Node version from `.node-version` and pinned dependencies, runs `npx task browser:races`
+before `npx task deploy -- --yes`, then runs the read-only `npx task mcp:smoke`.
 Deployment builds assets and updates both production Workers and pending D1 migrations using
 Hearth's existing `hearth-state` Alchemy store. Its `--yes` lets Alchemy upgrade that store when an
 Alchemy bump needs it, and would create the store if it were missing, so never delete `hearth-state`.
@@ -1279,18 +1288,9 @@ Illustrative sample images are bundled for network-independent development:
 
 Fonts: DM Sans and Lora, self-hosted through Fontsource under the SIL Open Font License.
 
-## GitHub Actions resource policy — October 26, 2026
+## GitHub Actions checks
 
-Actions is deployment/release-only. The main-push workflow no longer runs typechecking
-or the integration suite; run `npm ci` then `npx task check` in a local checkout or Amp
-orb before shipping. Test code and all local/browser tasks remain available. The
-workflow retains the production asset build, Alchemy deployment/migrations, bounded
-read-only MCP discovery/auth probe, and complete plugin archive/release publication.
-It serializes production without cancellation and has a 30-minute job limit.
-
-The audit changes are not deployment evidence. No Actions or cloud validation was
-triggered for the audit. On November 1 or later, after explicit release authorization,
-inspect the exact shipped SHA's build/deploy, MCP boundary result and complete plugin
-release. Run application E2E outside Actions. Before adopting these removals, an
-administrator must inspect required checks/branch protection (the audit token cannot
-read classic protection); do not bypass protections or leave required check names orphaned.
+Pull requests run `npx task check` and a production build without secrets. Direct pushes to
+main run the same Chromium races before deployment, without repeating typechecking or the
+integration suite. Run `npm ci` then `npx task check` locally or in an Amp orb before shipping.
+Production deployments run serially without cancellation, with a 30-minute job limit.
