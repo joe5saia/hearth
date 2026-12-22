@@ -1,3 +1,4 @@
+import type { Storage } from "./storage";
 import { Effect, Schema } from "effect";
 import {
   database,
@@ -29,7 +30,7 @@ function decodeUpload(photo: string) {
 }
 
 /** Prepares assets to run after entity writes in the same transaction; rejected writes create no unused assets. */
-export const preparePhoto = Effect.fn("photos.prepare")(function* (db: D1Database, photo: string) {
+export const preparePhoto = Effect.fn("photos.prepare")(function* (db: Storage, photo: string) {
   if (photo.startsWith("/photos/upload-")) {
     const row = yield* database(() => db.prepare("SELECT path FROM photos WHERE path=?").bind(photo).first());
 
@@ -92,7 +93,7 @@ export const preparePhoto = Effect.fn("photos.prepare")(function* (db: D1Databas
 });
 
 /** Serves private raster bytes only after the website's authentication boundary. Assets are never deleted. */
-export const photoResponse = Effect.fn("photos.response")(function* (db: D1Database, request: Request) {
+export const photoResponse = Effect.fn("photos.response")(function* (db: Storage, request: Request) {
   if (!["GET", "HEAD"].includes(request.method))
     return new Response(null, { status: 405, headers: { Allow: "GET, HEAD" } });
 

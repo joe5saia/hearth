@@ -1,8 +1,10 @@
+import type { Storage } from "./storage";
 import { Effect, Schema } from "effect";
 import {
   Conflict,
   MissingReference,
   ValidationError,
+  acknowledged,
   execute,
   rowEvidence,
   versionStatement,
@@ -44,13 +46,11 @@ const StoredGrocery = Schema.Struct({
   aliases: Schema.fromJsonString(GroceryItemSchema.fields.aliases),
 });
 
-const decodeGrocery = decodeStored(StoredGrocery);
-
 /** Decodes untrusted SQL grocery rows, including their JSON aliases. */
 export const decodeGroceries = decodeStored(Schema.Array(StoredGrocery));
 
 /** Reads validated catalog items in name/ID order. */
-export const getGroceries = Effect.fn("groceries.getGroceries")(function* (db: D1Database) {
+export const getGroceries = Effect.fn("groceries.getGroceries")(function* (db: Storage) {
   const rows = yield* database(() => db.prepare("SELECT * FROM groceries ORDER BY name,id").all());
 
   return yield* decodeGroceries(rows.results);
@@ -98,7 +98,7 @@ const validGrocery = (item: GroceryItem) =>
 
 /** Validates and upserts a catalog item, trimming its display name and aisle. */
 export const saveGrocery = Effect.fn("groceries.saveGrocery")(function* (
-  db: D1Database,
+  db: Storage,
   item: GroceryItem,
   revision: string | null,
 ) {
@@ -116,7 +116,7 @@ export const saveGrocery = Effect.fn("groceries.saveGrocery")(function* (
 
 /** A missing list refuses the draft at preflight. A list removed later leaves the catalog save intact. */
 export const saveGroceryToList = Effect.fn("groceries.saveGroceryToList")(function* (
-  db: D1Database,
+  db: Storage,
   item: GroceryItem,
   listId: string,
   revision: string | null,
@@ -132,33 +132,38 @@ export const saveGroceryToList = Effect.fn("groceries.saveGroceryToList")(functi
       message: "That shopping list no longer exists. Refresh to see the current lists; nothing was saved.",
     });
 
-  const [write, , rows, entry] = yield* database(() =>
-    db.batch([
-      groceryStatement(db, grocery, revision),
-      db
-        .prepare(
-          `INSERT INTO shopping_list_items(list_id,grocery_id) SELECT ?1,?2
-            WHERE changes()>0 AND EXISTS (SELECT 1 FROM shopping_lists WHERE id=?1)
+  const entry = db
+    .prepare("SELECT 1 FROM shopping_list_items WHERE list_id=? AND grocery_id=?")
+    .bind(listId, grocery.id);
+
+  const { data, result } = yield* execute(
+    db,
+    { grocery, revision, listId },
+    ({ grocery, revision, listId }) => ({
+      replay: "local",
+      admission: { kind: "changed", statement: groceryStatement(db, grocery, revision) },
+      evidence: rowEvidence("groceries", grocery.id),
+      onChange: (when) =>
+        db
+          .prepare(
+            `INSERT INTO shopping_list_items(list_id,grocery_id) SELECT ?1,?2
+            WHERE ${when} AND EXISTS (SELECT 1 FROM shopping_lists WHERE id=?1)
             ON CONFLICT(list_id,grocery_id) DO UPDATE SET checked=0,checked_at=NULL`,
-        )
-        .bind(listId, grocery.id),
-      db.prepare("SELECT * FROM groceries WHERE id=?").bind(grocery.id),
-      db
-        .prepare("SELECT 1 FROM shopping_list_items WHERE list_id=? AND grocery_id=?")
-        .bind(listId, grocery.id),
-    ]),
+          )
+          .bind(listId, grocery.id),
+      after: [entry],
+      miss: staleWrite,
+    }),
   );
 
-  if (!write.meta.changes) return yield* staleWrite();
-
   return {
-    outcome: entry.results.length ? ("listed" as const) : ("catalogOnly" as const),
-    grocery: yield* decodeGrocery(rows.results[0]),
+    outcome: result(entry).results.length ? ("listed" as const) : ("catalogOnly" as const),
+    grocery: yield* decodeStored(SavedGrocerySchema)(data.grocery),
   };
 });
 
 /** A catalog insert must explicitly supply null; an edit must identify the observed version. */
-function groceryStatement(db: D1Database, grocery: GroceryItem, revision: string | null) {
+function groceryStatement(db: Storage, grocery: GroceryItem, revision: string | null) {
   return versionStatement(db, {
     table: "groceries",
     id: grocery.id,
@@ -169,7 +174,7 @@ function groceryStatement(db: D1Database, grocery: GroceryItem, revision: string
 
 /** Atomically renames an aisle and its saved position, rejecting an occupied target. */
 export const renameAisle = Effect.fn("groceries.renameAisle")(function* (
-  db: D1Database,
+  db: Storage,
   input: typeof RenameAisleSchema.Type,
 ) {
   const decoded = yield* Schema.decodeEffect(RenameAisleSchema)(input).pipe(
@@ -181,13 +186,18 @@ export const renameAisle = Effect.fn("groceries.renameAisle")(function* (
 
   if (from === to) return { ok: true as const };
 
-  const [result] = yield* database(() =>
-    db.batch([
-      db
+  yield* execute(db, { from, to }, ({ from, to }) => ({
+    replay: "local",
+    admission: {
+      kind: "changed",
+      statement: db
         .prepare(
           "UPDATE groceries SET aisle=? WHERE aisle=? AND NOT EXISTS (SELECT 1 FROM groceries WHERE aisle=?)",
         )
         .bind(to, from, to),
+    },
+    evidence: acknowledged,
+    onChange: (when) =>
       db
         .prepare(`UPDATE shopping_order SET aisles=(
             SELECT json_group_array(aisle) FROM (
@@ -195,19 +205,17 @@ export const renameAisle = Effect.fn("groceries.renameAisle")(function* (
               FROM json_each(shopping_order.aisles)
               GROUP BY aisle ORDER BY MIN(CAST(key AS INTEGER))
             )
-          ) WHERE id=1 AND changes()>0`)
+          ) WHERE id=1 AND ${when}`)
         .bind(from, to),
-    ]),
-  );
-
-  if (!result.meta.changes)
-    return yield* new Conflict({
-      message: "That aisle no longer exists or the new name is already in use.",
-    });
+    miss: () =>
+      new Conflict({
+        message: "That aisle no longer exists or the new name is already in use.",
+      }),
+  }));
 
   return { ok: true as const };
 });
 
 /** Atomically deletes a grocery, unlinks recipe ingredients, and removes it from every shopping list. */
-export const deleteGrocery = (db: D1Database, id: GroceryId, revision: string | null) =>
+export const deleteGrocery = (db: Storage, id: GroceryId, revision: string | null) =>
   deleteVersion(db, "groceries", id, revision);

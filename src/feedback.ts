@@ -1,13 +1,14 @@
+import type { Storage } from "./storage";
 import { Effect, Option, Schema } from "effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
 import { privateHttp, record } from "./observability";
 import { readBounded } from "./request-body";
-import { commit, database, decodeStored } from "./storage";
+import { execute, bookkeeping, database, decodeStored, Conflict, RetryMiss } from "./storage";
 import { FeedbackInputSchema, FeedbackSchema, feedbackURL, type Feedback } from "./feedback-contract";
 
 /** Server-only delivery bindings; absent credentials leave drafts recoverable instead of faking acceptance. */
 export type FeedbackEnv = {
-  DB: D1Database;
+  DB: Storage;
   FEEDBACK_WEBHOOK_URL?: string;
   FEEDBACK_SIGNING_KEY?: string;
 };
@@ -93,29 +94,35 @@ export const deliverFeedback = Effect.fn("feedback.deliver")(
     // Persist once: retries retain the original receipt, identity and exact signed bytes.
     const envelope = JSON.stringify(yield* Schema.decodeUnknownEffect(FeedbackSchema)(ticket));
     // Atomic quota plus insert. Reusing an ID must never replace the original ask.
-    yield* commit(
-      env.DB,
-      [
-        env.DB.prepare(`INSERT OR IGNORE INTO feedback(id,body,envelope,createdAt)
+    const row = env.DB.prepare("SELECT body,envelope,queued FROM feedback WHERE id=?").bind(id);
+
+    const decision = yield* execute(env.DB, { id, body, envelope }, ({ id, body, envelope }) => ({
+      replay: "ticket",
+      admission: {
+        kind: "predicate",
+        statements: [
+          env.DB.prepare(`INSERT OR IGNORE INTO feedback(id,body,envelope,createdAt)
       SELECT ?,?,?,? WHERE (SELECT COUNT(*) FROM feedback WHERE createdAt > ?) < 10`).bind(
-          id,
-          body,
-          envelope,
-          Date.now(),
-          Date.now() - 600000,
-        ),
-      ],
-      { data: "json_object('id',?)", bindings: [id] },
+            id,
+            body,
+            envelope,
+            Date.now(),
+            Date.now() - 600000,
+          ),
+        ],
+        test: { sql: "EXISTS (SELECT 1 FROM feedback WHERE id=? AND body=?)", bindings: [id, body] },
+      },
+      evidence: { sql: "json_object('id',?)", bindings: [id] },
+      after: [row],
+      miss: (result) =>
+        result(row).results.length ? new Conflict({ message: "Feedback ID already used." }) : new RetryMiss(),
+    })).pipe(
+      Effect.catchTag("RetryMiss", () => Effect.succeed("busy" as const)),
+      Effect.catchTag("Conflict", () => Effect.succeed("conflict" as const)),
     );
 
-    const row = yield* database(() =>
-      env.DB.prepare("SELECT body,envelope,queued FROM feedback WHERE id=?").bind(id).first(),
-    );
-
-    if (row === null) return "busy" as const;
-    const saved = yield* decodeSaved(row);
-
-    if (saved.body !== body) return "conflict" as const;
+    if (decision === "busy" || decision === "conflict") return decision;
+    const saved = yield* decodeSaved(decision.result(row).results[0]);
 
     if (saved.queued) return "queued" as const;
 
@@ -154,7 +161,12 @@ export const deliverFeedback = Effect.fn("feedback.deliver")(
       );
 
     if (!accepted) return "rejected" as const;
-    yield* database(() => env.DB.prepare("UPDATE feedback SET queued=1 WHERE id=?").bind(id).run());
+    yield* database(() =>
+      bookkeeping(env.DB, {
+        replay: "intake",
+        statement: env.DB.prepare("UPDATE feedback SET queued=1 WHERE id=? AND body=?").bind(id, body),
+      }),
+    );
 
     return "queued" as const;
   },

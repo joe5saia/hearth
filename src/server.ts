@@ -11,9 +11,10 @@ import { submitFeedback, type FeedbackEnv } from "./feedback";
 import { FeedbackIdentitySchema, type Feedback } from "./feedback-contract";
 import { photoResponse } from "./photos";
 import type { EventsEnv } from "./events";
+import { Storage } from "./storage";
 
 /** Serves an uploaded photo; failures keep the household's `{ error }` response, and nothing is cached. */
-async function photoApi(request: Request, db: D1Database, observation: Observation, tracer: Tracer.Tracer) {
+async function photoApi(request: Request, db: Storage, observation: Observation, tracer: Tracer.Tracer) {
   const response = await observation.run(
     photoResponse(db, request).pipe(
       Effect.catch((error) =>
@@ -87,7 +88,10 @@ const browserTelemetry = Effect.fn("telemetry.browser")(function* (
   );
 });
 
-type Env = WebsiteEnv & TelemetryEnv & FeedbackEnv & Omit<EventsEnv, "DB"> & { PREVIEW_CLIENT_ID?: string };
+type Env = WebsiteEnv &
+  TelemetryEnv &
+  Omit<FeedbackEnv, "DB"> &
+  Omit<EventsEnv, "DB"> & { PREVIEW_CLIENT_ID?: string };
 
 /**
  * Checks the signed Access assertion, since Static Assets' internal router does not forward ctx.access.
@@ -213,7 +217,9 @@ export default {
         if (!read && request.headers.get("Sec-Fetch-Site") === "cross-site")
           return Response.json({ error: "Cross-site changes are not allowed." }, { status: 403 });
 
-        if (pathname.startsWith("/photos/upload-")) return photoApi(request, env.DB, observation, tracer);
+        const db = new Storage(env.DB);
+
+        if (pathname.startsWith("/photos/upload-")) return photoApi(request, db, observation, tracer);
 
         if (!pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
 
@@ -234,17 +240,21 @@ export default {
 
         if (pathname === "/api/feedback")
           return observation.run(
-            submitFeedback(request, env, {
-              receivedAt,
-              identity,
-              environment: env.TELEMETRY_ENVIRONMENT ?? (env.LOCAL_DEV === "true" ? "local" : "production"),
-              build: env.TELEMETRY_VERSION ?? "unversioned",
-              correlation: {
-                operationId: observation.operationId,
-                requestId: observation.requestId,
-                traceId: observation.traceId,
+            submitFeedback(
+              request,
+              { ...env, DB: db },
+              {
+                receivedAt,
+                identity,
+                environment: env.TELEMETRY_ENVIRONMENT ?? (env.LOCAL_DEV === "true" ? "local" : "production"),
+                build: env.TELEMETRY_VERSION ?? "unversioned",
+                correlation: {
+                  operationId: observation.operationId,
+                  requestId: observation.requestId,
+                  traceId: observation.traceId,
+                },
               },
-            }),
+            ),
             tracer,
             request.signal,
           );
@@ -257,12 +267,7 @@ export default {
               ? { id: "local", name: "You" }
               : null;
 
-        return serveHouseholdApi(
-          request,
-          { db: env.DB, ai: env.AI, ctx, events: env, author },
-          observation,
-          tracer,
-        );
+        return serveHouseholdApi(request, { db, ai: env.AI, ctx, events: env, author }, observation, tracer);
       },
     );
   },

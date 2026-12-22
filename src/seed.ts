@@ -1,3 +1,4 @@
+import { chain, type Storage } from "./storage";
 import { Schema } from "effect";
 import {
   addDays,
@@ -275,7 +276,7 @@ function sampleMeals(start: CalendarDate) {
 
 /** Publish from the list insert, with all dependent writes following it in the same D1 batch. */
 export function sampleStatements(
-  db: D1Database,
+  db: Storage,
   today: CalendarDate,
   groceries: readonly GroceryItem[],
   recipes: readonly Recipe[],
@@ -311,9 +312,10 @@ export function sampleStatements(
           FROM json_each(?2) WHERE ${admitted}`)
         .bind(listId, JSON.stringify(sampleMeals(start))),
       // Attach items only to the list just renamed. An occupied ID rolls back the entire batch.
-      db.prepare("UPDATE shopping_lists SET id='sample-list' WHERE id=?").bind(listId),
-      db.prepare(`INSERT INTO shopping_list_items(list_id,grocery_id,sources)
-        SELECT 'sample-list',id,'[]' FROM groceries WHERE changes()=1 AND id IN ('sample-beans','sample-spinach')`),
+      ...chain(db.prepare("UPDATE shopping_lists SET id='sample-list' WHERE id=?").bind(listId), (when) =>
+        db.prepare(`INSERT INTO shopping_list_items(list_id,grocery_id,sources)
+          SELECT 'sample-list',id,'[]' FROM groceries WHERE ${when} AND id IN ('sample-beans','sample-spinach')`),
+      ).statements,
     ],
   };
 }

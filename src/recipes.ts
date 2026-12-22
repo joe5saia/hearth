@@ -1,3 +1,4 @@
+import type { Storage, Statement } from "./storage";
 import { Effect, Schema, Struct } from "effect";
 import {
   IngredientSchema,
@@ -18,7 +19,6 @@ import {
   NotFound,
   Publication,
   ValidationError,
-  commit,
   execute,
   acknowledged,
   versionStatement,
@@ -50,9 +50,15 @@ export const decodeRecipes = decodeStored(
 );
 
 /** Builds a conditional write; null permits creation only, never replacement. */
-export function recipeStatement(db: D1Database, recipe: Recipe, expectedRevision: string | null) {
+export function recipeStatement(
+  db: Storage,
+  recipe: Recipe,
+  expectedRevision: string | null,
+  generated = false,
+) {
   return versionStatement(db, {
     table: "recipes",
+    generated,
     id: recipe.id,
     revision: expectedRevision,
     values: {
@@ -64,7 +70,7 @@ export function recipeStatement(db: D1Database, recipe: Recipe, expectedRevision
   });
 }
 
-const recipesById = Effect.fn("recipes.byId")(function* (db: D1Database, ids: readonly RecipeId[]) {
+const recipesById = Effect.fn("recipes.byId")(function* (db: Storage, ids: readonly RecipeId[]) {
   const rows = yield* database(() =>
     db
       .prepare(`SELECT * FROM recipes WHERE id IN (${ids.map(() => "?").join(",")})`)
@@ -79,10 +85,7 @@ const recipesById = Effect.fn("recipes.byId")(function* (db: D1Database, ids: re
 });
 
 /** Reads recipes in requested ID order, reporting absent IDs separately. */
-export const getRecipes = Effect.fn("recipes.getRecipes")(function* (
-  db: D1Database,
-  ids: readonly RecipeId[],
-) {
+export const getRecipes = Effect.fn("recipes.getRecipes")(function* (db: Storage, ids: readonly RecipeId[]) {
   if (!ids.length) return { recipes: [], missingIds: [] };
 
   const { byId, missingIds } = yield* recipesById(db, ids);
@@ -114,7 +117,7 @@ const decodeSearchRows = decodeStored(
  * Returns one page of summaries with the total match count and how many recipes were searched.
  */
 export const searchRecipes = Effect.fn("recipes.searchRecipes")(function* (
-  db: D1Database,
+  db: Storage,
   query: string,
   page: { readonly limit: number; readonly offset: number },
 ) {
@@ -133,7 +136,7 @@ export const searchRecipes = Effect.fn("recipes.searchRecipes")(function* (
 
 /** Links omitted ingredient identities; explicit null keeps an ingredient unlinked. */
 export const matchRecipeIngredients = Effect.fn("recipes.matchRecipeIngredients")(function* (
-  db: D1Database,
+  db: Storage,
   recipes: readonly Recipe[],
   groceries?: readonly GroceryItem[],
 ) {
@@ -151,7 +154,7 @@ export const matchRecipeIngredients = Effect.fn("recipes.matchRecipeIngredients"
 
 const decodeCollectionNames = decodeStored(Schema.Array(Schema.Struct({ name: Schema.String })));
 
-function validateCollections(db: D1Database, names: readonly string[]) {
+function validateCollections(db: Storage, names: readonly string[]) {
   return Effect.gen(function* () {
     if (!names.some((name) => name !== "")) return;
 
@@ -174,7 +177,7 @@ const decodeRecipe = (recipe: RecipeDraft, message: string) =>
     Effect.mapError(() => new ValidationError({ message })),
   );
 
-const snapshots = (db: D1Database, receipt: string) =>
+const snapshots = (db: Storage, receipt: string) =>
   db.prepare("SELECT recipe FROM marcus_action_recipes WHERE receipt=? ORDER BY position").bind(receipt);
 
 const decodeSnapshots = decodeStored(
@@ -183,45 +186,49 @@ const decodeSnapshots = decodeStored(
 
 // RETURNING runs before the revision triggers. Select after every write, still inside the batch.
 const saveBatch = Effect.fn("recipes.saveBatch")(function* (
-  db: D1Database,
+  db: Storage,
   ids: readonly RecipeId[],
-  writes: D1PreparedStatement[],
-  assets: D1PreparedStatement[],
+  admission: { kind: "atomic"; statements: Statement[] } | { kind: "changed"; statement: Statement },
+  assets: Statement[],
 ) {
   const requested = JSON.stringify(ids);
   const source = `FROM json_each(?) requested JOIN recipes ON recipes.id=requested.value`;
   const publish = yield* Publication;
 
-  // For a ticket, answer directly from the ordered audit rows, just as on replay.
-  const batch = yield* commit(
-    db,
-    writes,
-    {
-      snapshots: (receipt) => [
-        ...assets,
-        db
-          .prepare(`INSERT INTO marcus_action_recipes(receipt,position,recipe)
-      SELECT ?,requested.key,json_object('id',recipes.id,'revision',revision,'title',title,
+  // One row per recipe: a batch can be larger than the maximum size of a D1 value.
+  const projection = `SELECT requested.key,json_object('id',recipes.id,'revision',revision,'title',title,
         'description',description,'servings',servings,'minutes',minutes,'category',category,
         'photo',photo,'source',source,'ingredients',json(ingredients),'instructions',json(instructions))
-      ${source} WHERE EXISTS (SELECT 1 FROM marcus_actions WHERE receipt=?)`)
-          .bind(receipt, requested, receipt),
-        snapshots(db, receipt),
-      ],
-    },
-    publish
-      ? []
-      : [...assets, db.prepare(`SELECT recipes.* ${source} ORDER BY requested.key`).bind(requested)],
-  );
+      AS recipe ${source}`;
 
-  if (!batch[0].meta.changes) return yield* staleWrite();
-  const rows = batch[batch.length - 1].results;
+  const rows = publish
+    ? snapshots(db, publish.receipt)
+    : db.prepare(`${projection} ORDER BY requested.key`).bind(requested);
 
-  return publish ? (yield* decodeSnapshots(rows)).map(({ recipe }) => recipe) : yield* decodeRecipes(rows);
+  const { result } = yield* execute(db, { admission, assets }, ({ admission, assets }) => ({
+    replay: "ticket",
+    admission,
+    evidence: acknowledged,
+    after: [
+      ...assets,
+      ...(publish
+        ? [
+            db
+              .prepare(`INSERT INTO marcus_action_recipes(receipt,position,recipe)
+      SELECT ?,key,recipe FROM (${projection}) WHERE EXISTS (SELECT 1 FROM marcus_actions WHERE receipt=?)`)
+              .bind(publish.receipt, requested, publish.receipt),
+          ]
+        : []),
+      rows,
+    ],
+    miss: staleWrite,
+  }));
+
+  return (yield* decodeSnapshots(result(rows).results)).map(({ recipe }) => recipe);
 });
 
 /** Replays the batch even if the household subsequently edited or deleted every recipe. */
-export const replayRecipes = Effect.fn("recipes.replay")(function* (db: D1Database, receipt: string) {
+export const replayRecipes = Effect.fn("recipes.replay")(function* (db: Storage, receipt: string) {
   const rows = yield* database(() => snapshots(db, receipt).all());
 
   return (yield* decodeSnapshots(rows.results)).map(({ recipe }) => recipe);
@@ -229,7 +236,7 @@ export const replayRecipes = Effect.fn("recipes.replay")(function* (db: D1Databa
 
 /** Validates and links all recipes before atomically creating them with fresh IDs. */
 export const createRecipes = Effect.fn("recipes.createRecipes")(function* (
-  db: D1Database,
+  db: Storage,
   inputs: readonly Omit<Recipe, "id">[],
 ) {
   if (!inputs.length) return { recipes: [] };
@@ -264,10 +271,10 @@ export const createRecipes = Effect.fn("recipes.createRecipes")(function* (
   );
 
   const ids = recipes.map((recipe) => recipe.id);
-  const writes = prepared.map(({ recipe }) => recipeStatement(db, recipe, null));
+  const writes = prepared.map(({ recipe }) => recipeStatement(db, recipe, null, true));
   const assets = prepared.flatMap(({ statements }) => statements);
 
-  return { recipes: yield* saveBatch(db, ids, writes, assets) };
+  return { recipes: yield* saveBatch(db, ids, { kind: "atomic", statements: writes }, assets) };
 });
 
 type RecipePatch = {
@@ -278,7 +285,7 @@ type RecipePatch = {
 
 /** Patches supplied columns in one guarded statement; any stale version rejects the entire batch. */
 export const updateRecipes = Effect.fn("recipes.updateRecipes")(function* (
-  db: D1Database,
+  db: Storage,
   updates: readonly RecipePatch[],
 ) {
   if (!updates.length) return { recipes: [], missingIds: [] };
@@ -370,14 +377,17 @@ export const updateRecipes = Effect.fn("recipes.updateRecipes")(function* (
 
   const assets = prepared.flatMap(({ statements }) => statements);
 
-  return { recipes: yield* saveBatch(db, ids, [write], assets), missingIds: [] };
+  return {
+    recipes: yield* saveBatch(db, ids, { kind: "changed", statement: write }, assets),
+    missingIds: [],
+  };
 });
 
 /**
  * Whether a saved recipe, or a meal's recipe snapshot, has ingredient sections. Reads only; callers
  * still rely on the revision guard, which fails if sections were added after this read.
  */
-export function hasStoredSections(db: D1Database, kind: "recipe" | "meal", id: string) {
+export function hasStoredSections(db: Storage, kind: "recipe" | "meal", id: string) {
   const sql =
     kind === "recipe"
       ? "SELECT 1 AS found FROM recipes, json_each(recipes.ingredients) WHERE recipes.id=? AND json_extract(json_each.value,'$.section') IS NOT NULL LIMIT 1"
@@ -387,7 +397,7 @@ export function hasStoredSections(db: D1Database, kind: "recipe" | "meal", id: s
 }
 
 export const saveRecipe = Effect.fn("recipes.saveRecipe")(function* (
-  db: D1Database,
+  db: Storage,
   recipe: Recipe,
   expectedRevision: string | null,
 ) {
@@ -429,7 +439,7 @@ export const saveRecipe = Effect.fn("recipes.saveRecipe")(function* (
 
 /** Deletes the observed recipe version; the database detaches meals without changing their snapshots. */
 export const deleteRecipe = Effect.fn("recipes.deleteRecipe")(function* (
-  db: D1Database,
+  db: Storage,
   id: RecipeId,
   revision: string | null,
 ) {

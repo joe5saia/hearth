@@ -1,5 +1,6 @@
+import type { Storage, Statement } from "./storage";
 import { Option, Schema } from "effect";
-import type { Publication } from "./storage";
+import { bookkeeping, type Publication } from "./storage";
 
 /** A household member's message a support call acts through. */
 export type TicketMessage = { ticketId: string; messageId: string; authorId: string; authorName: string };
@@ -9,7 +10,7 @@ const decodeMessageRow = Schema.decodeUnknownOption(
 );
 
 /** The message a support call acts through, if a household member wrote it in the last 24 hours. */
-export async function ticketMessage(db: D1Database, messageId: string): Promise<TicketMessage | undefined> {
+export async function ticketMessage(db: Storage, messageId: string): Promise<TicketMessage | undefined> {
   const row = decodeMessageRow(
     await db
       .prepare(
@@ -79,7 +80,7 @@ const refuse = (error: string, status: number) =>
  */
 export async function actOnce(
   request: Request,
-  db: D1Database,
+  db: Storage,
   principal: string,
   message: TicketMessage,
   isWrite: (name: string) => boolean,
@@ -107,10 +108,13 @@ export async function actOnce(
     .prepare("SELECT request_hash,result FROM mcp_idempotency WHERE principal=? AND key=?")
     .bind(principal, key);
 
-  const [, existing] = await db.batch([
-    db.prepare("DELETE FROM mcp_idempotency WHERE created_at < ?").bind(now - weekMs),
-    lookup,
-  ]);
+  const existing = (
+    await bookkeeping(db, {
+      replay: "claim",
+      statement: db.prepare("DELETE FROM mcp_idempotency WHERE created_at < ?").bind(now - weekMs),
+      after: [lookup],
+    })
+  ).result(lookup);
 
   const replay = (stored: ReturnType<typeof decodeClaim>, request: Request) => {
     if (stored.request_hash !== hash)
@@ -135,7 +139,7 @@ export async function actOnce(
 
   const receipt = crypto.randomUUID();
   const args = JSON.stringify(call.params.arguments ?? null);
-  const parts: D1PreparedStatement[] = [];
+  const parts: Statement[] = [];
 
   // Each recipe can fit D1 independently while the combined audit exceeds its 2 MB row limit.
   // A UTF-16 code unit costs at most three UTF-8 bytes. Keep surrogate pairs together.
@@ -205,22 +209,24 @@ export async function actOnce(
   // the operation returns a refusal (cooking can retry an intermediate miss in the same call).
   if (state === undefined || state === "refused") {
     if (outcome.result.isError) {
-      const claimed = await db
-        .prepare(`INSERT INTO mcp_idempotency(principal,key,request_hash,created_at,result)
+      const claimed = await bookkeeping(db, {
+        replay: "claim",
+        statement: db
+          .prepare(`INSERT INTO mcp_idempotency(principal,key,request_hash,created_at,result)
         VALUES(?,?,?,?,?) ON CONFLICT(principal,key) DO NOTHING`)
-        .bind(principal, key, hash, now, JSON.stringify(outcome.result))
-        .run();
+          .bind(principal, key, hash, now, JSON.stringify(outcome.result)),
+      });
 
       if (claimed.meta.changes) return response;
     } else {
       // A successful no-op still needs a receipt so a retry cannot become a new edit.
       try {
-        await db.batch([
-          ...prepare({
-            sql: "SELECT ? AS data",
-            bindings: [JSON.stringify(outcome.result.structuredContent)],
-          }),
-        ]);
+        const [statement, ...after] = prepare({
+          sql: "SELECT ? AS data",
+          bindings: [JSON.stringify(outcome.result.structuredContent)],
+        });
+
+        await bookkeeping(db, { replay: "claim", statement, after });
 
         return response;
       } catch (error) {

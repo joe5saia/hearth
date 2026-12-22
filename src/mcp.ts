@@ -72,10 +72,10 @@ import {
   setShoppingOrder,
   addDemoData,
 } from "./household";
-import { matchGroceries, matchNewRecipes, type AiUnavailable } from "./matching-run";
+import { matchGroceries, matchingReceipt, matchNewRecipes, type AiUnavailable } from "./matching-run";
 import { deliverFeedback, FeedbackUnavailable, type FeedbackEnv } from "./feedback";
 import { AgentFeedbackInputSchema } from "./feedback-contract";
-import { Publication, ValidationError, decodeStored, type HouseholdError } from "./storage";
+import { Storage, Publication, ValidationError, decodeStored, type HouseholdError } from "./storage";
 import { actOnce, type Action, type Receipt, type TicketMessage } from "./marcus-actions";
 import { failureStatus, storageUnavailable, toPublicFailure } from "./household-api";
 import { supportMessages, supportUpdate } from "./tickets";
@@ -253,18 +253,20 @@ const create = { kind: "write", destructive: false, idempotent: false } as const
 
 /** Compose household tools for current bindings; authenticate callers at the Worker boundary. */
 export function recipeMcp(
-  db: D1Database,
-  ai?: Ai,
+  binding: D1Database,
+  ai?: Pick<Ai, "run">,
   observation?: Observation,
   tracer = Tracer.nativeTracer,
   ctx?: ExecutionContext,
   feedback: Omit<FeedbackEnv, "DB"> & { TELEMETRY_ENVIRONMENT?: string; TELEMETRY_VERSION?: string } = {},
   access: McpAccess = { household: true },
 ) {
+  const db = new Storage(binding);
+
   const replay = Effect.fn("mcp.replay")(function* (name: string, { receipt, data }: Receipt) {
     if (name === "apply_cooking_day" || name === "update_cooking_task") return yield* replayCooking(data);
 
-    if (name === "match_groceries") return yield* decodeStored(matchingOutput)(data);
+    if (name === "match_groceries") return yield* matchingReceipt(data);
 
     if (name === "create_recipes" || name === "update_recipes") {
       const recipes = yield* replayRecipes(db, receipt);

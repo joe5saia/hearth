@@ -3,6 +3,7 @@ import { convertV4MiniflareOptions } from "miniflare";
 import { TestWorker as Miniflare, type JsonBody } from "./fixtures/test-worker";
 import { sampleRace } from "./fixtures/sample-race";
 import { shoppingRace } from "./fixtures/shopping-race";
+import { interceptWrite, snapshotTables, writeRace } from "./fixtures/write-race";
 import { rolldown } from "rolldown";
 import { readFile, readdir } from "node:fs/promises";
 import { createHash, createHmac } from "node:crypto";
@@ -22,7 +23,7 @@ import {
   type GroceryId,
 } from "../src/domain";
 import server from "../src/server";
-import { recipeStatement } from "../src/recipes";
+import { Storage, bookkeeping } from "../src/storage";
 import type { WebsiteEnv } from "../alchemy.run";
 
 let worker: Miniflare;
@@ -514,7 +515,10 @@ beforeAll(async () => {
     });
   await expect(db.prepare("DELETE FROM recipes WHERE id=?").bind(meal.recipeId).run()).rejects.toThrow();
 
-  for (const file of ["0014_detached_meals.sql", "0019_meal_recipe_intent.sql"]) {
+  for (const file of [
+    "0014_detached_meals.sql",
+    ...(await readdir("migrations")).filter((name) => name.endsWith(".sql") && name >= "0016").sort(),
+  ]) {
     await db.batch(
       (await readFile(`migrations/${file}`, "utf8"))
         .replace(/^--.*$/gm, "")
@@ -651,6 +655,24 @@ function legacyRecipeStatement(db: D1Database, recipe: typeof RecipeSchema.Type)
 }
 
 describe("real Worker with disposable SQLite D1", () => {
+  it("keeps writes out of reads and unrelated bookkeeping transactions", async () => {
+    const db = new Storage(await worker.getD1Database("DB"));
+    const read = db.prepare("SELECT * FROM collections ORDER BY id");
+    const before = (await read.all()).results;
+    expect(before.length).toBeGreaterThan(0);
+    const mutation = db.prepare("DELETE FROM collections RETURNING id");
+    expect(() => mutation.first()).toThrow("write plan");
+    expect(() => db.read([read, mutation])).toThrow("write plan");
+    await expect(
+      bookkeeping(db, {
+        replay: "cache",
+        statement: db.prepare("DELETE FROM ingredient_match_cache"),
+        after: [mutation],
+      }),
+    ).rejects.toThrow("bookkeeping policy");
+    expect((await read.all()).results).toEqual(before);
+  });
+
   it("extracts legacy uploads once, keeps customized snapshots, supports old SQL writers and safely reapplies the photo migration", async () => {
     const legacy = new Miniflare(options("true"));
 
@@ -1241,6 +1263,63 @@ describe("real Worker with disposable SQLite D1", () => {
     ).toBe(400);
     expect((await read()).groceries).toEqual([]);
     expect((await read()).shoppingItems).toEqual([]);
+  });
+
+  it.each(["refused", "late", "lost"] as const)("freezes feedback at the D1 boundary: %s", async (answer) => {
+    const db = await worker.getD1Database("DB");
+
+    const ticket = {
+      schemaVersion: 2,
+      id: crypto.randomUUID(),
+      clientSubmittedAt: "2026-10-01T12:34:56.789Z",
+      request: "Add a clearer shopping empty state",
+      context: feedbackContext,
+    };
+
+    const refused = answer === "refused";
+    const winner = { ...ticket, request: refused ? "A different ask" : ticket.request };
+    const snapshot = snapshotTables(db, "feedback", "marcus_actions", "mcp_idempotency", "event_outbox");
+
+    const first = await writeRace(db, {
+      table: "feedback",
+      answer,
+      snapshot,
+      request: new Request("http://localhost/api/feedback", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(ticket),
+      }),
+      async send(DB, request) {
+        // SAFETY: The competing Miniflare request already queued the ID. This retry needs only local bindings.
+        const response = await server.fetch(request, {
+          ...({ DB, LOCAL_DEV: "true" } as WebsiteEnv),
+          FEEDBACK_WEBHOOK_URL: "https://intake.invalid/",
+          FEEDBACK_SIGNING_KEY: "disposable",
+        });
+
+        await response.body?.cancel();
+
+        return response.status;
+      },
+      async before() {
+        expect((await send("feedback", "POST", JSON.stringify(winner))).status).toBe(202);
+        expect(feedbackDeliveries).toHaveLength(1);
+      },
+      async committed() {
+        const [tickets, ...effects] = await snapshot();
+        expect(tickets).toMatchObject([{ id: ticket.id, queued: 1, envelope: feedbackDeliveries[0].body }]);
+        expect(effects).toEqual([[], [], []]);
+      },
+      async later() {
+        expect(
+          (await send("feedback", "POST", JSON.stringify({ ...ticket, id: crypto.randomUUID() }))).status,
+        ).toBe(202);
+      },
+      replay: (status) => expect(status).toBe(refused ? 409 : 202),
+    });
+
+    expect(first).toBe(refused ? 409 : answer === "lost" ? 503 : 202);
+    expect(feedbackDeliveries.filter((item) => item.id === ticket.id)).toHaveLength(1);
   });
 
   it("authenticates feedback, signs its preserved context and deduplicates safe retries without household writes", async () => {
@@ -2028,14 +2107,13 @@ describe("real Worker with disposable SQLite D1", () => {
     expect((await state()).recipes[0].ingredients[0].groceryItemId).toBeNull();
     await putAtCurrentRevision("groceries", item);
     await expect(
-      recipeStatement(
+      legacyRecipeStatement(
         db,
         Schema.decodeUnknownSync(RecipeSchema)({
           ...recipe,
           id: "bad",
           ingredients: [{ ...recipe.ingredients[0], groceryItemId: "missing" }],
         }),
-        null,
       ).run(),
     ).rejects.toThrow();
     await legacyRecipeStatement(
@@ -3074,23 +3152,17 @@ describe("real Worker with disposable SQLite D1", () => {
     const db = await worker.getD1Database("DB");
     const instructions = ["Add the lemon only after cooking."];
 
-    const save = (id: string, competingWrite: D1PreparedStatement) => {
-      const racingDb: D1Database = {
-        exec: db.exec.bind(db),
-        dump: db.dump.bind(db),
-        withSession: db.withSession.bind(db),
-        prepare: db.prepare.bind(db),
-        async batch<T>(statements: D1PreparedStatement[]) {
+    const save = async (id: string, competingWrite: D1PreparedStatement) => {
+      const { racingDb, trace } = interceptWrite(db, "meals", {
+        async before() {
           await competingWrite.run();
-
-          return db.batch<T>(statements);
         },
-      };
+      });
 
       // SAFETY: The local handler uses real D1 and needs no deployment-only bindings.
       const env = { DB: racingDb, LOCAL_DEV: "true" } as WebsiteEnv;
 
-      return server.fetch(
+      const response = await server.fetch(
         new Request("http://localhost/api/meals", {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
@@ -3098,6 +3170,10 @@ describe("real Worker with disposable SQLite D1", () => {
         }),
         env,
       );
+
+      expect(trace).toEqual(["before", "committed", "answered"]);
+
+      return response;
     };
 
     const edit = db
@@ -3438,6 +3514,140 @@ describe("real Worker with disposable SQLite D1", () => {
       { ...meal, recipe: sampleRecipes[0], revision: expect.any(String) },
     ]);
   });
+
+  for (const family of ["note", "recipe", "quick-add", "aisle"] as const) {
+    it.each(["refused", "late", "lost"] as const)(
+      `freezes ${family} writes at the D1 boundary: %s`,
+      async (answer) => {
+        const db = await worker.getD1Database("DB");
+        const refused = answer === "refused";
+
+        const grocery = {
+          id: "beans",
+          name: "Beans",
+          aisle: "Dry",
+          quantity: 1,
+          unit: "each",
+          url: "",
+          aliases: [],
+        };
+
+        const original = { ...sampleRecipes[0], id: "soup", category: "" };
+
+        const setup = async (path: string, body: Readonly<Record<string, JsonBody | undefined>>) =>
+          expect((await send(path, "PUT", JSON.stringify({ ...body, expectedRevision: null }))).status).toBe(
+            200,
+          );
+
+        await setup("recipes", original);
+        await setup("groceries", grocery);
+        await setup("groceries", { ...grocery, id: "neighbor", name: "Neighbor", aisle: "Other" });
+        await setup("meals", { ...meal, id: "dinner", recipeId: "soup", note: "Original" });
+        await setup("shopping-lists", { id: "trip", date: "2027-01-21", label: "Trip" });
+        await db.prepare(`UPDATE shopping_order SET aisles='["Dry","Other"]' WHERE id=1`).run();
+
+        const snapshot = snapshotTables(
+          db,
+          "meals",
+          "recipes",
+          "groceries",
+          "shopping_order",
+          "shopping_list_items",
+          "marcus_actions",
+          "mcp_idempotency",
+          "event_outbox",
+        );
+
+        const [, recipes, groceries] = await snapshot();
+
+        const plan = {
+          note: {
+            path: "meals/dinner",
+            table: "meals",
+            body: { note: "Approved", expectedNote: "Original" },
+            compete: "UPDATE meals SET note='Other'",
+            later: "UPDATE meals SET note='Later'",
+          },
+          recipe: {
+            path: "recipes",
+            table: "recipes",
+            body: { ...original, title: "Approved", expectedRevision: recipes[0].revision },
+            compete: "UPDATE recipes SET title='Other'",
+            later: "UPDATE recipes SET title='Later'",
+          },
+          "quick-add": {
+            path: "shopping-items",
+            table: "groceries",
+            body: { ...grocery, listId: "trip", name: "Approved", expectedRevision: groceries[0].revision },
+            compete: "UPDATE groceries SET name='Other' WHERE id='beans'",
+            later: "UPDATE groceries SET name='Later' WHERE id='beans'",
+          },
+          aisle: {
+            path: "shopping-aisles",
+            table: "groceries",
+            body: { from: "Dry", to: "New" },
+            compete: "UPDATE groceries SET aisle='New' WHERE id='neighbor'",
+            later: "UPDATE groceries SET aisle='Later' WHERE id='beans'",
+          },
+        }[family];
+
+        const request = new Request(`http://localhost/api/${plan.path}`, {
+          method: family === "note" ? "PATCH" : "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(plan.body),
+        });
+
+        let before: Awaited<ReturnType<typeof snapshot>>;
+
+        const first = await writeRace(db, {
+          table: plan.table,
+          answer,
+          request,
+          snapshot,
+          async send(DB, request) {
+            // SAFETY: The local website handler uses only the fixture database and local identity.
+            const response = await server.fetch(request, { DB, LOCAL_DEV: "true" } as WebsiteEnv);
+            await response.body?.cancel();
+
+            return response.status;
+          },
+          async before() {
+            const sql = refused ? plan.compete : "UPDATE groceries SET name='Permitted' WHERE id='neighbor'";
+            expect((await db.prepare(`${sql} RETURNING id`).all()).results).toHaveLength(1);
+            before = await snapshot();
+          },
+          async committed() {
+            const rows = await snapshot();
+
+            if (refused) return expect(rows).toEqual(before);
+            const [meals, recipes, products, order, entries, ...sideEffects] = rows;
+            expect(products[1]).toEqual(before[2][1]);
+            expect(sideEffects).toEqual([[], [], []]);
+
+            if (family === "note") expect(meals[0].note).toBe("Approved");
+
+            if (family === "recipe") expect(recipes[0].title).toBe("Approved");
+
+            if (family === "quick-add") expect(products[0].name).toBe("Approved");
+
+            if (family === "aisle") {
+              expect(products[0].aisle).toBe("New");
+              expect(order[0].aisles).toBe('["New","Other"]');
+            }
+
+            expect(entries).toHaveLength(family === "quick-add" ? 1 : 0);
+          },
+          async later() {
+            expect((await db.prepare(`${plan.later} RETURNING id`).all()).results).toHaveLength(1);
+          },
+          replay: (status) => expect(status).toBe(409),
+        });
+
+        expect(first).toBe(refused ? 409 : answer === "lost" ? 500 : 200);
+      },
+    );
+  }
+
   it("reports a catalog-only quick-add when the list disappears after preflight", async () => {
     const db = await worker.getD1Database("DB");
     const item = { id: "tomato", name: "Tomato", url: "", aisle: "", quantity: 1, unit: "each", aliases: [] };
@@ -3457,21 +3667,17 @@ describe("real Worker with disposable SQLite D1", () => {
     expect(await rows()).toEqual([]);
     await db.prepare("INSERT INTO shopping_lists(id,date,label) VALUES('trip','2026-11-01','')").run();
 
-    const racingDb: D1Database = {
-      exec: db.exec.bind(db),
-      dump: db.dump.bind(db),
-      withSession: db.withSession.bind(db),
-      prepare: db.prepare.bind(db),
-      async batch<T>(statements: D1PreparedStatement[]) {
-        await db.prepare("DELETE FROM shopping_lists WHERE id='trip'").run();
-
-        return db.batch<T>(statements);
+    const { racingDb, trace } = interceptWrite(db, "groceries", {
+      async before() {
+        const removed = await db.prepare("DELETE FROM shopping_lists WHERE id='trip' RETURNING id").all();
+        expect(removed.results).toEqual([{ id: "trip" }]);
       },
-    };
+    });
 
     // SAFETY: The local handler uses real D1 and needs no deployment-only bindings.
     const env = { DB: racingDb, LOCAL_DEV: "true" } as WebsiteEnv;
     const response = await server.fetch(new Request(path, init), env);
+    expect(trace).toEqual(["before", "committed", "answered"]);
     const saved = await rows();
     expect(saved).toEqual([{ id: item.id, revision: expect.any(String) }]);
     expect(response.status).toBe(400);

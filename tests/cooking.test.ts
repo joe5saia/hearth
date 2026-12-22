@@ -2,11 +2,14 @@ import { afterEach, beforeAll, beforeEach, expect, it } from "vitest";
 import { convertV4MiniflareOptions } from "miniflare";
 import { TestWorker as Miniflare, type JsonBody } from "./fixtures/test-worker";
 import { checkReplay, lateAnswer, waitForRetry } from "./fixtures/webhook";
+import { interceptWrite, snapshotTables, writeRace } from "./fixtures/write-race";
 import { rolldown } from "rolldown";
 import { readFile, readdir } from "node:fs/promises";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { exportJWK, generateKeyPair, SignJWT, type JSONWebKeySet } from "jose";
-import { Schema } from "effect";
+import { Effect, Schema } from "effect";
+import { expireCookingTimers } from "../src/cooking";
+import { Storage } from "../src/storage";
 import { CallToolResultSchema, JSONRPCResponseSchema, OAuthTokensSchema } from "@modelcontextprotocol/core";
 import { HouseholdSchema } from "../src/domain";
 import { recipeMcp } from "../src/mcp";
@@ -1047,6 +1050,93 @@ it.each(["startTimer", "complete", "uncheck"])(
     expect(await agenda("joe", "GET", sunday)).toEqual(winner);
   },
 );
+
+it.each(["refused", "late", "lost"] as const)(
+  "freezes cooking writes at the D1 boundary: %s",
+  async (answer) => {
+    await setUpSalmon();
+    const db = await worker.getD1Database("DB", "site");
+    const requestId = randomUUID();
+    const refused = answer === "refused";
+
+    const request = new Request(`http://localhost/api/cooking-days/${sunday}/tasks/cover`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ requestId, mealId: "salmon", action: { type: "complete" } }),
+    });
+
+    const snapshot = snapshotTables(
+      db,
+      "cooking_days",
+      "cooking_tasks",
+      "cooking_events",
+      "cooking_settled_requests",
+      "cooking_event_outbox",
+      "marcus_actions",
+    );
+
+    const first = await writeRace(db, {
+      table: "cooking_events",
+      request,
+      answer,
+      snapshot,
+      async send(DB, request) {
+        // SAFETY: This local route uses the fixture database and local identity only.
+        const response = await server.fetch(request, { DB, LOCAL_DEV: "true" } as WebsiteEnv);
+
+        return { status: response.status, body: await response.json() };
+      },
+      async before() {
+        await act("shannon", sunday, "season", { type: "complete" }, refused ? requestId : randomUUID());
+        expect((await snapshot())[2]).toHaveLength(2);
+      },
+      async committed() {
+        const [days, tasks, events, ...other] = await snapshot();
+        expect(events).toHaveLength(refused ? 2 : 3);
+        expect(days[0].seq).toBe(events.length);
+        expect(tasks.find((row) => row.id === "season")?.done_at).toEqual(expect.any(Number));
+        expect(tasks.find((row) => row.id === "cover")?.done_at).toEqual(refused ? null : expect.any(Number));
+        expect(other).toEqual([[], [], []]);
+      },
+      async later() {
+        await act("shannon", sunday, refused ? "season" : "cover", { type: "uncheck" });
+      },
+      replay: (retry) => expect(retry.status).toBe(refused ? 409 : 200),
+    });
+
+    expect(first.status).toBe(refused ? 409 : answer === "lost" ? 500 : 200);
+
+    if (answer === "late")
+      expect(decodeState(first.body).day?.tasks.find((t) => t.id === "cover")?.done).toBe(true);
+  },
+);
+
+it("expires only the timer version observed before a competing extension", async () => {
+  await setUpSalmon();
+  const db = await worker.getD1Database("DB", "site");
+  const timer = timerOf(await act("joe", sunday, "cover", { type: "startTimer" }), "cover");
+
+  const { racingDb, trace } = interceptWrite(db, "cooking_events", {
+    async before() {
+      const extended = await act("shannon", sunday, "cover", {
+        type: "extendTimer",
+        minutes: 1,
+        ...shown(timer),
+      });
+
+      expect(timerOf(extended, "cover").version).toBe(2);
+    },
+  });
+
+  const expire = (binding: D1Database, now: number) =>
+    Effect.runPromise(expireCookingTimers(new Storage(binding), now));
+
+  expect(await expire(racingDb, timer.endsAt)).toBe(0);
+  expect(trace).toEqual(["before", "committed", "answered"]);
+  expect(await expire(db, timer.endsAt + 60000)).toBe(1);
+  expect(await expire(db, timer.endsAt + 60000)).toBe(0);
+  expect(await eventTypes()).toEqual(["schedule.changed", "timer.started", "timer.extended", "timer.ended"]);
+});
 
 it("starts a new countdown when the previous one stopped before the no-op committed", async () => {
   await setUpSalmon();
@@ -2105,22 +2195,12 @@ it("delivers cooking changes only to a callback on a named host and under its pa
     .first<string>("principal");
 
   if (!principal) throw new Error("Missing subscription principal");
-  let raced = false;
 
-  const racingDb: D1Database = {
-    prepare: db.prepare.bind(db),
-    exec: db.exec.bind(db),
-    dump: db.dump.bind(db),
-    withSession: db.withSession.bind(db),
-    async batch<T>(statements: D1PreparedStatement[]) {
-      if (!raced) {
-        raced = true;
-        expect("result" in (await to("https://bare.example.com/c"))).toBe(true);
-      }
-
-      return db.batch<T>(statements);
+  const { racingDb, trace } = interceptWrite(db, "event_subscriptions", {
+    async before() {
+      expect("result" in (await to("https://bare.example.com/c"))).toBe(true);
     },
-  };
+  });
 
   const mcp = recipeMcp(
     racingDb,
@@ -2150,6 +2230,7 @@ it("delivers cooking changes only to a callback on a named host and under its pa
     ),
   );
 
+  expect(trace).toEqual(["before", "committed", "answered"]);
   expect.soft(await count()).toBe(5);
   expect(await race.json()).toMatchObject({
     error: { message: expect.stringContaining("already has 5 subscriptions") },

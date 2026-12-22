@@ -1,5 +1,6 @@
+import type { Storage } from "./storage";
 import { Effect, Schema } from "effect";
-import { commit, database, decodeStored, NotFound, Conflict } from "./storage";
+import { acknowledged, chain, execute, database, decodeStored, NotFound, Conflict } from "./storage";
 import {
   TicketStatusSchema,
   TicketResourceSchema,
@@ -82,7 +83,7 @@ const titleOf = (text: string) => {
 
 /** Only a newly inserted household message can hand a ticket to Marcus or queue notifications. */
 export const writeTicketMessage = Effect.fn("tickets.writeTicketMessage")(function* (
-  db: D1Database,
+  db: Storage,
   author: TicketAuthor,
   input:
     | ({ kind: "open" } & typeof NewTicketSchema.Type)
@@ -90,80 +91,77 @@ export const writeTicketMessage = Effect.fn("tickets.writeTicketMessage")(functi
 ) {
   const { ticketId, messageId, text } = input;
 
-  const statements: D1PreparedStatement[] = [];
-
-  // If another opening claimed this message, do not leave behind an empty ticket.
-  if (input.kind === "open") {
-    statements.push(
-      db
-        .prepare(
-          `INSERT INTO marcus_tickets(id,title,opened_by,opened_by_name,resource)
-           SELECT ?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM marcus_messages WHERE id=?)
-           ON CONFLICT(id) DO NOTHING`,
-        )
-        .bind(
-          ticketId,
-          titleOf(text),
-          author.id,
-          author.name,
-          input.resource ? JSON.stringify(input.resource) : null,
-          messageId,
-        ),
-    );
-  }
-
-  statements.push(
+  const message = (when: string) =>
     db
-      .prepare(
-        `INSERT INTO marcus_messages(id,ticket_id,seq,author_id,author_name,text)
+      .prepare(`INSERT INTO marcus_messages(id,ticket_id,seq,author_id,author_name,text)
          SELECT ?,id,(SELECT COALESCE(MAX(seq),0)+1 FROM marcus_messages),?,?,?
-         FROM marcus_tickets WHERE id=? ${input.kind === "open" ? "AND changes()=1" : ""}
-         ON CONFLICT(id) DO NOTHING`,
-      )
-      .bind(messageId, author.id, author.name, text, ticketId),
-  );
+         FROM marcus_tickets WHERE id=? AND ${when} ON CONFLICT(id) DO NOTHING`)
+      .bind(messageId, author.id, author.name, text, ticketId);
 
-  // changes() counts the preceding statement. The reply update carries the insert's one-or-zero
-  // result forward because every inserted message has exactly one ticket. Queue notifications last.
-  if (input.kind === "reply") {
-    statements.push(
-      db
-        .prepare(`UPDATE marcus_tickets SET status='sent', status_line='', updated_at=${now}
-                  WHERE id=? AND changes()=1`)
-        .bind(ticketId),
-    );
-  }
-
-  statements.push(
+  const notify = (when: string) =>
     db
-      .prepare(
-        `INSERT INTO event_outbox(subscription_id,seq,webhook_id)
+      .prepare(`INSERT INTO event_outbox(subscription_id,seq,webhook_id)
          SELECT s.id, m.seq, 'msg_' || lower(hex(randomblob(16)))
          FROM event_subscriptions s JOIN marcus_messages m ON m.id=?
-         WHERE changes()=1 AND s.name='support.message' AND s.expires_at > ?`,
-      )
-      .bind(messageId, Date.now()),
-    // Human messages are append-only. The first human sequence identifies the opening even on old tickets.
-    db
-      .prepare(`SELECT m.ticket_id,m.author_id,m.text,t.resource,
-        m.seq=(SELECT MIN(seq) FROM marcus_messages WHERE ticket_id=m.ticket_id) AS opening
-        FROM marcus_messages m JOIN marcus_tickets t ON t.id=m.ticket_id WHERE m.id=?`)
-      .bind(messageId),
-  );
+         WHERE ${when} AND s.name='support.message' AND s.expires_at > ?`)
+      .bind(messageId, Date.now());
 
-  // Both paths have two writes before the outbox. Check ownership at commit, not in a preflight read.
-  const [, , outbox, owner] = yield* database(() => db.batch(statements));
+  // Only a fresh opening can create its message; only a fresh reply can reset the status.
+  const writes =
+    input.kind === "open"
+      ? chain(
+          db
+            .prepare(
+              `INSERT INTO marcus_tickets(id,title,opened_by,opened_by_name,resource)
+           SELECT ?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM marcus_messages WHERE id=?)
+           ON CONFLICT(id) DO NOTHING`,
+            )
+            .bind(
+              ticketId,
+              titleOf(text),
+              author.id,
+              author.name,
+              input.resource ? JSON.stringify(input.resource) : null,
+              messageId,
+            ),
+          message,
+          notify,
+        )
+      : chain(
+          message("1"),
+          (when) =>
+            db
+              .prepare(`UPDATE marcus_tickets SET status='sent', status_line='', updated_at=${now}
+                  WHERE id=? AND ${when}`)
+              .bind(ticketId),
+          notify,
+        );
 
-  if (!owner.results.length) {
-    if (input.kind === "open")
-      return yield* new Conflict({
-        message: "This conversation already has an opening message. Open it to send a reply.",
-      });
+  const reads = ticketReads(db, ticketId);
 
-    return yield* new NotFound({ message: "That conversation couldn’t be found." });
-  }
+  const { data, result } = yield* execute(db, { messageId, writes }, ({ messageId, writes }) => ({
+    replay: "identity",
+    admission: {
+      kind: "predicate",
+      statements: writes.statements,
+      test: { sql: "EXISTS (SELECT 1 FROM marcus_messages WHERE id=?)", bindings: [messageId] },
+    },
+    evidence: {
+      sql: `(SELECT json_object('ticket_id',m.ticket_id,'author_id',m.author_id,'text',m.text,'resource',t.resource,
+      'opening',m.seq=(SELECT MIN(seq) FROM marcus_messages WHERE ticket_id=m.ticket_id))
+      FROM marcus_messages m JOIN marcus_tickets t ON t.id=m.ticket_id WHERE m.id=?)`,
+      bindings: [messageId],
+    },
+    after: reads,
+    miss: () =>
+      input.kind === "open"
+        ? new Conflict({
+            message: "This conversation already has an opening message. Open it to send a reply.",
+          })
+        : new NotFound({ message: "That conversation couldn’t be found." }),
+  }));
 
-  const saved = yield* decodeMessageOwner(owner.results[0]);
+  const saved = yield* decodeMessageOwner(data);
 
   if (
     saved.ticket_id !== ticketId ||
@@ -178,11 +176,14 @@ export const writeTicketMessage = Effect.fn("tickets.writeTicketMessage")(functi
         "This message ID was already used for a different message. Review the conversation before sending another.",
     });
 
-  return { ticket: yield* getTicket(db, ticketId), queued: outbox.meta.changes > 0 };
+  return {
+    ticket: yield* ticketDetail(reads.map(result)),
+    queued: result(writes.last).meta.changes > 0,
+  };
 });
 
 /** Lists every household ticket, most recently active first. */
-export const listTickets = Effect.fn("tickets.listTickets")(function* (db: D1Database) {
+export const listTickets = Effect.fn("tickets.listTickets")(function* (db: Storage) {
   const rows = yield* database(() =>
     db.prepare("SELECT * FROM marcus_tickets ORDER BY updated_at DESC, id").all(),
   );
@@ -191,19 +192,19 @@ export const listTickets = Effect.fn("tickets.listTickets")(function* (db: D1Dat
 });
 
 /** Reads one ticket and its whole conversation, oldest message first. */
-export const getTicket = Effect.fn("tickets.getTicket")(function* (db: D1Database, ticketId: string) {
-  const [ticket, messages, changes] = yield* database(() =>
-    db.batch([
-      db.prepare("SELECT * FROM marcus_tickets WHERE id=?").bind(ticketId),
-      db.prepare("SELECT * FROM marcus_messages WHERE ticket_id=? ORDER BY created_at, rowid").bind(ticketId),
-      db
-        .prepare(
-          "SELECT tool,author_id,author_name,created_at FROM marcus_actions WHERE ticket_id=? ORDER BY id",
-        )
-        .bind(ticketId),
-    ]),
-  );
+export const getTicket = Effect.fn("tickets.getTicket")(function* (db: Storage, ticketId: string) {
+  return yield* ticketDetail(yield* database(() => db.read(ticketReads(db, ticketId))));
+});
 
+const ticketReads = (db: Storage, ticketId: string) => [
+  db.prepare("SELECT * FROM marcus_tickets WHERE id=?").bind(ticketId),
+  db.prepare("SELECT * FROM marcus_messages WHERE ticket_id=? ORDER BY created_at, rowid").bind(ticketId),
+  db
+    .prepare("SELECT tool,author_id,author_name,created_at FROM marcus_actions WHERE ticket_id=? ORDER BY id")
+    .bind(ticketId),
+];
+
+const ticketDetail = Effect.fnUntraced(function* ([ticket, messages, changes]: D1Result[]) {
   if (!ticket.results[0]) return yield* new NotFound({ message: "That conversation couldn’t be found." });
 
   return yield* decodeDetail({
@@ -239,7 +240,7 @@ const decodeSupportMessages = decodeStored(Schema.Array(SupportMessageRow));
 
 /** Human messages after `after`, across every ticket, in seq order; Marcus's replies are never included. */
 export const supportMessages = Effect.fn("tickets.supportMessages")(function* (
-  db: D1Database,
+  db: Storage,
   after: number,
   limit: number,
 ) {
@@ -272,7 +273,7 @@ export const supportMessages = Effect.fn("tickets.supportMessages")(function* (
 
 /** Claims one immutable update, including status-only updates. Only a fresh claim can advance the status. */
 export const supportUpdate = Effect.fn("tickets.supportUpdate")(function* (
-  db: D1Database,
+  db: Storage,
   update: {
     ticketId: string;
     updateId: string;
@@ -285,28 +286,27 @@ export const supportUpdate = Effect.fn("tickets.supportUpdate")(function* (
   const { ticketId, updateId, statusSeq, status, statusLine = "", text } = update;
 
   // Older Workers recorded only a reply. Its ticket and text can prove a duplicate, never a new status.
-  const writes = [
+  const writes = chain(
     db
       .prepare(`INSERT INTO marcus_updates(update_id,ticket_id,status_seq,status,status_line)
        SELECT ?1,id,?3,?4,?5 FROM marcus_tickets WHERE id=?2
          AND NOT EXISTS (SELECT 1 FROM marcus_messages WHERE update_id=?1)
        ON CONFLICT(update_id) DO NOTHING`)
       .bind(updateId, ticketId, statusSeq, status, statusLine),
-  ];
-
-  if (text !== undefined)
-    writes.push(
+    ...(text === undefined
+      ? []
+      : [
+          (when: string) =>
+            db
+              .prepare(`INSERT INTO marcus_messages(id,ticket_id,update_id,text)
+                SELECT lower(hex(randomblob(16))),?,?,? WHERE ${when}`)
+              .bind(ticketId, updateId, text),
+        ]),
+    (when) =>
       db
-        .prepare(`INSERT INTO marcus_messages(id,ticket_id,update_id,text)
-                SELECT lower(hex(randomblob(16))),?,?,? WHERE changes()=1`)
-        .bind(ticketId, updateId, text),
-    );
-
-  writes.push(
-    db
-      .prepare(`UPDATE marcus_tickets SET status=?, status_line=?, status_seq=?, updated_at=${now}
-             WHERE id=? AND status_seq < ? AND changes()=1`)
-      .bind(status, statusLine, statusSeq, ticketId, statusSeq),
+        .prepare(`UPDATE marcus_tickets SET status=?, status_line=?, status_seq=?, updated_at=${now}
+             WHERE id=? AND status_seq < ? AND ${when}`)
+        .bind(status, statusLine, statusSeq, ticketId, statusSeq),
   );
 
   // Use the same evidence for the tool result and any ticket-authorized success audit. Empty text is
@@ -320,18 +320,24 @@ export const supportUpdate = Effect.fn("tickets.supportUpdate")(function* (
 
   const bindings = [updateId, updateId, ticketId, text ?? "", statusSeq, status, statusLine, statusSeq];
 
-  const [ticket, match] = (yield* commit(db, writes, { when: `EXISTS (${accepted})`, bindings }, [
-    db.prepare("SELECT 1 FROM marcus_tickets WHERE id=?").bind(ticketId),
-    db.prepare(accepted).bind(...bindings),
-  ])).slice(writes.length);
-
-  if (!ticket.results.length) return yield* new NotFound({ message: `No ticket ${ticketId} exists.` });
-
-  if (!match.results.length)
-    return yield* new Conflict({
-      message:
-        "This update ID was already used for a different update. Use a new ID for a new reply or status.",
-    });
+  const ticket = db.prepare("SELECT 1 FROM marcus_tickets WHERE id=?").bind(ticketId);
+  yield* execute(db, { writes, bindings }, ({ writes, bindings }) => ({
+    replay: "ticket",
+    admission: {
+      kind: "predicate",
+      statements: writes.statements,
+      test: { sql: `EXISTS (${accepted})`, bindings },
+    },
+    evidence: acknowledged,
+    after: [ticket],
+    miss: (result) =>
+      !result(ticket).results.length
+        ? new NotFound({ message: `No ticket ${ticketId} exists.` })
+        : new Conflict({
+            message:
+              "This update ID was already used for a different update. Use a new ID for a new reply or status.",
+          }),
+  }));
 
   return { ok: true as const };
 });

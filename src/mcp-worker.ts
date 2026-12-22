@@ -17,6 +17,7 @@ import {
   SUPPORT_MESSAGE,
 } from "./events";
 import { ticketMessage } from "./marcus-actions";
+import { bookkeeping, Storage } from "./storage";
 import { consentPage } from "./mcp-consent";
 import {
   background,
@@ -175,10 +176,15 @@ async function authorize(
           ["support", SUPPORT_MESSAGE],
           ["recipes", COOKING_DAY_CHANGED],
         ] as const)
-          if (!approved.request.scope.includes(scope))
-            await env.DB.prepare("DELETE FROM event_subscriptions WHERE principal=? AND name=?")
-              .bind(`${approved.request.clientId} ${subject}`, name)
-              .run();
+          if (!approved.request.scope.includes(scope)) {
+            const db = new Storage(env.DB);
+            await bookkeeping(db, {
+              replay: "subscription",
+              statement: db
+                .prepare("DELETE FROM event_subscriptions WHERE principal=? AND name=?")
+                .bind(`${approved.request.clientId} ${subject}`, name),
+            });
+          }
 
       approved.headers.set("Location", redirectTo);
 
@@ -252,7 +258,10 @@ export default {
           );
 
         const { userId, threadId, expiresAt } = identity.value;
-        const delivered = () => void observation.run(background(ctx, deliverEvents(env)), tracer);
+
+        const delivered = () =>
+          void observation.run(background(ctx, deliverEvents({ ...env, DB: new Storage(env.DB) })), tracer);
+
         const cooking = { principal: `amp ${userId} ${threadId}`, env, delivered };
 
         return recipeMcp(env.DB, env.AI, observation, tracer, ctx, env, {
@@ -288,7 +297,8 @@ export default {
             const principal = `${auth.clientId ?? ""} ${auth.userId ?? ""}`;
             const header = request.headers.get("Hearth-Ticket-Message");
             // A support grant reaches household tools only through a household member's recent message.
-            const message = support && header !== null ? await ticketMessage(env.DB, header) : undefined;
+            const db = new Storage(env.DB);
+            const message = support && header !== null ? await ticketMessage(db, header) : undefined;
 
             if (support && header !== null && !message)
               return Response.json(
@@ -296,7 +306,9 @@ export default {
                 { status: 403, headers: { "Cache-Control": "no-store" } },
               );
 
-            const delivered = () => void observation.run(background(ctx, deliverEvents(env)), tracer);
+            const delivered = () =>
+              void observation.run(background(ctx, deliverEvents({ ...env, DB: db })), tracer);
+
             const events = { principal, env, delivered };
 
             return recipeMcp(env.DB, env.AI, observation, tracer, ctx, env, {
@@ -381,9 +393,9 @@ export default {
 
     await observedDelivery(
       env,
-      kept("cooking.expireTimers", expireCookingTimers(env.DB)).pipe(
-        Effect.andThen(kept("events.pruneCooking", pruneCookingSubscriptions(env.DB))),
-        Effect.andThen(deliverEvents(env)),
+      kept("cooking.expireTimers", expireCookingTimers(new Storage(env.DB))).pipe(
+        Effect.andThen(kept("events.pruneCooking", pruneCookingSubscriptions(new Storage(env.DB)))),
+        Effect.andThen(deliverEvents({ ...env, DB: new Storage(env.DB) })),
       ),
     );
 

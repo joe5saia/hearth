@@ -1,7 +1,8 @@
+import type { Storage } from "./storage";
 import { Cache, Effect, Equal, Hash, Option, Schema } from "effect";
 import { GroceryId, IngredientSchema } from "./domain.ts";
 import type { GroceryItem, Ingredient, Recipe, MatchReport } from "./domain.ts";
-import { database, decodeStored, type StorageError, type StoredDataError } from "./storage.ts";
+import { bookkeeping, database, decodeStored, type StorageError, type StoredDataError } from "./storage.ts";
 import { record } from "./observability";
 
 /** Workers AI normalizer; changing it requires a normalization-cache version bump. */
@@ -440,7 +441,7 @@ class MatchLookup<A> implements Equal.Equal {
  * Builds a run-local cache backed by the seven-day D1 cache. Lookups for a key, including failures, are
  * shared for this run only; D1 stores successes only.
  */
-const matchCache = <A, I>(schema: Schema.Codec<A, I>, capacity: number, db?: D1Database) =>
+const matchCache = <A, I>(schema: Schema.Codec<A, I>, capacity: number, db?: Storage) =>
   Effect.gen(function* () {
     const decodeCached = decodeStored(Schema.Struct({ value: Schema.fromJsonString(schema) }));
 
@@ -467,12 +468,14 @@ const matchCache = <A, I>(schema: Schema.Codec<A, I>, capacity: number, db?: D1D
 
           if (db)
             yield* database(() =>
-              db
-                .prepare(
-                  "INSERT INTO ingredient_match_cache(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,created_at=unixepoch()",
-                )
-                .bind(lookup.key, JSON.stringify(value))
-                .run(),
+              bookkeeping(db, {
+                replay: "cache",
+                statement: db
+                  .prepare(
+                    "INSERT INTO ingredient_match_cache(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,created_at=unixepoch()",
+                  )
+                  .bind(lookup.key, JSON.stringify(value)),
+              }),
             );
 
           return { value, stored: false };
@@ -510,7 +513,7 @@ export const matchIngredients = Effect.fn("matching.matchIngredients")(function*
   ai: Pick<Ai, "run">,
   recipes: readonly Recipe[],
   groceries: readonly GroceryItem[],
-  db?: D1Database,
+  db?: Storage,
   suppliedRunId?: string,
   recipeIds?: readonly string[],
   deadline?: number,
@@ -557,7 +560,10 @@ export const matchIngredients = Effect.fn("matching.matchIngredients")(function*
 
   if (db)
     yield* database(() =>
-      db.prepare("DELETE FROM ingredient_match_cache WHERE created_at <= unixepoch()-604800").run(),
+      bookkeeping(db, {
+        replay: "cache",
+        statement: db.prepare("DELETE FROM ingredient_match_cache WHERE created_at <= unixepoch()-604800"),
+      }),
     );
   const matched = recipes.map((recipe) => ({ ...recipe, ingredients: [...recipe.ingredients] }));
 

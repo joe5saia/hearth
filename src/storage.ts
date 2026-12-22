@@ -1,6 +1,55 @@
-import { Context, Effect, Option, Schema } from "effect";
+import { Context, Effect, Option, Predicate, Schema } from "effect";
 import { SavedMealSchema, SavedGrocerySchema, SavedCollectionSchema, ShoppingListSchema } from "./domain";
 import { record } from "./observability";
+
+// Only this module can unwrap a statement or submit a mutating batch.
+const raw = Symbol("D1");
+
+const select = Symbol("SELECT");
+
+// Telemetry needs every D1 result, even when the caller consumes only the named decision.
+const batchResults = Symbol("batchResults");
+
+/** Statements are inert outside storage. The read surface deliberately excludes CTEs and multiple statements. */
+export class Statement {
+  readonly [raw]: D1PreparedStatement;
+  readonly sql: string;
+  constructor(statement: D1PreparedStatement, sql: string) {
+    this[raw] = statement;
+    this.sql = sql;
+  }
+
+  bind(...args: Parameters<D1PreparedStatement["bind"]>) {
+    return new Statement(this[raw].bind(...args), this.sql);
+  }
+
+  [select]() {
+    if (!/^\s*SELECT\b[^;]*$/i.test(this.sql)) throw new Error("A mutation needs a write plan");
+
+    return this[raw];
+  }
+
+  first() {
+    return this[select]().first();
+  }
+  all() {
+    return this[select]().all();
+  }
+}
+
+/** Per-request capability passed to handlers instead of the Worker binding. */
+export class Storage {
+  readonly [raw]: D1Database;
+  constructor(db: D1Database) {
+    this[raw] = db;
+  }
+  prepare(sql: string) {
+    return new Statement(this[raw].prepare(sql), sql);
+  }
+  read(statements: readonly Statement[]) {
+    return this[raw].batch(statements.map((s) => s[select]()));
+  }
+}
 
 /** Caller input failed validation; message is safe for public responses. */
 export class ValidationError extends Schema.TaggedError<ValidationError>()("ValidationError", {
@@ -38,7 +87,7 @@ export const requireRevision = (revision: string | null | undefined) =>
 
 /** Prioritizes stale-draft recovery over related-resource validation; final writes must still guard atomically. */
 export const checkRevision = Effect.fn("storage.checkRevision")(function* (
-  db: D1Database,
+  db: Storage,
   table: "recipes" | "meals",
   id: string,
   revision: string | null,
@@ -85,14 +134,24 @@ type Version = {
     readonly id: K extends "shopping_order" ? 1 : string;
     readonly revision: string | null;
     readonly values: Readonly<Record<(typeof columns)[K][number], string | number | null>>;
-  } & (K extends "meals" ? { readonly capture: boolean } : {});
+  } & (K extends "meals"
+    ? { readonly capture: boolean }
+    : K extends "recipes"
+      ? { readonly generated: boolean }
+      : {});
 }[Table];
 
 /** Creates only on null, replaces only a live version. Additional domain checks share the same statement. */
-export function versionStatement(db: D1Database, target: Version) {
+export function versionStatement(db: Storage, target: Version) {
   const { table, id, revision, values } = target;
   const fields: readonly string[] = columns[table];
   const value: Readonly<Record<string, string | number | null>> = values;
+
+  // A collision on any generated ID must roll back the entire multi-recipe batch.
+  if (table === "recipes" && target.generated)
+    return db
+      .prepare(`INSERT INTO recipes(id,${fields.join(",")}) VALUES(?,${fields.map(() => "?").join(",")})`)
+      .bind(id, ...fields.map((field) => value[field]));
   const args: (string | number | null)[] = [id, revision];
   const parameter = (field: string) => `?${fields.indexOf(field) + 3}`;
   const recipe = parameter("recipeId");
@@ -148,7 +207,7 @@ export function rowEvidence(table: keyof typeof projections, id: string): Expres
 
 /** Deletes exactly the observed version; never treats a missing target as success. */
 export const deleteVersion = Effect.fn("storage.deleteVersion")(function* (
-  db: D1Database,
+  db: Storage,
   table: Exclude<Table, "shopping_order">,
   id: string,
   revision: string | null,
@@ -203,7 +262,7 @@ export const database = Effect.fn("db.call")(function* <A>(run: () => Promise<A>
   const durationMs = performance.now() - started;
 
   const decoded = Schema.decodeUnknownOption(Schema.Union([DatabaseResult, Schema.Array(DatabaseResult)]))(
-    result,
+    Predicate.hasProperty(result, batchResults) ? result[batchResults] : result,
   );
 
   if (Option.isNone(decoded)) {
@@ -241,20 +300,13 @@ const DatabaseResult = Schema.Struct({
   }),
 });
 
-type Outcome = {
-  readonly when?: string;
-  readonly data?: string;
-  readonly bindings?: readonly (string | number)[];
-  readonly snapshots?: (receipt: string) => D1PreparedStatement[];
-};
-
 /** A single SQL expression with its bound values, never interpolated request data. */
 export type Expression = { readonly sql: string; readonly bindings: readonly (string | number | null)[] };
 
 /** Only an admitted transaction can publish its evidence under the ticket's key. */
 export type Publication = {
   readonly receipt: string;
-  readonly prepare: (decision: Expression) => readonly [D1PreparedStatement, ...D1PreparedStatement[]];
+  readonly prepare: (decision: Expression) => readonly [Statement, ...Statement[]];
   readonly settle: (outcome: "committed" | "refused" | "miss" | "unresolved") => void;
 };
 
@@ -266,60 +318,130 @@ export const Publication = Context.Reference<Publication | undefined>("hearth/Pu
 /** The guard is the last mutation before the decision. SELECTs and triggers cannot replace its count. */
 const affected = { sql: "changes()>0", bindings: [] };
 
+/** A dependent effect consumes the immediately preceding mutation, never a count from another plan. */
+export function chain(first: Statement, ...effects: readonly ((when: string) => Statement)[]) {
+  const statements = [first];
+  let last = first;
+
+  for (const effect of effects) {
+    last = effect(affected.sql);
+    statements.push(last);
+  }
+
+  return { statements, last };
+}
+
 /** Evidence for operations whose public result is just an acknowledgement. */
 export const acknowledged = { sql: `json_object('ok',json('true'))`, bindings: [] };
 
-/** All effects are in one batch. The decision can precede a guarded merge or follow a conditional write. */
-export type WritePlan = {
-  readonly replay: "ticket" | "local";
-  readonly admission:
-    | { readonly kind: "changed"; readonly statement: D1PreparedStatement }
-    | { readonly kind: "predicate"; readonly test: Expression };
+/** A mixed success can include several independent guard misses. Preserve only their evidence, not the inputs. */
+function recordMiss(
+  db: Storage,
+  publication: Publication | undefined,
+  item: { readonly statement: Statement; readonly conflict: Schema.Json },
+) {
+  const data = JSON.stringify(item.conflict);
+
+  const miss = publication
+    ? db
+        .prepare(`UPDATE mcp_idempotency SET result=json_insert(result,'$.data.misses[#]',json(?1))
+    WHERE NOT (${affected.sql}) AND json_extract(result,'$.receipt')=?2 RETURNING ?1 AS miss`)
+        .bind(data, publication.receipt)
+    : db.prepare(`SELECT ? AS miss WHERE NOT (${affected.sql})`).bind(data);
+
+  return { statements: [item.statement, miss], miss };
+}
+
+type Changed = { readonly kind: "changed"; readonly statement: Statement };
+
+type Admission =
+  | Changed
+  | { readonly kind: "predicate"; readonly test: Expression; readonly statements: readonly Statement[] }
+  | { readonly kind: "atomic"; readonly statements: readonly Statement[] }
+  | {
+      readonly kind: "mixed";
+      readonly items: readonly { readonly statement: Statement; readonly conflict: Schema.Json }[];
+    };
+
+/** The decision can precede a guarded merge or follow a conditional write. */
+export type WritePlan<E> = (
+  | { readonly replay: "ticket" | "identity"; readonly admission: Admission }
+  | {
+      readonly replay: "local";
+      readonly admission: Changed;
+      /** The answer is a SELECT, so this effect can still consume the guard's change count. */
+      readonly onChange?: (when: string) => Statement;
+    }
+) & {
   readonly evidence: Expression;
-  readonly before?: readonly D1PreparedStatement[];
-  readonly after?: readonly D1PreparedStatement[];
-  readonly miss: (result: ResultOf) => Conflict | MissingReference | NotFound;
+  readonly after?: readonly Statement[];
+  readonly miss: (result: ResultOf) => E;
 };
 
-type ResultOf = (statement: D1PreparedStatement) => D1Result;
+/** A domain loop can re-read its original target. This is never a public refusal or a storage failure. */
+export class RetryMiss extends Schema.TaggedError<RetryMiss>()("RetryMiss", {}) {}
+
+type ResultOf = (statement: Statement) => D1Result;
 
 const decision = (test: Expression, data: Expression): Expression => ({
   sql: `SELECT ${data.sql} AS data WHERE ${test.sql}`,
   bindings: [...data.bindings, ...test.bindings],
 });
 
+function compile(guard: Admission, evidence: Expression) {
+  const always = { sql: "1", bindings: [] };
+
+  switch (guard.kind) {
+    case "changed":
+      return { statements: [guard.statement], proof: decision(affected, evidence) };
+    case "predicate":
+      return { statements: guard.statements, proof: decision(guard.test, evidence) };
+    case "atomic":
+      return { statements: guard.statements, proof: decision(always, evidence) };
+    case "mixed":
+      return {
+        statements: [],
+        proof: decision(always, {
+          sql: `json_set(${evidence.sql},'$.misses',json_array())`,
+          bindings: evidence.bindings,
+        }),
+      };
+  }
+}
+
 /** Bind one immutable observation. The returned row is also the receipt; no row means no success audit. */
-export const execute = Effect.fn("storage.execute")(function* <T extends object>(
-  db: D1Database,
-  target: Readonly<T>,
-  build: (target: Readonly<T>) => WritePlan,
-) {
+export const execute = Effect.fn("storage.execute")(function* <
+  T extends object,
+  E extends HouseholdError | RetryMiss,
+>(db: Storage, target: Readonly<T>, build: (target: Readonly<T>) => WritePlan<E>) {
   const plan = build(target);
   const publish = plan.replay === "ticket" ? yield* Publication : undefined;
   const guard = plan.admission;
-  const proof = decision(guard.kind === "changed" ? affected : guard.test, plan.evidence);
+  const items = guard.kind === "mixed" ? guard.items.map((item) => recordMiss(db, publish, item)) : [];
+  const { statements, proof } = compile(guard, plan.evidence);
 
   const [answer, ...audit] = publish
     ? publish.prepare(proof)
     : [db.prepare(proof.sql).bind(...proof.bindings)];
 
   const batch = [
-    ...(plan.before ?? []),
-    ...(guard.kind === "changed" ? [guard.statement] : []),
+    ...statements,
     answer,
     ...audit,
+    ...items.flatMap((item) => item.statements),
+    ...(plan.replay === "local" && plan.onChange ? [plan.onChange(affected.sql)] : []),
     ...(plan.after ?? []),
   ];
 
   publish?.settle("unresolved");
-  const results = yield* database(() => db.batch(batch));
-  const result: ResultOf = (statement) => results[batch.indexOf(statement)];
+  const { result } = yield* database(() => transact(db, batch));
   const row = result(answer).results[0];
 
   if (!row) {
-    publish?.settle("refused");
+    const failure = plan.miss(result);
+    publish?.settle(failure._tag === "RetryMiss" ? "miss" : "refused");
 
-    return yield* plan.miss(result);
+    return yield* Effect.fail(failure);
   }
 
   publish?.settle("committed");
@@ -328,33 +450,72 @@ export const execute = Effect.fn("storage.execute")(function* <T extends object>
     Schema.Struct({ data: Schema.fromJsonString(Schema.Record(Schema.String, Schema.Json)) }),
   )(row);
 
+  if (guard.kind === "mixed") {
+    const conflicts = yield* decodeStored(
+      Schema.Array(Schema.Struct({ miss: Schema.fromJsonString(Schema.Json) })),
+    )(items.flatMap((item) => result(item.miss).results));
+
+    return { data: { ...data, misses: conflicts.map((row) => row.miss) }, result };
+  }
+
   return { data, result };
 });
 
-/** Publish legacy snapshot batches through the same ticket fence. */
-export const commit = Effect.fn("storage.commit")(function* (
-  db: D1Database,
-  writes: D1PreparedStatement[],
-  outcome: Outcome = {},
-  following: D1PreparedStatement[] = [],
+async function transact(db: Storage, statements: readonly Statement[]) {
+  const results = await db[raw].batch(statements.map((statement) => statement[raw]));
+  const rows = new Map(statements.map((statement, i) => [statement, results[i]] as const));
+
+  const result: ResultOf = (statement) => {
+    const row = rows.get(statement);
+
+    if (!row) throw new Error("Statement not in this transaction");
+
+    return row;
+  };
+
+  return { result, [batchResults]: results };
+}
+
+// A maintenance policy cannot be used to bypass a household admission or publish a different operation.
+const destinations = {
+  cache: ["ingredient_match_cache"],
+  delivery: ["event_outbox", "cooking_event_outbox", "event_subscriptions"],
+  subscription: ["event_subscriptions", "event_outbox", "cooking_event_outbox"],
+  claim: ["mcp_idempotency", "marcus_actions", "marcus_action_arguments"],
+  intake: ["feedback"],
+};
+
+/** Bookkeeping operations return their own changed rows and never inherit ticket publication. */
+export async function bookkeeping(
+  db: Storage,
+  plan: {
+    readonly replay: keyof typeof destinations;
+    readonly statement: Statement | ReturnType<typeof chain>;
+    readonly before?: readonly Statement[];
+    readonly onChange?: (when: string) => Statement;
+    readonly after?: readonly Statement[];
+  },
 ) {
-  const publish = yield* Publication;
+  const write = plan.statement instanceof Statement ? chain(plan.statement) : plan.statement;
 
-  if (!publish) return yield* database(() => db.batch([...writes, ...following]));
+  const batch = [
+    ...(plan.before ?? []),
+    ...write.statements,
+    ...(plan.onChange ? [plan.onChange(affected.sql)] : []),
+    ...(plan.after ?? []),
+  ];
 
-  const receipt = publish.prepare({
-    sql: `SELECT ${outcome.data ?? acknowledged.sql} AS data WHERE ${outcome.when ?? affected.sql}`,
-    bindings: outcome.bindings ?? [],
-  });
+  for (const statement of batch) {
+    const mutation = /^\s*(?:INSERT INTO|UPDATE|DELETE FROM)\s+(\w+)\b[^;]*$/i.exec(statement.sql);
 
-  const snapshots = outcome.snapshots?.(publish.receipt) ?? [];
-  publish.settle("unresolved");
-  const results = yield* database(() => db.batch([...writes, ...receipt, ...snapshots, ...following]));
-  const [claim] = results.splice(writes.length, receipt.length);
-  publish.settle(claim.meta.changes ? "committed" : "refused");
+    if (!mutation) statement[select]();
+    else if (!destinations[plan.replay].includes(mutation[1])) throw new Error("Wrong bookkeeping policy");
+  }
 
-  return results;
-});
+  const transaction = await transact(db, batch);
+
+  return { ...transaction.result(write.last), ...transaction };
+}
 
 /** Builds a decoder for stored values; a mismatch fails with StoredDataError, kept apart from database I/O failures. */
 export const decodeStored = <S extends Schema.Constraint>(

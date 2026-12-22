@@ -1,6 +1,8 @@
 import { beforeAll, beforeEach, afterAll, expect, it } from "vitest";
 import { convertV4MiniflareOptions, type V4WorkerdStructuredLog } from "miniflare";
 import { TestWorker as Miniflare, type JsonBody } from "./fixtures/test-worker";
+import { snapshotTables, writeRace } from "./fixtures/write-race";
+import { recipeMcp } from "../src/mcp";
 import { rolldown } from "rolldown";
 import { readFile, readdir } from "node:fs/promises";
 import { Schema } from "effect";
@@ -200,7 +202,7 @@ async function sendAtCurrentRevision(
 
 const state = async () => Schema.decodeUnknownSync(HouseholdSchema)(await (await send("household")).json());
 
-function mcpRequest(name: string, args: JsonBody, cancel = false, background = false, key?: string) {
+function mcpInput(name: string, args: JsonBody, cancel = false, background = false, key?: string) {
   const headers = new Headers({
     "Content-Type": "application/json",
     Accept: "application/json, text/event-stream",
@@ -215,7 +217,7 @@ function mcpRequest(name: string, args: JsonBody, cancel = false, background = f
 
   if (key) headers.set("Idempotency-Key", key);
 
-  return worker.dispatchFetch("http://localhost/mcp", {
+  return {
     method: "POST",
     headers: Object.fromEntries(headers),
     body: JSON.stringify({
@@ -232,7 +234,11 @@ function mcpRequest(name: string, args: JsonBody, cancel = false, background = f
         },
       },
     }),
-  });
+  };
+}
+
+function mcpRequest(...args: Parameters<typeof mcpInput>) {
+  return worker.dispatchFetch("http://localhost/mcp", mcpInput(...args));
 }
 
 const match = async () => {
@@ -1260,13 +1266,101 @@ async function matchWithReplay(key: string) {
   )(first).result.structuredContent.report;
 }
 
+it.each(["late", "lost"] as const)("freezes mixed matching at the D1 boundary: %s", async (answer) => {
+  const db = await worker.getD1Database("DB");
+  const other = { ...recipe, id: "second", title: "Another salad" };
+  expect((await send("recipes", "PUT", { ...other, expectedRevision: null })).status).toBe(200);
+  // Warm the actual inference cache, then repeat the original proposal without a model call.
+  expect(await match()).toMatchObject({ matched: 2 });
+  await db.prepare("UPDATE recipes SET ingredients=?").bind(JSON.stringify(recipe.ingredients)).run();
+  const ticketId = crypto.randomUUID();
+  const message = { ticketId, messageId: crypto.randomUUID(), authorId: "member", authorName: "Member" };
+  await db
+    .prepare(
+      "INSERT INTO marcus_tickets(id,title,opened_by,opened_by_name) VALUES(?,'Match','member','Member')",
+    )
+    .bind(ticketId)
+    .run();
+  const snapshot = snapshotTables(db, "recipes", "marcus_actions", "mcp_idempotency", "event_outbox");
+  const [, audits, receipts] = await snapshot();
+  let calls = 0;
+
+  const ai = {
+    run: () => {
+      calls++;
+      throw new Error("Unexpected cache miss");
+    },
+  };
+
+  const first = await writeRace(db, {
+    table: "recipes",
+    answer,
+    snapshot,
+    request: new Request("http://localhost/mcp", mcpInput("match_groceries", {}, false, false, ticketId)),
+    async send(connection, input) {
+      const response = await recipeMcp(
+        connection,
+        ai,
+        undefined,
+        undefined,
+        undefined,
+        {},
+        {
+          household: true,
+          ticket: { principal: "support", message },
+        },
+      ).fetch(input);
+
+      return response.json();
+    },
+    async before() {
+      const change = await db
+        .prepare("UPDATE recipes SET title='Changed' WHERE id=? RETURNING id")
+        .bind(recipe.id)
+        .all();
+
+      expect(change.results).toEqual([{ id: recipe.id }]);
+    },
+    async committed() {
+      const [rows, actions, keys, outbox] = await snapshot();
+      expect(rows[0]).toMatchObject({ title: "Changed", ingredients: JSON.stringify(recipe.ingredients) });
+      expect(rows[1].ingredients).toContain('"groceryItemId":"white"');
+      expect(actions).toHaveLength(audits.length + 1);
+      expect(keys).toHaveLength(receipts.length + 1);
+      expect(outbox).toHaveLength(0);
+    },
+    async later() {
+      await db.prepare("UPDATE recipes SET title=? WHERE id=?").bind(recipe.title, recipe.id).run();
+      await db.prepare("DELETE FROM recipes WHERE id=?").bind(other.id).run();
+    },
+  });
+
+  expect(calls).toBe(0);
+  expect(first).toMatchObject({ result: { structuredContent: { report: { matched: 1, conflicts: 1 } } } });
+});
+
 it("replays Marcus's committed matching conflicts without rerunning inference", async () => {
   const db = await worker.getD1Database("DB");
   beforeSelect = async () => {
     await db.prepare("UPDATE recipes SET title='Changed' WHERE id=?").bind(recipe.id).run();
   };
 
-  expect(await matchWithReplay("match")).toMatchObject({ matched: 0, conflicts: 1 });
+  const report = await matchWithReplay("match");
+  expect(report).toMatchObject({ matched: 0, conflicts: 1 });
+
+  // Earlier Workers stored adjusted counts with no per-recipe misses. Replay those exact counts once.
+  const saved = await db
+    .prepare(
+      "UPDATE mcp_idempotency SET result=json_set(result,'$.data',json(?)) WHERE key='match' RETURNING key",
+    )
+    .bind(JSON.stringify({ ok: true, report }))
+    .all();
+
+  expect(saved.results).toEqual([{ key: "match" }]);
+  const attempts = calls;
+  const replay = await mcpRequest("match_groceries", {}, false, false, "match");
+  expect(await replay.json()).toMatchObject({ result: { structuredContent: { ok: true, report } } });
+  expect(calls).toBe(attempts);
   expect((await state()).recipes[0].ingredients).toEqual(recipe.ingredients);
 });
 

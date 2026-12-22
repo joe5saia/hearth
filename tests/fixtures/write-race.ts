@@ -1,4 +1,18 @@
 import { expect } from "vitest";
+import { Schema } from "effect";
+
+const rows = Schema.decodeUnknownSync(Schema.Array(Schema.Record(Schema.String, Schema.Json)));
+
+/** Compare the entire affected neighborhood, including tokens and durable effects, in one snapshot. */
+export function snapshotTables(db: D1Database, ...tables: string[]) {
+  return async () => {
+    const snapshot = await db.batch(
+      tables.map((table) => db.prepare(`SELECT * FROM ${table} ORDER BY rowid`)),
+    );
+
+    return snapshot.map((result) => rows(result.results));
+  };
+}
 
 /** Intercept the batch that actually contains the target mutation, not an earlier read or key lookup. */
 export function interceptWrite(
@@ -62,6 +76,8 @@ export async function writeRace<A, State>(
     later: () => Promise<void>;
     snapshot: () => Promise<State>;
     answer: "refused" | "late" | "lost";
+    /** Unkeyed requests recheck the original observation; identity-only requests return current state. */
+    replay?: (answer: A) => void;
   },
 ) {
   const { url, method, headers } = test.request;
@@ -106,7 +122,10 @@ export async function writeRace<A, State>(
 
   if (test.answer === "refused") await advance();
   expect(await test.snapshot()).toEqual(state);
-  expect(await run(db)).toEqual(first);
+  const replay = await run(db);
+
+  if (test.replay) test.replay(replay);
+  else expect(replay).toEqual(first);
   expect(await test.snapshot()).toEqual(state);
 
   return first;

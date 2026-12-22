@@ -1,3 +1,4 @@
+import type { Storage, Statement } from "./storage";
 import { Effect, Schema } from "effect";
 import {
   adjustDay,
@@ -25,7 +26,8 @@ import {
 import { DateSchema, type CalendarDate } from "./domain";
 import {
   Conflict,
-  commit,
+  execute,
+  RetryMiss,
   database,
   decodeStored,
   NotFound,
@@ -141,7 +143,7 @@ const decodeSeen = decodeStored(Schema.Array(Schema.Struct({ requestKey: Schema.
  * Keeps the request ID of a write that found its goal already true. It changed nothing and has no event, but
  * its ID is spent all the same: a resend is answered again, and another change under that ID is refused.
  */
-const settleStatement = (db: D1Database, day: CookingDay, request: Sent, now: number) =>
+const settleStatement = (db: Storage, day: CookingDay, request: Sent, now: number) =>
   db
     .prepare(
       `INSERT OR IGNORE INTO cooking_settled_requests(request_id,request_key,day_id,settled_at)
@@ -172,10 +174,10 @@ type Change = {
  * revision are conditional on that event, so they commit together or not at all.
  */
 function changeStatements(
-  db: D1Database,
+  db: Storage,
   change: Change,
   guard: { readonly sql: string; readonly binds: readonly (string | number | null)[] },
-  effects: (freshSql: string, eventId: string) => readonly D1PreparedStatement[],
+  effects: (freshSql: string, eventId: string) => readonly Statement[],
 ) {
   const set = Object.entries(change.day ?? {});
 
@@ -236,7 +238,7 @@ function changeStatements(
  * leaves nothing to end.
  */
 export const expireCookingTimers = Effect.fn("cooking.expireTimers")(function* (
-  db: D1Database,
+  db: Storage,
   now = Date.now(),
 ) {
   const due = yield* database(() =>
@@ -251,35 +253,46 @@ export const expireCookingTimers = Effect.fn("cooking.expireTimers")(function* (
 
   if (!due.length) return 0;
 
-  const changes = due.map((timer) =>
-    changeStatements(
-      db,
-      {
-        dayId: timer.dayId,
-        eventId: `evt_${token()}`,
-        request: null,
-        type: "timer.ended",
-        taskId: timer.taskId,
-        timerId: timer.id,
-        timerVersion: timer.version,
-        endsAt: timer.endsAt,
-        occurredAt: timer.endsAt,
-      },
-      {
-        sql: "EXISTS (SELECT 1 FROM cooking_timers WHERE id=? AND version=? AND status='running' AND ends_at <= ?)",
-        binds: [timer.id, timer.version, now],
-      },
-      (freshSql, id) => [
-        db.prepare(`UPDATE cooking_timers SET status='ended' WHERE id=? AND ${freshSql}`).bind(timer.id, id),
-      ],
-    ),
-  );
+  const targets = due.map((timer) => ({ ...timer, eventId: `evt_${token()}` }));
 
-  const results = yield* database(() => db.batch(changes.flat()));
+  const { data } = yield* execute(db, { targets, now }, ({ targets, now }) => ({
+    replay: "identity",
+    admission: {
+      kind: "atomic",
+      statements: targets.flatMap((timer) =>
+        changeStatements(
+          db,
+          {
+            dayId: timer.dayId,
+            eventId: timer.eventId,
+            request: null,
+            type: "timer.ended",
+            taskId: timer.taskId,
+            timerId: timer.id,
+            timerVersion: timer.version,
+            endsAt: timer.endsAt,
+            occurredAt: timer.endsAt,
+          },
+          {
+            sql: "EXISTS (SELECT 1 FROM cooking_timers WHERE id=? AND version=? AND status='running' AND ends_at <= ?)",
+            binds: [timer.id, timer.version, now],
+          },
+          (freshSql, id) => [
+            db
+              .prepare(`UPDATE cooking_timers SET status='ended' WHERE id=? AND ${freshSql}`)
+              .bind(timer.id, id),
+          ],
+        ),
+      ),
+    },
+    evidence: {
+      sql: `(SELECT json_object('ended',count(*)) FROM cooking_events WHERE id IN (SELECT value FROM json_each(?)))`,
+      bindings: [JSON.stringify(targets.map((timer) => timer.eventId))],
+    },
+    miss: () => new StoredDataError({ cause: new Error("Missing expiry count") }),
+  }));
 
-  // Each change's first statement is its event, written only if the timer was still due inside the batch.
-  return changes.filter((_, index) => (results[changes.slice(0, index).flat().length]?.meta.changes ?? 0) > 0)
-    .length;
+  return yield* decodeStored(Schema.Int)(data.ended);
 });
 
 const reused = () =>
@@ -307,13 +320,12 @@ const mealsSql = `SELECT id,date,revision FROM meals WHERE date=? OR id IN (
 const seenSql = `SELECT request_key AS requestKey FROM cooking_events WHERE request_id=?
            UNION ALL SELECT request_key FROM cooking_settled_requests WHERE request_id=?`;
 
-/** Reads one day, optionally settling a write in the same snapshot as its event and outbox. */
+/** Reads one coherent day and checks whether a request already has a durable result. */
 const read = Effect.fn("cooking.read")(function* (
-  db: D1Database,
+  db: Storage,
   date: CalendarDate,
   request?: Sent,
   asOfTime?: number,
-  writes?: D1PreparedStatement[],
 ) {
   const reads = [
     db.prepare(daySql).bind(date),
@@ -323,23 +335,7 @@ const read = Effect.fn("cooking.read")(function* (
     db.prepare(seenSql).bind(request?.id ?? null, request?.id ?? null),
   ];
 
-  const [dayRows, taskRows, timerRows, mealRows, seen] =
-    writes && request
-      ? (yield* commit(
-          db,
-          writes,
-          {
-            when: `EXISTS (SELECT 1 FROM (${seenSql}) WHERE requestKey=?)`,
-            data: `json_object(
-          'row',(SELECT json_object('id',id,'date',date,'timeZone',timeZone,'revision',revision,'sequence',sequence,'groups',groups,'dishes',dishes) FROM (${daySql})),
-          'tasks',(SELECT json_group_array(json_object('plan',plan,'doneAt',doneAt,'timedOutAt',timedOutAt)) FROM (${tasksSql})),
-          'timers',(SELECT json_group_array(json_object('id',id,'taskId',taskId,'version',version,'startedAt',startedAt,'endsAt',endsAt,'status',status)) FROM (${timersSql})),
-          'meals',(SELECT json_group_array(json_object('id',id,'date',date,'revision',revision)) FROM (${mealsSql})))`,
-            bindings: [date, date, date, date, date, request.id, request.id, request.key],
-          },
-          reads,
-        )).slice(writes.length)
-      : yield* database(() => db.batch(reads));
+  const [dayRows, taskRows, timerRows, mealRows, seen] = yield* database(() => db.read(reads));
 
   const row = yield* decodeDayRow(dayRows.results[0] ?? null);
   const meals = yield* decodeMealRows(mealRows.results);
@@ -414,7 +410,7 @@ export const replayCooking = Effect.fn("cooking.replay")(function* (
  * Reads the shared cooking day for a date as it is saved, or null before anyone has set one up. It writes
  * nothing: a caller that wants timers past their deadline ended runs `expireCookingTimers` first.
  */
-export const getCookingDay = Effect.fn("cooking.getDay")(function* (db: D1Database, date: CalendarDate) {
+export const getCookingDay = Effect.fn("cooking.getDay")(function* (db: Storage, date: CalendarDate) {
   return (yield* read(db, date)).agenda?.day ?? null;
 });
 
@@ -462,7 +458,7 @@ const assumptionsOf = (timeZone: string, tasks: readonly { kind: string; minutes
  * and returns the schedule Hearth would store with the revisions it was computed from.
  */
 export const proposeCookingDay = Effect.fn("cooking.propose")(function* (
-  db: D1Database,
+  db: Storage,
   date: CalendarDate,
   input:
     | { readonly draft: CookingDayDraft; readonly adjustments?: undefined }
@@ -552,14 +548,38 @@ export const proposeCookingDay = Effect.fn("cooking.propose")(function* (
 });
 
 const settled = Effect.fn("cooking.settled")(function* (
-  db: D1Database,
+  db: Storage,
   date: CalendarDate,
   request: Sent,
-  writes: D1PreparedStatement[],
+  writes: Statement[],
 ) {
-  const after = yield* read(db, date, request, undefined, writes);
+  const outcome = yield* execute(db, { date, request, writes }, ({ date, request, writes }) => {
+    const seen = db.prepare(seenSql).bind(request.id, request.id);
 
-  return after.replayed ? after.agenda?.day : undefined;
+    return {
+      replay: "ticket",
+      admission: {
+        kind: "predicate",
+        statements: writes,
+        test: {
+          sql: `EXISTS (SELECT 1 FROM (${seenSql}) WHERE requestKey=?)`,
+          bindings: [request.id, request.id, request.key],
+        },
+      },
+      evidence: {
+        sql: `json_object(
+          'row',(SELECT json_object('id',id,'date',date,'timeZone',timeZone,'revision',revision,'sequence',sequence,'groups',groups,'dishes',dishes) FROM (${daySql})),
+          'tasks',(SELECT json_group_array(json_object('plan',plan,'doneAt',doneAt,'timedOutAt',timedOutAt)) FROM (${tasksSql})),
+          'timers',(SELECT json_group_array(json_object('id',id,'taskId',taskId,'version',version,'startedAt',startedAt,'endsAt',endsAt,'status',status)) FROM (${timersSql})),
+          'meals',(SELECT json_group_array(json_object('id',id,'date',date,'revision',revision)) FROM (${mealsSql})))`,
+        bindings: [date, date, date, date, date],
+      },
+      after: [seen],
+      miss: (result) => (result(seen).results.length ? reused() : new RetryMiss()),
+    };
+  }).pipe(Effect.catchTag("RetryMiss", () => Effect.succeed(undefined)));
+
+  return outcome ? (yield* replayCooking(outcome.data)).day : undefined;
 });
 
 /**
@@ -568,7 +588,7 @@ const settled = Effect.fn("cooking.settled")(function* (
  * at the revisions the draft was made from, and a repeated `requestId` applies once.
  */
 export const applyCookingDay = Effect.fn("cooking.apply")(function* (
-  db: D1Database,
+  db: Storage,
   date: CalendarDate,
   input: {
     readonly requestId: string;
@@ -671,7 +691,7 @@ export const applyCookingDay = Effect.fn("cooking.apply")(function* (
  * the reason when a move would shorten a step or cannot be met; applies once per `requestId`.
  */
 export const adjustCookingDay = Effect.fn("cooking.adjust")(function* (
-  db: D1Database,
+  db: Storage,
   date: CalendarDate,
   input: {
     readonly requestId: string;
@@ -718,7 +738,7 @@ export const adjustCookingDay = Effect.fn("cooking.adjust")(function* (
 });
 
 function adjustStatements(
-  db: D1Database,
+  db: Storage,
   day: CookingDay,
   next: CookingDay,
   changed: readonly string[],
@@ -768,7 +788,7 @@ const dishDrafts = (day: CookingDay) => day.dishes.map(({ status: _status, ...di
  * already true (a checked step checked again, a second start on a running timer) changes nothing.
  */
 export const updateCookingTask = Effect.fn("cooking.updateTask")(function* (
-  db: D1Database,
+  db: Storage,
   date: CalendarDate,
   taskId: string,
   input: typeof CookingTaskRequestSchema.Type & { readonly actor?: string | undefined },
@@ -810,7 +830,7 @@ export const updateCookingTask = Effect.fn("cooking.updateTask")(function* (
     // Delays and no-ops guard the whole revision. Field-scoped actions check the dish at commit.
     const target = `SELECT 1 FROM cooking_tasks WHERE day_id=d.id AND id=? AND json_extract(plan,'$.mealId')=?`;
 
-    let statements: readonly D1PreparedStatement[];
+    let statements: readonly Statement[];
 
     if (
       (action.type === "complete" && task.done) ||
@@ -956,7 +976,7 @@ export const updateCookingTask = Effect.fn("cooking.updateTask")(function* (
  * It writes nothing; a timer past its deadline reads as ended whether or not that was recorded yet.
  */
 export const describeCookingDay = Effect.fn("cooking.describe")(function* (
-  db: D1Database,
+  db: Storage,
   date: CalendarDate,
   now = Date.now(),
 ) {

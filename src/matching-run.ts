@@ -1,6 +1,7 @@
+import type { Storage } from "./storage";
 import { Effect, Schema } from "effect";
 import { MatchReportSchema, RecipeId, type Recipe } from "./domain";
-import { commit, database, decodeStored, Publication, StoredDataError } from "./storage";
+import { execute, database, decodeStored, Publication, StoredDataError } from "./storage";
 import { background, record } from "./observability";
 import { decodeRecipes } from "./recipes";
 import { decodeGroceries } from "./groceries";
@@ -19,7 +20,27 @@ const StoredRecipeContext = Schema.Struct({
 
 const decodeStoredContexts = decodeStored(Schema.Array(StoredRecipeContext));
 
-const decodeMatchedIds = decodeStored(Schema.Array(Schema.Struct({ id: RecipeId })));
+const decodeReport = decodeStored(
+  Schema.Struct({
+    report: MatchReportSchema,
+    misses: Schema.optional(Schema.Array(Schema.Struct({ links: Schema.Int, edits: Schema.Int }))),
+  }),
+);
+
+/** Older receipts already adjusted the report. New ones retain each skipped recipe's contribution. */
+export const matchingReceipt = Effect.fn("matching.receipt")(function* (
+  data: Readonly<Record<string, Schema.Json>>,
+) {
+  const { report, misses = [] } = yield* decodeReport(data);
+  const saved = { ...report };
+
+  for (const { links, edits } of misses) {
+    saved.matched -= links;
+    saved.conflicts += edits;
+  }
+
+  return { ok: true as const, report: saved };
+});
 
 const decodeGroceryRevision = decodeStored(Schema.Struct({ version: Schema.Number }));
 
@@ -33,8 +54,8 @@ export class AiUnavailable extends Schema.TaggedError<AiUnavailable>()("AiUnavai
  * Missing bindings or an empty scope are a no-op; matching failures never reject a successful save.
  */
 export const matchNewRecipes = (
-  db: D1Database,
-  ai: Ai | undefined,
+  db: Storage,
+  ai: Pick<Ai, "run"> | undefined,
   ctx: ExecutionContext | undefined,
   recipeIds: readonly string[],
 ) =>
@@ -52,8 +73,8 @@ export const matchNewRecipes = (
  * Storage failures do not prove that writes failed to commit and are never retried here.
  */
 export const matchGroceries = Effect.fn("matching.run")(function* (
-  db: D1Database,
-  ai?: Ai,
+  db: Storage,
+  ai?: Pick<Ai, "run">,
   ray?: string | null,
   recipeIds?: readonly string[],
   draft?: Recipe,
@@ -94,7 +115,7 @@ export const matchGroceries = Effect.fn("matching.run")(function* (
 
   const counts = yield* Effect.gen(function* () {
     const snapshot = yield* database(() =>
-      db.batch([
+      db.read([
         db.prepare("SELECT * FROM recipes"),
         db.prepare("SELECT * FROM groceries ORDER BY name,id"),
         db.prepare("SELECT version FROM grocery_revision WHERE id=1"),
@@ -184,8 +205,7 @@ export const matchGroceries = Effect.fn("matching.run")(function* (
         .prepare(
           `UPDATE recipes SET ingredients=?
            WHERE id=? AND ingredients=? AND title=? AND description=? AND category=? AND instructions=?
-             AND (SELECT version FROM grocery_revision WHERE id=1)=?
-           RETURNING id`,
+             AND (SELECT version FROM grocery_revision WHERE id=1)=?`,
         )
         .bind(
           JSON.stringify(proposed.ingredients),
@@ -198,52 +218,22 @@ export const matchGroceries = Effect.fn("matching.run")(function* (
           revision,
         );
 
-    if (publish) {
-      // Freeze timing at submission; each guarded miss adjusts the report in the same batch.
-      result.report.totalMs = performance.now() - started;
+    const report = { ...result.report, totalMs: performance.now() - started };
 
-      const saved = yield* commit(db, [], {
-        when: "1",
-        data: "?",
-        bindings: [JSON.stringify({ ok: true, report: result.report })],
-        snapshots: (receipt) => [
-          ...changed.flatMap((change) => [
-            update(change),
-            db
-              .prepare(`UPDATE mcp_idempotency SET result=json_set(result,
-            '$.data.report.matched',json_extract(result,'$.data.report.matched')-?,
-            '$.data.report.conflicts',json_extract(result,'$.data.report.conflicts')+?)
-            WHERE changes()=0 AND json_extract(result,'$.receipt')=?`)
-              .bind(change.links, change.edits, receipt),
-          ]),
-          db
-            .prepare(
-              `SELECT json_extract(result,'$.data.report') AS report FROM mcp_idempotency WHERE json_extract(result,'$.receipt')=?`,
-            )
-            .bind(receipt),
-        ],
-      });
+    const { data } = yield* execute(db, { changed, report }, ({ changed, report }) => ({
+      replay: "ticket",
+      admission: {
+        kind: "mixed",
+        items: changed.map((change) => ({
+          statement: update(change),
+          conflict: { links: change.links, edits: change.edits },
+        })),
+      },
+      evidence: { sql: "?", bindings: [JSON.stringify({ ok: true, report })] },
+      miss: () => new StoredDataError({ cause: new Error("Missing matching report") }),
+    }));
 
-      const row = yield* decodeStored(Schema.Struct({ report: Schema.fromJsonString(MatchReportSchema) }))(
-        saved[saved.length - 1].results[0],
-      );
-
-      return row.report;
-    }
-
-    const writes = yield* database(() => db.batch(changed.map(update)));
-
-    const saved = yield* decodeMatchedIds(writes.flatMap((write) => write.results));
-    const savedIds = new Set(saved.map(({ id }) => id));
-
-    for (const { original, links, edits } of changed) {
-      if (!savedIds.has(original.id)) {
-        result.report.matched -= links;
-        result.report.conflicts += edits;
-      }
-    }
-
-    return result.report;
+    return (yield* matchingReceipt(data)).report;
   }).pipe(
     Effect.tapError((error) =>
       record("matching_failure", { reason: matchingFailureReason(error), outcome: "error" }, error),

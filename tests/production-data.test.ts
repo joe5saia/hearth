@@ -10,6 +10,7 @@ import { z } from "zod";
 import { HouseholdSchema } from "../src/domain";
 import { recipeMcp } from "../src/mcp";
 import { writeTicketMessage } from "../src/tickets";
+import { Storage } from "../src/storage";
 import { seedSql } from "../tools/production-data";
 
 let deliveryScript: string;
@@ -174,7 +175,7 @@ it.each(["new seed", "existing copy", "withdrawn destinations"])(
 
       const { ticket: detail } = await Effect.runPromise(
         writeTicketMessage(
-          db,
+          new Storage(db),
           { id: "a", name: "Alex" },
           {
             kind: "reply",

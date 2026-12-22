@@ -1,3 +1,4 @@
+import type { Storage, Statement } from "./storage";
 import { Array, Effect, Schema } from "effect";
 import {
   HouseholdSchema,
@@ -114,7 +115,7 @@ const decodeMealVersion = decodeStored(
 );
 
 function mealStatement(
-  db: D1Database,
+  db: Storage,
   { id, date, slot, scale, note }: Omit<Meal, "recipeId" | "recipe">,
   change: MealRecipeChange,
   revision: string | null,
@@ -143,10 +144,10 @@ function mealStatement(
 }
 
 /** Loads and decodes a single transaction snapshot, retaining each collection's SQL ordering. */
-export const getHousehold = Effect.fn("household.load")(function* (db: D1Database) {
+export const getHousehold = Effect.fn("household.load")(function* (db: Storage) {
   // One batch keeps all eight reads in the same transaction snapshot.
   const snapshot = yield* database(() =>
-    db.batch([
+    db.read([
       db.prepare("SELECT * FROM recipes ORDER BY title"),
       // Recipe writes upsert in place, so rowid order is addition order; data imports copy rows in rowid order.
       db.prepare("SELECT id FROM recipes ORDER BY rowid"),
@@ -187,7 +188,7 @@ export const getHousehold = Effect.fn("household.load")(function* (db: D1Databas
 });
 
 /** Every dated list by date then ID, with how many groceries it holds and how many are picked up. */
-export const listShoppingLists = Effect.fn("household.listShoppingLists")(function* (db: D1Database) {
+export const listShoppingLists = Effect.fn("household.listShoppingLists")(function* (db: Storage) {
   const data = yield* getHousehold(db);
 
   return [...data.shoppingLists]
@@ -204,7 +205,7 @@ export const listShoppingLists = Effect.fn("household.listShoppingLists")(functi
 });
 
 /** Lists decoded collections by name then ID, including legacy collection IDs. */
-export const listCollections = Effect.fn("household.listCollections")(function* (db: D1Database) {
+export const listCollections = Effect.fn("household.listCollections")(function* (db: Storage) {
   const rows = yield* database(() => db.prepare("SELECT * FROM collections ORDER BY name,id").all());
 
   const collections = yield* decodeCollections(rows.results);
@@ -214,7 +215,7 @@ export const listCollections = Effect.fn("household.listCollections")(function* 
 
 /** Upserts a trimmed collection name, enforcing new-write ID and unique-name constraints. */
 export const saveCollection = Effect.fn("household.saveCollection")(function* (
-  db: D1Database,
+  db: Storage,
   input: Collection,
   revision: string | null,
 ) {
@@ -245,12 +246,12 @@ export const saveCollection = Effect.fn("household.saveCollection")(function* (
 });
 
 /** Deletes a collection; database triggers leave its recipes uncollected. */
-export const deleteCollection = (db: D1Database, id: string, expectedRevision: string | null) =>
+export const deleteCollection = (db: Storage, id: string, expectedRevision: string | null) =>
   deleteVersion(db, "collections", id, expectedRevision);
 
 /** Atomically captures/preserves a meal's independent recipe; explicit edits never update its source. */
 export const saveMeal = Effect.fn("household.saveMeal")(function* (
-  db: D1Database,
+  db: Storage,
   meal: Meal,
   revision: string | null,
 ) {
@@ -281,7 +282,7 @@ export const saveMeal = Effect.fn("household.saveMeal")(function* (
   }
 
   let prepared = change;
-  const assets: D1PreparedStatement[] = [];
+  const assets: Statement[] = [];
 
   if (change._tag === "Replace") {
     const photo = yield* preparePhoto(db, change.recipe.photo);
@@ -311,30 +312,33 @@ export const saveMeal = Effect.fn("household.saveMeal")(function* (
 });
 
 /** Deletes only the observed meal version. */
-export const deleteMeal = (db: D1Database, id: string, expectedRevision: string | null) =>
+export const deleteMeal = (db: Storage, id: string, expectedRevision: string | null) =>
   deleteVersion(db, "meals", id, expectedRevision);
 
 /** Compares only the note, preserving concurrent schedule and recipe edits. */
 export const patchMealNote = Effect.fn("household.patchMealNote")(function* (
-  db: D1Database,
+  db: Storage,
   id: string,
   input: { note: string; expectedNote: string },
 ) {
-  const result = yield* database(() =>
-    db
-      .prepare("UPDATE meals SET note=? WHERE id=? AND note=? AND (recipe IS NOT NULL OR ? <> '')")
-      .bind(input.note, id, input.expectedNote, input.note.trim())
-      .run(),
-  );
-
-  if (!result.meta.changes) return yield* staleWrite();
+  yield* execute(db, { id, ...input }, ({ id, note, expectedNote }) => ({
+    replay: "local",
+    admission: {
+      kind: "changed",
+      statement: db
+        .prepare("UPDATE meals SET note=? WHERE id=? AND note=? AND (recipe IS NOT NULL OR ? <> '')")
+        .bind(note, id, expectedNote, note.trim()),
+    },
+    evidence: acknowledged,
+    miss: staleWrite,
+  }));
 
   return ok;
 });
 
 /** Creates or edits a list's date and label; a null expectation is create-only. */
 export const saveShoppingList = Effect.fn("household.saveShoppingList")(function* (
-  db: D1Database,
+  db: Storage,
   input: typeof ShoppingListInputSchema.Type,
   revision: string | null,
 ) {
@@ -358,7 +362,7 @@ export const saveShoppingList = Effect.fn("household.saveShoppingList")(function
 });
 
 /** Deletes the observed list version together with every item on it. */
-export const deleteShoppingList = (db: D1Database, id: string, expectedRevision: string | null) =>
+export const deleteShoppingList = (db: Storage, id: string, expectedRevision: string | null) =>
   deleteVersion(db, "shopping_lists", id, expectedRevision);
 
 const missingList = () =>
@@ -366,11 +370,11 @@ const missingList = () =>
 
 /** Reads one list, its purchases, products and store route in one snapshot. A missing list fails. */
 export const getShoppingListItems = Effect.fn("household.getShoppingListItems")(function* (
-  db: D1Database,
+  db: Storage,
   listId: string,
 ) {
   const [list, rows, groceries, order] = yield* database(() =>
-    db.batch([
+    db.read([
       db.prepare("SELECT id,date,label,revision FROM shopping_lists WHERE id=?").bind(listId),
       db
         .prepare(
@@ -401,7 +405,7 @@ export const getShoppingListItems = Effect.fn("household.getShoppingListItems")(
  * conflict: its count, check and sources stay untouched while other additions can succeed.
  */
 export const addShoppingItems = Effect.fn("household.addShoppingItems")(function* (
-  db: D1Database,
+  db: Storage,
   listId: string,
   input: readonly ShoppingAddition[],
   includeItems = false,
@@ -471,9 +475,9 @@ export const addShoppingItems = Effect.fn("household.addShoppingItems")(function
 
     return {
       replay: "ticket",
-      before: [known, list],
       admission: {
         kind: "predicate",
+        statements: [known, list],
         test: { sql: `(${requested} SELECT ${valid})`, bindings: [...chunks, listId, listId] },
       },
       evidence: {
@@ -566,7 +570,7 @@ export const shoppingReceipt = Effect.fn("household.shoppingReceipt")(function* 
 
 /** Changes checked state or package count for a grocery already on a list; never adds it. */
 export const setShoppingItem = Effect.fn("household.setShoppingItem")(function* (
-  db: D1Database,
+  db: Storage,
   listId: string,
   groceryId: GroceryId,
   input: typeof ShoppingItemPatchSchema.Type,
@@ -615,20 +619,22 @@ export const setShoppingItem = Effect.fn("household.setShoppingItem")(function* 
 
 /** Deletes groceries from one list; groceries already absent are ignored. */
 export const removeShoppingItems = Effect.fn("household.removeShoppingItems")(function* (
-  db: D1Database,
+  db: Storage,
   listId: string,
   groceryIds: readonly GroceryId[],
 ) {
   const { data } = yield* execute(db, { listId, groceryIds }, ({ listId, groceryIds }) => ({
     replay: "ticket",
-    before: [
-      db
-        .prepare(
-          "DELETE FROM shopping_list_items WHERE list_id=? AND grocery_id IN (SELECT value FROM json_each(?))",
-        )
-        .bind(listId, JSON.stringify(groceryIds)),
-    ],
-    admission: { kind: "predicate", test: { sql: "1", bindings: [] } },
+    admission: {
+      kind: "atomic",
+      statements: [
+        db
+          .prepare(
+            "DELETE FROM shopping_list_items WHERE list_id=? AND grocery_id IN (SELECT value FROM json_each(?))",
+          )
+          .bind(listId, JSON.stringify(groceryIds)),
+      ],
+    },
     evidence: { sql: "json_object('removed',changes())", bindings: [] },
     miss: staleWrite,
   }));
@@ -638,7 +644,7 @@ export const removeShoppingItems = Effect.fn("household.removeShoppingItems")(fu
 
 /** Replaces both saved shopping sequences after validating uniqueness and size. */
 export const setShoppingOrder = Effect.fn("household.setShoppingOrder")(function* (
-  db: D1Database,
+  db: Storage,
   input: ShoppingOrder,
   revision: string | null,
 ) {
@@ -668,10 +674,7 @@ export const setShoppingOrder = Effect.fn("household.setShoppingOrder")(function
 });
 
 /** Adds the entire sample week only if the recipe catalog is empty at commit. */
-export const addDemoData = Effect.fn("household.addDemoData")(function* (
-  db: D1Database,
-  today: CalendarDate,
-) {
+export const addDemoData = Effect.fn("household.addDemoData")(function* (db: Storage, today: CalendarDate) {
   yield* validate(DateSchema, today, "Choose a valid sample week.");
   const groceries = yield* getGroceries(db);
 

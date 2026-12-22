@@ -1,10 +1,11 @@
+import type { Storage } from "./storage";
 import { ProtocolError, ProtocolErrorCode, type McpServer } from "@modelcontextprotocol/server";
 import { Effect, Option, Schema } from "effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
 import { cookingEventTypes } from "./cooking-contract";
 import { validDate } from "./domain";
 import { privateHttp, record } from "./observability";
-import { database, decodeStored } from "./storage";
+import { bookkeeping, chain, database, decodeStored, type Statement } from "./storage";
 
 /** Extension identifier advertised on `server/discover` (SEP-3415). */
 export const EVENTS_EXTENSION_ID = "io.modelcontextprotocol/events";
@@ -27,7 +28,7 @@ const COOKING_SUBSCRIPTIONS_PER_DAY = 5;
 
 /** Delivery and subscription settings bound at the MCP Worker's composition root. */
 export type EventsEnv = {
-  DB: D1Database;
+  DB: Storage;
   /** Comma-separated callback URLs that count as verified endpoints; no other URL can subscribe. */
   EVENTS_WEBHOOK_URLS?: string;
   /**
@@ -96,7 +97,7 @@ async function subscriptionId(principal: string, url: string, name: string, args
 const decodeCursor = decodeStored(Schema.Struct({ cursor: Schema.Number }));
 
 /** The safe cursor precedes the oldest pending delivery, or covers the entire message log or cooking day. */
-const cursorQuery = (db: D1Database, id: string, date?: string) =>
+const cursorQuery = (db: Storage, id: string, date?: string) =>
   date === undefined
     ? db
         .prepare(`SELECT COALESCE((SELECT MIN(seq)-1 FROM event_outbox WHERE subscription_id=? AND state='pending'),
@@ -108,7 +109,7 @@ const cursorQuery = (db: D1Database, id: string, date?: string) =>
            (SELECT seq FROM cooking_days WHERE date=?), 0) AS cursor`)
         .bind(id, date);
 
-const watermark = Effect.fn("events.watermark")(function* (db: D1Database, id: string, date?: string) {
+const watermark = Effect.fn("events.watermark")(function* (db: Storage, id: string, date?: string) {
   const row = yield* database(() => cursorQuery(db, id, date).first());
 
   return String((yield* decodeCursor(row)).cursor);
@@ -336,18 +337,20 @@ export function attachEvents(
 
     // The two writes are exclusive: a live renewal spends no slot and ignores the cursor. Only the
     // second write admits new, lapsed or suspended grants and authorizes the immediately following replay.
-    const statements = [
-      db
-        .prepare("SELECT active,last_delivery_at,last_error,failed_since FROM event_subscriptions WHERE id=?")
-        .bind(id),
-      db
-        .prepare(`UPDATE event_subscriptions SET secret=?,expires_at=?,failed_since=NULL
+    const prior = db
+      .prepare("SELECT active,last_delivery_at,last_error,failed_since FROM event_subscriptions WHERE id=?")
+      .bind(id);
+
+    const renew = db
+      .prepare(`UPDATE event_subscriptions SET secret=?,expires_at=?,failed_since=NULL
                   WHERE id=? AND active=1 AND expires_at>?`)
-        .bind(secret, expiresAt, id, now),
+      .bind(secret, expiresAt, id, now);
+
+    const admit = (when: string) =>
       db
         .prepare(
           `INSERT INTO event_subscriptions(id,principal,name,arguments,url,secret,expires_at,active)
-           SELECT ?1,?2,?3,?4,?5,?6,?7,1 WHERE changes()=0 AND (?8 IS NULL OR
+           SELECT ?1,?2,?3,?4,?5,?6,?7,1 WHERE NOT (${when}) AND (?8 IS NULL OR
              (SELECT COUNT(*) FROM event_subscriptions WHERE principal=?2 AND name=?3
               AND json_extract(arguments,'$.date')=?8 AND expires_at>?9 AND id<>?1) < ?10)
            ON CONFLICT(id) DO UPDATE SET secret=excluded.secret, expires_at=excluded.expires_at, active=1,
@@ -364,52 +367,59 @@ export function attachEvents(
           date ?? null,
           now,
           COOKING_SUBSCRIPTIONS_PER_DAY,
-        ),
-    ];
+        );
+
+    let replay: ((when: string) => Statement) | undefined;
 
     if (replayFrom !== undefined && date !== undefined) {
-      statements.push(
+      replay = (when) =>
         db
           .prepare(
             `INSERT INTO cooking_event_outbox(subscription_id,day_id,seq,webhook_id)
              SELECT ?, e.day_id, e.seq, 'msg_' || lower(hex(randomblob(16)))
              FROM cooking_events e JOIN cooking_days d ON d.id=e.day_id
-             WHERE changes()=1 AND d.date=? AND e.seq > ? AND (? IS NULL OR e.occurred_at >= ?)
+             WHERE ${when} AND d.date=? AND e.seq > ? AND (? IS NULL OR e.occurred_at >= ?)
              ${replayConflict}`,
           )
-          .bind(id, date, replayFrom, floor, floor),
-      );
+          .bind(id, date, replayFrom, floor, floor);
     } else if (replayFrom !== undefined) {
       const since = floor === null ? null : new Date(floor).toISOString();
-      statements.push(
+      replay = (when) =>
         db
           .prepare(
             `INSERT INTO event_outbox(subscription_id,seq,webhook_id)
              SELECT ?, seq, 'msg_' || lower(hex(randomblob(16))) FROM marcus_messages
-             WHERE changes()=1 AND seq > ? AND (? IS NULL OR created_at >= ?)
+             WHERE ${when} AND seq > ? AND (? IS NULL OR created_at >= ?)
              ${replayConflict}`,
           )
-          .bind(id, replayFrom, since, since),
-      );
+          .bind(id, replayFrom, since, since);
     }
 
-    statements.push(
-      db
-        .prepare(`UPDATE ${date === undefined ? "event_outbox" : "cooking_event_outbox"} SET next_attempt_at=0
+    const cursorRead = cursorQuery(db, id, date);
+
+    const admitted = await bookkeeping(db, {
+      replay: "subscription",
+      before: [prior],
+      statement: chain(renew, admit),
+      ...(replay && { onChange: replay }),
+      after: [
+        db
+          .prepare(`UPDATE ${date === undefined ? "event_outbox" : "cooking_event_outbox"} SET next_attempt_at=0
         WHERE subscription_id=?1 AND state='pending' AND next_attempt_at<>0
         AND EXISTS (SELECT 1 FROM event_subscriptions WHERE id=?1 AND active=1 AND expires_at>?2)`)
-        .bind(id, now),
-      cursorQuery(db, id, date),
-    );
-    const results = await db.batch(statements);
-    const [before, renewed, admitted] = results;
+          .bind(id, now),
+        cursorRead,
+      ],
+    });
+
+    const renewed = admitted.result(renew);
 
     if (!renewed.meta.changes && !admitted.meta.changes)
       throw invalid(
         `This grant already has ${COOKING_SUBSCRIPTIONS_PER_DAY} subscriptions to that cooking day. Unsubscribe one before adding another.`,
       );
-    const previous = decodeSubscription(before.results[0] ?? null);
-    const { cursor } = await Effect.runPromise(decodeCursor(results.at(-1)?.results[0]));
+    const previous = decodeSubscription(admitted.result(prior).results[0] ?? null);
+    const { cursor } = await Effect.runPromise(decodeCursor(admitted.result(cursorRead).results[0]));
     onChange();
 
     return {
@@ -433,10 +443,10 @@ export function attachEvents(
   server.setRequestHandler("events/unsubscribe", { params: Unsubscribe }, async (params) => {
     const { id } = await key(params.name, params.delivery.url, params.arguments);
 
-    const result = await db
-      .prepare("DELETE FROM event_subscriptions WHERE id=? AND principal=?")
-      .bind(id, principal)
-      .run();
+    const result = await bookkeeping(db, {
+      replay: "subscription",
+      statement: db.prepare("DELETE FROM event_subscriptions WHERE id=? AND principal=?").bind(id, principal),
+    });
 
     if (!result.meta.changes)
       throw new ProtocolError(NotFoundCode, "No matching subscription.", { kind: "subscription" });
@@ -460,14 +470,16 @@ export function forbidEvents(mcp: McpServer) {
  * Nothing is lost: a later subscribe with a cursor replays from the day's own change log.
  */
 export const pruneCookingSubscriptions = Effect.fn("events.pruneCooking")(function* (
-  db: D1Database,
+  db: Storage,
   now = Date.now(),
 ) {
   yield* database(() =>
-    db
-      .prepare("DELETE FROM event_subscriptions WHERE name=? AND expires_at < ?")
-      .bind(COOKING_DAY_CHANGED, now - 7 * DAY)
-      .run(),
+    bookkeeping(db, {
+      replay: "subscription",
+      statement: db
+        .prepare("DELETE FROM event_subscriptions WHERE name=? AND expires_at < ?")
+        .bind(COOKING_DAY_CHANGED, now - 7 * DAY),
+    }),
   );
 });
 
@@ -566,18 +578,20 @@ export const deliverEvents = Effect.fn("events.deliver")(function* (env: EventsE
   /** Leases the due rows of an outbox until a minute after `at`, and returns them. */
   const claim = (table: "event_outbox" | "cooking_event_outbox", at = now) =>
     database(() =>
-      db
-        .prepare(
-          `UPDATE ${table} SET leased_until=?3
+      bookkeeping(db, {
+        replay: "delivery",
+        statement: db
+          .prepare(
+            `UPDATE ${table} SET leased_until=?3
        WHERE rowid IN (
          SELECT o.rowid FROM ${table} o JOIN event_subscriptions s ON s.id=o.subscription_id
          WHERE o.state='pending' AND o.next_attempt_at <= ?1 AND o.leased_until <= ?1
            AND s.active=1 AND s.expires_at > ?1 ${table === "cooking_event_outbox" ? inOrder : ""}
          ORDER BY o.seq LIMIT ?2)
        RETURNING subscription_id, seq, webhook_id, leased_until`,
-        )
-        .bind(at, limit, at + 60_000)
-        .all(),
+          )
+          .bind(at, limit, at + 60_000),
+      }),
     ).pipe(
       Effect.flatMap((rows) => decodeClaims(rows.results)),
       // Nothing was claimed that this run can deliver; rows it did lease are retried once the lease expires.
@@ -641,9 +655,10 @@ export const deliverEvents = Effect.fn("events.deliver")(function* (env: EventsE
     const exhausted = outcome === "retry" && attempts >= backoffMs.length;
 
     // Only the immediately preceding claim settlement can authorize a change to subscription health.
-    const [settled] = yield* database(() =>
-      db.batch([
-        db
+    const settled = yield* database(() =>
+      bookkeeping(db, {
+        replay: "delivery",
+        statement: db
           .prepare(
             `UPDATE ${table} AS o SET state=?, attempts=?, next_attempt_at=?, leased_until=0
                WHERE ${held} AND o.leased_until>?`,
@@ -659,20 +674,21 @@ export const deliverEvents = Effect.fn("events.deliver")(function* (env: EventsE
             ...identity(row),
             Date.now(),
           ),
-        outcome === "delivered"
-          ? db
-              .prepare(
-                "UPDATE event_subscriptions SET last_delivery_at=?, last_error=NULL WHERE id=? AND changes()=1",
-              )
-              .bind(Date.now(), row.subscription_id)
-          : db
-              .prepare(
-                `UPDATE event_subscriptions SET last_error=COALESCE(?, last_error),
+        onChange: (when) =>
+          outcome === "delivered"
+            ? db
+                .prepare(
+                  `UPDATE event_subscriptions SET last_delivery_at=?, last_error=NULL WHERE id=? AND ${when}`,
+                )
+                .bind(Date.now(), row.subscription_id)
+            : db
+                .prepare(
+                  `UPDATE event_subscriptions SET last_error=COALESCE(?, last_error),
                      failed_since=COALESCE(failed_since, ?), active=CASE WHEN ? THEN 0 ELSE active END
-                   WHERE id=? AND changes()=1`,
-              )
-              .bind(error, Date.now(), exhausted ? 1 : 0, row.subscription_id),
-      ]),
+                   WHERE id=? AND ${when}`,
+                )
+                .bind(error, Date.now(), exhausted ? 1 : 0, row.subscription_id),
+      }),
     );
 
     if (!settled.meta.changes) return false;
@@ -751,13 +767,15 @@ export const deliverEvents = Effect.fn("events.deliver")(function* (env: EventsE
     // pending, where it would hold the subscription's cursor and every later change behind it.
     if (Option.isNone(row)) {
       const abandoned = yield* database(() =>
-        db
-          .prepare(
-            `UPDATE cooking_event_outbox AS o SET state='abandoned', leased_until=0
+        bookkeeping(db, {
+          replay: "delivery",
+          statement: db
+            .prepare(
+              `UPDATE cooking_event_outbox AS o SET state='abandoned', leased_until=0
              WHERE ${held} AND o.leased_until>?`,
-          )
-          .bind(...identity(claimed), Date.now())
-          .run(),
+            )
+            .bind(...identity(claimed), Date.now()),
+        }),
       );
 
       if (!abandoned.meta.changes) return false;
@@ -818,14 +836,16 @@ export const deliverEvents = Effect.fn("events.deliver")(function* (env: EventsE
             // one that was not accepted, or this one too when the run is out of time. A change that was
             // tried no longer carries this lease, so naming it here changes nothing.
             yield* database(() =>
-              db
-                .prepare(
-                  `UPDATE cooking_event_outbox SET leased_until=0
+              bookkeeping(db, {
+                replay: "delivery",
+                statement: db
+                  .prepare(
+                    `UPDATE cooking_event_outbox SET leased_until=0
                    WHERE subscription_id=?1 AND state='pending' AND leased_until=?2
                      AND (seq,webhook_id) IN (SELECT value->>'$.seq',value->>'$.webhook_id' FROM json_each(?3))`,
-                )
-                .bind(claimed.subscription_id, claimed.leased_until, JSON.stringify(ordered.slice(index)))
-                .run(),
+                  )
+                  .bind(claimed.subscription_id, claimed.leased_until, JSON.stringify(ordered.slice(index))),
+              }),
             );
 
             return;

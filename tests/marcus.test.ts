@@ -2,7 +2,7 @@ import { afterEach, beforeAll, beforeEach, expect, it } from "vitest";
 import { convertV4MiniflareOptions } from "miniflare";
 import { TestWorker as Miniflare } from "./fixtures/test-worker";
 import { checkReplay, lateAnswer, waitForRetry } from "./fixtures/webhook";
-import { interceptWrite, writeRace } from "./fixtures/write-race";
+import { interceptWrite, snapshotTables, writeRace } from "./fixtures/write-race";
 import { rolldown } from "rolldown";
 import { readFile, readdir } from "node:fs/promises";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
@@ -16,6 +16,7 @@ import {
 } from "@modelcontextprotocol/core";
 import { TicketDetailSchema, TicketSummarySchema } from "../src/tickets-contract";
 import { ticketMessage } from "../src/marcus-actions";
+import { Storage } from "../src/storage";
 import { recipeMcp } from "../src/mcp";
 import server from "../src/server";
 import type { WebsiteEnv } from "../alchemy.run";
@@ -1019,7 +1020,7 @@ async function ticketRace() {
   const db = await worker.getD1Database("DB", "mcp");
   const messageId = randomUUID();
   await site("joe", "/api/marcus/tickets", { ticketId: randomUUID(), messageId, text: "Plan dinner" });
-  const message = await ticketMessage(db, messageId);
+  const message = await ticketMessage(new Storage(db), messageId);
 
   if (!message) throw new Error("Missing ticket message");
 
@@ -1039,7 +1040,11 @@ async function ticketRace() {
       undefined,
       undefined,
       {},
-      { household: true, ticket: { principal: "support", message } },
+      {
+        household: true,
+        ticket: { principal: "support", message },
+        support: { principal: "support", env: {}, delivered: () => {} },
+      },
     ).fetch(input);
 
     const rpc = JSONRPCResponseSchema.parse(await response.json());
@@ -1049,8 +1054,191 @@ async function ticketRace() {
     return CallToolResultSchema.parse(rpc.result);
   };
 
-  return { db, messageId, send, counts };
+  return { db, messageId, ticketId: message.ticketId, send, counts };
 }
+
+it.each(answers)("freezes ticket updates at the D1 boundary: %s", async (answer) => {
+  const { db, messageId, ticketId, send, counts } = await ticketRace();
+  const updateId = randomUUID();
+  const refused = answer === "refused";
+
+  const request = ticketRequest(messageId, "support_update", {
+    ticketId,
+    updateId,
+    statusSeq: 2,
+    status: "working",
+    text: "Cooking",
+  });
+
+  const snapshot = snapshotTables(
+    db,
+    "marcus_tickets",
+    "marcus_messages",
+    "marcus_updates",
+    "marcus_actions",
+    "mcp_idempotency",
+    "event_outbox",
+  );
+
+  const first = await writeRace(db, {
+    request,
+    answer,
+    snapshot,
+    send,
+    table: "marcus_updates",
+    async before() {
+      const inserted = await db
+        .prepare(
+          `INSERT INTO marcus_updates(update_id,ticket_id,status_seq,status,status_line) VALUES(?,?,1,'done','') RETURNING ticket_id`,
+        )
+        .bind(refused ? updateId : randomUUID(), ticketId)
+        .all();
+
+      expect(inserted.results).toEqual([{ ticket_id: ticketId }]);
+    },
+    async committed() {
+      const [tickets, messages, updates] = await snapshot();
+      expect(tickets[0].status).toBe(refused ? "sent" : "working");
+      expect(messages).toHaveLength(refused ? 1 : 2);
+      expect(updates).toHaveLength(refused ? 1 : 2);
+      expect(await counts()).toEqual({ audits: refused ? 0 : 1, receipts: refused ? 0 : 1, outbox: 0 });
+    },
+    async later() {
+      if (refused) await db.prepare("DELETE FROM marcus_updates WHERE update_id=?").bind(updateId).run();
+      await db
+        .prepare("UPDATE marcus_tickets SET status='done',status_seq=3 WHERE id=?")
+        .bind(ticketId)
+        .run();
+    },
+  });
+
+  expect(Boolean(first.isError)).toBe(refused);
+  expect(await counts()).toEqual({ audits: refused ? 0 : 1, receipts: 1, outbox: 0 });
+});
+
+it.each(answers)("freezes human replies at the D1 boundary: %s", async (answer) => {
+  const { db, ticketId, counts } = await ticketRace();
+  const messageId = randomUUID();
+  const refused = answer === "refused";
+  const path = `/api/marcus/tickets/${ticketId}/messages`;
+
+  const request = new Request(`http://localhost${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ messageId, text: "Approved" }),
+  });
+
+  const snapshot = snapshotTables(db, "marcus_tickets", "marcus_messages", "event_outbox");
+
+  const first = await writeRace(db, {
+    request,
+    answer,
+    snapshot,
+    table: "marcus_messages",
+    async send(DB, request) {
+      // SAFETY: The local website author and ticket endpoints require only DB in this fixture.
+      const response = await server.fetch(request, { DB, LOCAL_DEV: "true" } as WebsiteEnv);
+
+      return { status: response.status, body: await response.json() };
+    },
+    async before() {
+      const other = await racingPost(path, { messageId: refused ? messageId : randomUUID(), text: "Other" });
+      expect(other.status).toBe(200);
+      await db.prepare("UPDATE marcus_tickets SET status='working' WHERE id=?").bind(ticketId).run();
+    },
+    async committed() {
+      const [tickets, messages] = await snapshot();
+      expect(tickets[0].status).toBe(refused ? "working" : "sent");
+      expect(messages.map((m) => m.text)).toEqual(["Plan dinner", "Other", ...(refused ? [] : ["Approved"])]);
+      expect(await counts()).toEqual({ audits: 0, receipts: 0, outbox: 0 });
+    },
+    async later() {
+      await db.prepare("UPDATE marcus_tickets SET status='done' WHERE id=?").bind(ticketId).run();
+    },
+    replay: (reply) => {
+      expect(reply.status).toBe(refused ? 409 : 200);
+
+      if (!refused) expect(reply.body).toMatchObject({ status: "done" });
+    },
+  });
+
+  expect(first.status).toBe(refused ? 409 : answer === "lost" ? 500 : 200);
+
+  if (answer === "late") expect(first.body).toMatchObject({ status: "sent" });
+});
+
+it.each(answers)("freezes a recipe batch at the D1 boundary: %s", async (answer) => {
+  const { db, messageId, send, counts } = await ticketRace();
+  const refused = answer === "refused";
+
+  const create = ticketRequest(messageId, "create_recipes", {
+    recipes: ["First", "Second", "Neighbor"].map((title) => ({ ...soup, title, category: "" })),
+  });
+
+  create.headers.set("Idempotency-Key", randomUUID());
+  const created = await send(db, create);
+
+  const { recipes: originals } = Schema.decodeUnknownSync(
+    Schema.Struct({ recipes: Schema.Array(Schema.Struct({ id: Schema.String, revision: Schema.String })) }),
+  )(created.structuredContent);
+
+  const request = ticketRequest(messageId, "update_recipes", {
+    updates: originals.slice(0, 2).map(({ id, revision }) => ({
+      id,
+      expectedRevision: revision,
+      changes: { title: "Approved" },
+    })),
+  });
+
+  const snapshot = snapshotTables(
+    db,
+    "recipes",
+    "marcus_action_recipes",
+    "marcus_actions",
+    "mcp_idempotency",
+  );
+
+  const competing = originals[refused ? 1 : 2];
+
+  const first = await writeRace(db, {
+    table: "recipes",
+    request,
+    answer,
+    snapshot,
+    send,
+    async before() {
+      const change = await db
+        .prepare("UPDATE recipes SET title='Other' WHERE id=? RETURNING id")
+        .bind(competing.id)
+        .all();
+
+      expect(change.results).toEqual([{ id: competing.id }]);
+    },
+    async committed() {
+      const [recipes, copies] = await snapshot();
+      expect(recipes.map((r) => r.title)).toEqual(
+        refused ? ["First", "Other", "Neighbor"] : ["Approved", "Approved", "Other"],
+      );
+      expect(copies).toHaveLength(refused ? 3 : 5);
+      expect(await counts()).toEqual({ audits: refused ? 1 : 2, receipts: refused ? 1 : 2, outbox: 0 });
+    },
+    async later() {
+      await db.prepare("UPDATE recipes SET title='Second' WHERE id=?").bind(originals[1].id).run();
+      await db
+        .prepare("UPDATE recipes SET revision=? WHERE id=?")
+        .bind(originals[1].revision, originals[1].id)
+        .run();
+    },
+  });
+
+  expect(Boolean(first.isError)).toBe(refused);
+
+  if (!refused)
+    expect(first.structuredContent).toMatchObject({
+      recipes: [{ title: "Approved" }, { title: "Approved" }],
+    });
+  expect(await counts()).toEqual({ audits: refused ? 1 : 2, receipts: 2, outbox: 0 });
+});
 
 it.each(answers)("freezes versioned writes at the D1 boundary: %s", async (answer) => {
   const { db, messageId, send, counts } = await ticketRace();
@@ -1235,7 +1423,7 @@ it.each(interruptions)("replays one Marcus commit after %s", async (failure) => 
   const ticketId = randomUUID();
   const messageId = randomUUID();
   await site("shannon", "/api/marcus/tickets", { ticketId, messageId, text: "Add soup" });
-  const message = await ticketMessage(db, messageId);
+  const message = await ticketMessage(new Storage(db), messageId);
 
   if (!message) throw new Error("Missing ticket message");
 
@@ -1520,7 +1708,11 @@ it("replays a ticket's plan, cooking progress and shop after later edits and del
     await write("add_shopping_items", { listId: list.id, items: [{ groceryId: grocery.id }] }),
   ).toMatchObject({ conflicts: [{ checked: true, packages: 2 }] });
   const order = await db.prepare("SELECT revision FROM shopping_order").first<string>("revision");
-  await write("set_shopping_order", { expectedRevision: order, aisles: ["Dry"], items: [] });
+  const route = await write("set_shopping_order", { expectedRevision: order, aisles: ["Dry"], items: [] });
+  const storedOrder = await db.prepare("SELECT revision FROM shopping_order").first<string>("revision");
+  expect(storedOrder).not.toBe(order);
+  expect(route).toEqual({ ok: true, revision: storedOrder });
+  await write("set_shopping_order", { expectedRevision: route.revision, aisles: ["Other"], items: [] });
   expect(await write("remove_shopping_items", removal)).toEqual({ removed: 1 });
   await remove("delete_shopping_list", renamed);
   await remove("delete_recipe", updatedB);

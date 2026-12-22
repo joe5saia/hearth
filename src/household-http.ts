@@ -1,3 +1,4 @@
+import type { Storage } from "./storage";
 import { Context, Effect, Layer, Option, Schema, Struct, Tracer, type Types } from "effect";
 import { HttpMiddleware, HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { HttpApiBuilder, HttpApiError } from "effect/http-api";
@@ -50,7 +51,7 @@ import { getTicket, listTickets, writeTicketMessage, type TicketAuthor as Author
 
 /** Current bindings and verified caller for one website request; never retained across requests. */
 export type WebsiteBindings = {
-  readonly db: D1Database;
+  readonly db: Storage;
   readonly ai: Ai | undefined;
   readonly ctx: ExecutionContext | undefined;
   readonly events: Omit<EventsEnv, "DB">;
@@ -84,7 +85,7 @@ const ok = { ok: true as const };
 // A guarded write answers `{ ok: true }` once storage accepts the revision its draft was read at, which
 // `RevisionGuard` read before the body.
 const guarded = <R>(
-  write: (db: D1Database, revision: string | null) => Effect.Effect<unknown, HouseholdError, R>,
+  write: (db: Storage, revision: string | null) => Effect.Effect<unknown, HouseholdError, R>,
 ) =>
   Effect.gen(function* () {
     const { db } = yield* bindings;
