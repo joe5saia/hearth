@@ -24,10 +24,10 @@ import {
   ShoppingOrderSchema,
 } from "./domain";
 import {
-  CookingActionSchema,
   CookingAdjustmentsSchema,
   CookingDayDraftSchema,
   CookingDaySchema,
+  CookingTaskRequestSchema,
   RequestIdSchema,
 } from "./cooking-contract";
 import {
@@ -477,7 +477,7 @@ export class CookingDaysGroup extends HttpApiGroup.make("cooking").add(
   HttpApiEndpoint.post("updateCookingTask", "/cooking-days/:date/tasks/:taskId", {
     disableCodecs: true,
     params: { date: DateSchema, taskId: Schema.String },
-    payload: Schema.Struct({ requestId: RequestIdSchema, action: CookingActionSchema }),
+    payload: CookingTaskRequestSchema,
     success: CookingDayStateSchema,
     error: errors,
   }).annotate(InvalidPayload, "That agenda change isn’t one Hearth understands. Refresh and try again."),

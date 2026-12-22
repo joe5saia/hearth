@@ -245,7 +245,9 @@ try {
         await page.route(day, async (route) => { await route.abort(); failed++; });
         const response = page.waitForResponse(`${day}/tasks/**`);
         await row(title).getByRole("button", { name: `Complete ${title}` }).click();
-        assert.equal((await response).status(), 200);
+        const result = await response;
+        assert.equal(result.status(), 200);
+        assert.equal(result.request().postDataJSON().mealId, fixture.mealId("albondigas"));
         // Wait past settlement, not just for the immediate prediction.
         await expect.poll(() => failed, { timeout: 15000 }).toBeGreaterThanOrEqual(2);
         const checked = (await fixture.day(saturday))?.tasks.find((task) => task.id === ids.roll)?.done;

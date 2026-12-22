@@ -106,6 +106,7 @@ const Panel = Html.component({
               CookAction.Acted({
                 date: linked.date,
                 taskId: linked.taskId,
+                mealId: linked.mealId,
                 name: linked.name,
                 requestId: crypto.randomUUID(),
                 now: action._tag === "Extended" ? action.now : $.reads.timers.now,

@@ -915,7 +915,7 @@ async function raceCover(
 }
 
 it.each([{ type: "complete" }, { type: "delay", minutes: 5 }, { type: "startTimer" }])(
-  "keeps $type with its dish when another cook replaces an unchecked step before commit",
+  "keeps $type with its dish across replacement before commit or before the first read",
   async (action) => {
     const soup = await planMeal("soup", sunday, "Dinner", "Soup");
     const eggs = await planMeal("eggs", sunday, "Dinner", "Eggs");
@@ -932,6 +932,8 @@ it.each([{ type: "complete" }, { type: "delay", minutes: 5 }, { type: "startTime
       expectedRevision: null,
       draft: draft("soup", soup, "cover", "Stir soup"),
     });
+
+    const delayed = { requestId: randomUUID(), mealId: day.tasks[0].mealId, action };
 
     const { db, winner, status } = await raceCover(action, async () => {
       const replace = (id: string) => ({
@@ -953,11 +955,23 @@ it.each([{ type: "complete" }, { type: "delay", minutes: 5 }, { type: "startTime
     });
 
     expect.soft(status).toBe(409);
+    expect(winner.tasks[0]).toMatchObject({ id: "cover", mealId: "eggs", done: false });
+    const path = `${sunday}/tasks/cover`;
+    const stale = await site("joe", "POST", `/api/cooking-days/${path}`, delayed);
+    expect.soft(stale.status, "soup request arriving after ID reuse").toBe(409);
+    await stale.text();
     expect.soft(await eventTypes()).toEqual(["schedule.changed", "schedule.changed", "schedule.changed"]);
     expect
       .soft(await db.prepare("SELECT count(*) AS timers FROM cooking_timers").first())
       .toEqual({ timers: 0 });
     expect(await agenda("joe", "GET", sunday)).toEqual(winner);
+
+    const current = { requestId: randomUUID(), mealId: "eggs", action };
+    const saved = await agenda("joe", "POST", path, current);
+    expect(saved.sequence).toBe(winner.sequence + 1);
+    expect(await agenda("joe", "POST", path, current)).toEqual(saved);
+    const reused = await site("joe", "POST", `/api/cooking-days/${path}`, { ...current, mealId: "soup" });
+    expect((await refusal(reused)).status).toBe(409);
   },
 );
 
@@ -1456,9 +1470,20 @@ it("lets an agent read, propose, apply and record through MCP on the day the web
   expect(clockTimes(shown)).toEqual(clockTimes(moved));
 
   // A timer started remotely is the same shared timer; a time that cannot be met names its constraint.
+  expect(
+    await tool(token, "update_cooking_task", {
+      date: sunday,
+      taskId: "cover",
+      mealId: "soup",
+      requestId: randomUUID(),
+      action: { type: "startTimer" },
+    }),
+  ).toMatchObject({ refused: expect.stringContaining("agenda changed") });
+
   const timed = await saved(token, "update_cooking_task", {
     date: sunday,
     taskId: "cover",
+    mealId: "salmon",
     requestId: randomUUID(),
     action: { type: "startTimer" },
   });

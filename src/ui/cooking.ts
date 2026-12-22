@@ -25,11 +25,13 @@ export class GetCookingDay extends UiHttpApi.QueryService<GetCookingDay>()("Cook
   refetchInterval: poll,
 }) {}
 
+const Target = Schema.Struct({ taskId: Schema.String, mealId: Schema.String });
+
 /** A countdown linked to an agenda step, named after the step. */
 const LinkedTimerSchema = Schema.Struct({
   id: Schema.String,
   date: DateSchema,
-  taskId: Schema.String,
+  ...Target.fields,
   name: Schema.String,
   /** Rises with each extension; an extension or stop names the version it was aimed at. */
   version: Schema.Int,
@@ -44,13 +46,13 @@ export type LinkedTimer = typeof LinkedTimerSchema.Type;
 /** A read or a save confirms checks and timers together, including undos and stops. */
 export const WorkSnapshot = Schema.Struct({
   sequence: Schema.Int,
-  checked: Schema.Array(Schema.String),
+  checked: Schema.Array(Target),
   timers: Schema.Array(LinkedTimerSchema),
 });
 
 const Pending = Schema.Struct({
   requestId: Schema.String,
-  taskId: Schema.String,
+  ...Target.fields,
   name: Schema.String,
   action: CookingActionSchema,
   at: Schema.Number,
@@ -88,7 +90,7 @@ export const CookAction = UiSchema.TaggedEnum({
   Synced: { date: DateSchema, snapshot: WorkSnapshot },
   Acted: {
     date: DateSchema,
-    taskId: Schema.String,
+    ...Target.fields,
     name: Schema.String,
     action: CookingActionSchema,
     requestId: Schema.String,
@@ -159,7 +161,7 @@ const Remember = Command.make(
 class UpdateTask extends Command.Service<UpdateTask>()("Cooking/UpdateTask", {
   args: {
     date: DateSchema,
-    taskId: Schema.String,
+    ...Target.fields,
     requestId: Schema.String,
     action: CookingActionSchema,
   },
@@ -172,9 +174,9 @@ class UpdateTask extends Command.Service<UpdateTask>()("Cooking/UpdateTask", {
     Effect.gen(function* () {
       const { cooking } = yield* HouseholdClient;
 
-      return ({ date, taskId, requestId, action }) =>
+      return ({ date, taskId, mealId, requestId, action }) =>
         explained(
-          cooking.updateCookingTask({ params: { date, taskId }, payload: { requestId, action } }),
+          cooking.updateCookingTask({ params: { date, taskId }, payload: { requestId, mealId, action } }),
         ).pipe(
           Effect.retry({ times: 2, while: (error) => error._tag === "ApiUnavailable" }),
           Effect.match({
@@ -195,7 +197,7 @@ export const cookingWrites = UpdateTask.layer;
 /** Project only shared progress; the query still owns the schedule and the planned dishes. */
 export const snapshotOf = (day: CookingDay | null): typeof WorkSnapshot.Type => ({
   sequence: day?.sequence ?? 0,
-  checked: day?.tasks.filter((task) => task.done).map((task) => task.id) ?? [],
+  checked: day?.tasks.filter((task) => task.done).map(({ id, mealId }) => ({ taskId: id, mealId })) ?? [],
   timers: day
     ? stepsOf(day).flatMap((step) =>
         step.timer
@@ -204,6 +206,7 @@ export const snapshotOf = (day: CookingDay | null): typeof WorkSnapshot.Type => 
                 id: step.timer.id,
                 date: day.date,
                 taskId: step.id,
+                mealId: step.mealId,
                 name: step.title,
                 version: step.timer.version,
                 startedAt: step.timer.startedAt,
@@ -217,20 +220,22 @@ export const snapshotOf = (day: CookingDay | null): typeof WorkSnapshot.Type => 
 });
 
 function workOf({ date, confirmed, pending }: Day) {
-  const checked = new Set(confirmed?.checked);
+  const checked = new Map(confirmed?.checked.map(({ taskId, mealId }) => [taskId, mealId]));
   let list = [...(confirmed?.timers ?? [])];
 
   for (const change of pending) {
     const { action } = change;
 
-    if (action.type === "complete") checked.add(change.taskId);
-    else if (action.type === "uncheck") checked.delete(change.taskId);
-    else if (action.type === "startTimer") {
+    if (action.type === "complete") checked.set(change.taskId, change.mealId);
+    else if (action.type === "uncheck") {
+      if (checked.get(change.taskId) === change.mealId) checked.delete(change.taskId);
+    } else if (action.type === "startTimer") {
       if (action.minutes && !list.some((t) => t.taskId === change.taskId))
         list.push({
           id: change.requestId,
           date,
           taskId: change.taskId,
+          mealId: change.mealId,
           name: change.name,
           version: 1,
           startedAt: change.at,
@@ -263,19 +268,24 @@ const emptyDay = (date: Day["date"]): Day => ({ date, confirmed: null, own: [], 
 /** Use the newest progress, even on the render before the open agenda forwards a fresh read. */
 export function agendaWork({ days }: typeof Model.Type, saved: CookingDay) {
   const current = days.find((day) => day.date === saved.date) ?? emptyDay(saved.date);
+  const dishes = new Map(saved.tasks.map((task) => [task.id, task.mealId]));
+  const belongs = ({ taskId, mealId }: typeof Target.Type) => dishes.get(taskId) === mealId;
 
-  const { checked, timers } = workOf(
-    current.confirmed && current.confirmed.sequence >= saved.sequence
-      ? current
-      : { ...current, confirmed: snapshotOf(saved) },
-  );
+  const { checked, timers } = workOf({
+    ...current,
+    confirmed:
+      current.confirmed && current.confirmed.sequence >= saved.sequence
+        ? current.confirmed
+        : snapshotOf(saved),
+    pending: current.pending.filter(belongs),
+  });
 
   const day: CookingDay = {
     ...saved,
-    tasks: saved.tasks.map((task) => ({ ...task, done: checked.has(task.id) })),
+    tasks: saved.tasks.map((task) => ({ ...task, done: checked.get(task.id) === task.mealId })),
   };
 
-  return { day, timers, error: current.error };
+  return { day, timers: timers.filter(belongs), error: current.error };
 }
 
 const following = (day: Day) =>
@@ -417,7 +427,7 @@ export const Cooking = Component.define({
       case "Synced":
         return update(changeDay(model.days, action.date, (day) => settle(day, action)));
       case "Acted": {
-        const { date, taskId, name, requestId, now } = action;
+        const { date, taskId, mealId, name, requestId, now } = action;
 
         const days = changeDay(model.days, date, (day) => ({
           ...day,
@@ -425,11 +435,13 @@ export const Cooking = Component.define({
           own: action.action.type === "startTimer" ? [...day.own, requestId] : day.own,
           pending: [
             ...day.pending,
-            { requestId, taskId, name, action: action.action, at: now, state: "sending" },
+            { requestId, taskId, mealId, name, action: action.action, at: now, state: "sending" },
           ],
         }));
 
-        return update(days, now).run(UpdateTask.make({ date, taskId, requestId, action: action.action }));
+        return update(days, now).run(
+          UpdateTask.make({ date, taskId, mealId, requestId, action: action.action }),
+        );
       }
     }
   },

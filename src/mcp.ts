@@ -90,12 +90,12 @@ import {
   updateCookingTask,
 } from "./cooking";
 import {
-  CookingActionSchema,
   CookingAdjustmentsSchema,
   CookingDayDraftSchema,
   CookingDaySchema,
   CookingOverviewSchema,
   CookingProposalSchema,
+  CookingTaskRequestSchema,
   RequestIdSchema,
 } from "./cooking-contract";
 
@@ -550,16 +550,15 @@ export function recipeMcp(
           Schema.Struct({
             date: cookingChange.date,
             taskId: id,
-            requestId: RequestIdSchema,
-            action: CookingActionSchema,
+            ...CookingTaskRequestSchema.fields,
           }),
         ),
         outputSchema: mcpSchema(savedDay),
         policy: { kind: "write", destructive: false, idempotent: true },
       },
       (result) =>
-        ({ date, taskId, requestId, action }, context) =>
-          result(context, announced(updateCookingTask(db, date, taskId, { requestId, action, actor }))),
+        ({ date, taskId, ...request }, context) =>
+          result(context, announced(updateCookingTask(db, date, taskId, { ...request, actor }))),
     );
   }
 

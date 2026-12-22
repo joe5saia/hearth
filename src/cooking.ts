@@ -16,7 +16,7 @@ import {
   resolveDay,
   scheduleFlags,
   stepsOf,
-  type CookingAction,
+  type CookingTaskRequestSchema,
   type CookingAdjustment,
   type CookingDay,
   type CookingDayDraft,
@@ -771,19 +771,19 @@ export const updateCookingTask = Effect.fn("cooking.updateTask")(function* (
   db: D1Database,
   date: CalendarDate,
   taskId: string,
-  input: {
-    readonly requestId: string;
-    readonly action: CookingAction;
-    readonly actor?: string | undefined;
-  },
+  input: typeof CookingTaskRequestSchema.Type & { readonly actor?: string | undefined },
   now = Date.now(),
 ) {
   const { requestId, action } = input;
-  const request = yield* sent(requestId, input.actor, JSON.stringify(["task", date, taskId, action]));
+  // Preserve existing receipt fingerprints for requests sent without a dish.
+  const identity = ["task", date, taskId, action];
+
+  if (input.mealId !== undefined) identity.push(input.mealId);
+  const request = yield* sent(requestId, input.actor, JSON.stringify(identity));
   yield* expireCookingTimers(db, now);
 
   // Separate edits can remove a task and introduce its ID again. Retry the state, never the target.
-  let mealId: string | undefined;
+  let mealId = input.mealId;
 
   for (let attempt = 0; attempt < 3; attempt++) {
     const { agenda, replayed } = yield* read(db, date, request);

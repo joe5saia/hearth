@@ -273,13 +273,22 @@ export const CookingActionSchema = Schema.Union([
   }),
 ]);
 
-/** A recorded action on one task. */
-export type CookingAction = typeof CookingActionSchema.Type;
-
 /** A caller-chosen ID that makes a repeated write apply once. */
 export const RequestIdSchema = Schema.String.check(Schema.isBetweenLength(8, 100)).annotate({
   description:
     "Stable ID for this change, 8 to 100 characters, such as a UUID. Resend the same ID after a lost response; it applies once.",
+});
+
+/** Older callers omitted the dish and could only pin it from the first server read. */
+export const CookingTaskRequestSchema = Schema.Struct({
+  requestId: RequestIdSchema,
+  mealId: Schema.optionalKey(
+    IdSchema.annotate({
+      description:
+        "Send the task's mealId as last read, including on every retry. A different dish is refused.",
+    }),
+  ),
+  action: CookingActionSchema,
 });
 
 /** Kinds of change a cooking day reports to subscribers. */

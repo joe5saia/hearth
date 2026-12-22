@@ -80,7 +80,13 @@ const Model = Schema.Struct({
   request: Schema.NullOr(Schema.Struct({ id: Schema.String, key: Schema.String })),
 });
 
-const press = { taskId: Schema.String, requestId: Schema.String, now: Schema.Number, close: Schema.Boolean };
+const press = {
+  taskId: Schema.String,
+  mealId: Schema.String,
+  requestId: Schema.String,
+  now: Schema.Number,
+  close: Schema.Boolean,
+};
 
 const Message = UiSchema.TaggedEnum({
   DayLoaded: { snapshot: WorkSnapshot },
@@ -306,7 +312,7 @@ const Agenda = Html.component({
         case "PressedTimer": {
           const task = day?.tasks.find((item) => item.id === message.taskId);
 
-          if (!task) return model;
+          if (!task || task.mealId !== message.mealId) return model;
 
           const acted = $.evolve(message.close ? { dialog: null } : {}).send(
             Cooking,
@@ -314,6 +320,7 @@ const Agenda = Html.component({
               CookAction.Acted({
                 date,
                 taskId: task.id,
+                mealId: task.mealId,
                 name: task.title,
                 requestId: message.requestId,
                 now: message.now,
@@ -603,8 +610,9 @@ const Agenda = Html.component({
       const prepOpen =
         model.prepOpen ?? (prepDone < prep.length && !agenda.steps.some(({ step }) => step.done));
 
-      const act = (taskId: string, close: boolean) => ({
-        taskId,
+      const act = (task: CookingTask | LinkedTimer, close: boolean) => ({
+        taskId: "taskId" in task ? task.taskId : task.id,
+        mealId: task.mealId,
         close,
         requestId: crypto.randomUUID(),
         now: Date.now(),
@@ -625,7 +633,7 @@ const Agenda = Html.component({
           h.button
             .class("agenda-timer")
             .on("click", () =>
-              Message.PressedTimer({ ...act(task.id, close), action: { type: "startTimer", minutes } }),
+              Message.PressedTimer({ ...act(task, close), action: { type: "startTimer", minutes } }),
             )
             .children(icon(h, "Timer", 16), ` Start ${minutes} min`)
         );
@@ -649,7 +657,7 @@ const Agenda = Html.component({
                 "aria-label": `${task.done ? "Undo" : "Complete"} ${task.title}`,
                 "aria-pressed": `${task.done}`,
               })
-              .on("click", () => Message.Checked({ ...act(task.id, false), done: !task.done }))
+              .on("click", () => Message.Checked({ ...act(task, false), done: !task.done }))
               .children(h.i(task.done && icon(h, "Check", 18))),
             h.button
               .class("agenda-task")
@@ -743,7 +751,7 @@ const Agenda = Html.component({
                         .attr("aria-label", `Add 1 minute to ${timer.name}`)
                         .on("click", () =>
                           Message.PressedTimer({
-                            ...act(timer.taskId, false),
+                            ...act(timer, false),
                             action: { type: "extendTimer", minutes: 1, ...aimed(timer) },
                           }),
                         )
@@ -752,7 +760,7 @@ const Agenda = Html.component({
                         .attr("aria-label", `${due ? "Dismiss" : "Cancel"} ${timer.name} timer`)
                         .on("click", () =>
                           Message.PressedTimer({
-                            ...act(timer.taskId, false),
+                            ...act(timer, false),
                             action: { type: "stopTimer", ...aimed(timer) },
                           }),
                         )
@@ -927,7 +935,7 @@ const Agenda = Html.component({
                 h.div.class("agenda-pair").children(
                   h.button
                     .class("primary")
-                    .on("click", () => Message.Checked({ ...act(opened.id, true), done: !opened.done }))
+                    .on("click", () => Message.Checked({ ...act(opened, true), done: !opened.done }))
                     .children(opened.done ? "Undo check" : [icon(h, "Check", 17), " Mark done"]),
                   opened.kind === "step" && timerControls(opened, true),
                   opened.kind === "step" &&
@@ -937,7 +945,7 @@ const Agenda = Html.component({
                         .class("secondary")
                         .on("click", () =>
                           Message.PressedTimer({
-                            ...act(opened.id, false),
+                            ...act(opened, false),
                             action: { type: "extendTimer", minutes: 1, ...aimed(openedTimer) },
                           }),
                         )
@@ -947,7 +955,7 @@ const Agenda = Html.component({
                         .class("text-button")
                         .on("click", () =>
                           Message.PressedTimer({
-                            ...act(opened.id, false),
+                            ...act(opened, false),
                             action: { type: "stopTimer", ...aimed(openedTimer) },
                           }),
                         )
