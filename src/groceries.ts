@@ -3,7 +3,10 @@ import {
   Conflict,
   MissingReference,
   ValidationError,
-  commit,
+  execute,
+  rowEvidence,
+  versionStatement,
+  deleteVersion,
   database,
   decodeStored,
   staleWrite,
@@ -101,20 +104,14 @@ export const saveGrocery = Effect.fn("groceries.saveGrocery")(function* (
 ) {
   const grocery = yield* validGrocery(item);
 
-  const [write, rows] = yield* commit(
-    db,
-    [groceryStatement(db, grocery, revision)],
-    {
-      data: `(SELECT json_object('grocery',json_object('id',id,'revision',revision,'name',name,'url',url,
-      'aisle',aisle,'quantity',quantity,'unit',unit,'aliases',json(aliases))) FROM groceries WHERE id=?)`,
-      bindings: [grocery.id],
-    },
-    [db.prepare("SELECT * FROM groceries WHERE id=?").bind(grocery.id)],
-  );
+  const { data } = yield* execute(db, { grocery, revision }, ({ grocery, revision }) => ({
+    replay: "ticket",
+    admission: { kind: "changed", statement: groceryStatement(db, grocery, revision) },
+    evidence: rowEvidence("groceries", grocery.id),
+    miss: staleWrite,
+  }));
 
-  if (!write.meta.changes) return yield* staleWrite();
-
-  return { grocery: yield* decodeGrocery(rows.results[0]) };
+  return { grocery: yield* decodeStored(SavedGrocerySchema)(data.grocery) };
 });
 
 /** A missing list refuses the draft at preflight. A list removed later leaves the catalog save intact. */
@@ -161,21 +158,13 @@ export const saveGroceryToList = Effect.fn("groceries.saveGroceryToList")(functi
 });
 
 /** A catalog insert must explicitly supply null; an edit must identify the observed version. */
-export function groceryStatement(db: D1Database, grocery: GroceryItem, expectedRevision: string | null) {
-  return db
-    .prepare(`INSERT INTO groceries(id,name,url,aisle,quantity,unit,aliases) SELECT ?1,?2,?3,?4,?5,?6,?7
-        WHERE ?8 IS NULL OR EXISTS (SELECT 1 FROM groceries WHERE id=?1 AND revision=?8)
-        ON CONFLICT(id) DO UPDATE SET name=excluded.name,url=excluded.url,aisle=excluded.aisle,quantity=excluded.quantity,unit=excluded.unit,aliases=excluded.aliases WHERE groceries.revision=?8`)
-    .bind(
-      grocery.id,
-      grocery.name,
-      grocery.url,
-      grocery.aisle,
-      grocery.quantity,
-      grocery.unit,
-      JSON.stringify(grocery.aliases),
-      expectedRevision,
-    );
+function groceryStatement(db: D1Database, grocery: GroceryItem, revision: string | null) {
+  return versionStatement(db, {
+    table: "groceries",
+    id: grocery.id,
+    revision,
+    values: { ...grocery, aliases: JSON.stringify(grocery.aliases) },
+  });
 }
 
 /** Atomically renames an aisle and its saved position, rejecting an occupied target. */
@@ -220,17 +209,5 @@ export const renameAisle = Effect.fn("groceries.renameAisle")(function* (
 });
 
 /** Atomically deletes a grocery, unlinks recipe ingredients, and removes it from every shopping list. */
-export const deleteGrocery = Effect.fn("groceries.deleteGrocery")(function* (
-  db: D1Database,
-  id: GroceryId,
-  revision: string | null,
-) {
-  // Database triggers unlink ingredients; the list-item foreign key removes its list rows.
-  const [result] = yield* commit(db, [
-    db.prepare("DELETE FROM groceries WHERE id=? AND revision=?").bind(id, revision),
-  ]);
-
-  if (!result.meta.changes) return yield* staleWrite();
-
-  return { ok: true as const };
-});
+export const deleteGrocery = (db: D1Database, id: GroceryId, revision: string | null) =>
+  deleteVersion(db, "groceries", id, revision);

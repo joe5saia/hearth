@@ -30,7 +30,10 @@ import {
   type GroceryId,
 } from "./domain";
 import {
-  commit,
+  acknowledged,
+  execute,
+  rowEvidence,
+  versionStatement,
   database,
   decodeStored,
   ValidationError,
@@ -75,7 +78,7 @@ const StoredMeal = Schema.Struct({
   recipe: Schema.NullOr(Schema.fromJsonString(RecipeSchema)),
 });
 
-const decodeMeal = decodeStored(StoredMeal);
+const decodeMeal = decodeStored(SavedMealSchema);
 
 const StoredShoppingOrder = Schema.Struct({
   revision: SavedShoppingOrderSchema.fields.revision,
@@ -116,17 +119,14 @@ function mealStatement(
   change: MealRecipeChange,
   revision: string | null,
 ) {
-  const upsert = (snapshotSql: string, ...values: string[]) =>
-    db
-      .prepare(`INSERT INTO meals (id,recipeId,date,slot,scale,note,recipe)
-      SELECT ?1,?2,?3,?4,?5,?6,${snapshotSql}
-      WHERE (?2 IS NULL OR EXISTS (SELECT 1 FROM recipes WHERE id=?2))
-        AND (?7 IS NULL OR EXISTS (SELECT 1 FROM meals WHERE id=?1 AND revision=?7))
-      ON CONFLICT(id) DO UPDATE SET recipeId=excluded.recipeId,date=excluded.date,slot=excluded.slot,
-        scale=excluded.scale,note=excluded.note,recipe=excluded.recipe,
-        revision=lower(hex(randomblob(16)))
-      WHERE meals.revision=?7`)
-      .bind(id, change.recipeId, date, slot, scale, note, revision, ...values);
+  const upsert = (recipe: string | null) =>
+    versionStatement(db, {
+      table: "meals",
+      id,
+      revision,
+      capture: change._tag === "Capture",
+      values: { recipeId: change.recipeId, date, slot, scale, note, recipe },
+    });
 
   switch (change._tag) {
     case "Preserve":
@@ -135,13 +135,10 @@ function mealStatement(
         WHERE id=? AND revision=? AND recipeId IS ? AND recipe IS NOT NULL`)
         .bind(date, slot, scale, note, id, revision, change.recipeId);
     case "Capture":
-      return upsert(`(SELECT json_object('id',id,'title',title,'description',description,'servings',servings,
-        'minutes',minutes,'category',category,'photo',photo,'source',source,
-        'ingredients',json(ingredients),'instructions',json(instructions)) FROM recipes WHERE id=?2)`);
     case "Clear":
-      return upsert("NULL");
+      return upsert(null);
     case "Replace":
-      return upsert("?8", JSON.stringify(change.recipe));
+      return upsert(JSON.stringify(change.recipe));
   }
 }
 
@@ -225,32 +222,26 @@ export const saveCollection = Effect.fn("household.saveCollection")(function* (
   const collection = yield* validate(CollectionSchema, { ...input, name: input.name.trim() }, message);
   yield* validate(IdSchema, collection.id, message);
 
-  const [result, saved] = yield* commit(
-    db,
-    [
-      db
-        .prepare(`INSERT INTO collections(id,name) SELECT ?1,?2 WHERE NOT EXISTS
-          (SELECT 1 FROM collections WHERE name=?2 AND id<>?1)
-          AND (?3 IS NULL OR EXISTS (SELECT 1 FROM collections WHERE id=?1 AND revision=?3))
-          ON CONFLICT(id) DO UPDATE SET name=excluded.name WHERE collections.revision=?3`)
-        .bind(collection.id, collection.name, revision),
-    ],
-    {
-      data: `(SELECT json_object('collection',json_object('id',id,'revision',revision,'name',name)) FROM collections WHERE id=?)`,
-      bindings: [collection.id],
+  const { data } = yield* execute(db, { collection, revision }, ({ collection, revision }) => ({
+    replay: "ticket",
+    admission: {
+      kind: "changed",
+      statement: versionStatement(db, {
+        table: "collections",
+        id: collection.id,
+        revision,
+        values: collection,
+      }),
     },
-    [db.prepare("SELECT * FROM collections WHERE id=?").bind(collection.id)],
-  );
+    evidence: rowEvidence("collections", collection.id),
+    miss: () =>
+      new Conflict({
+        message:
+          "This collection changed, no longer exists, or its name is already in use. Reload before saving.",
+      }),
+  }));
 
-  if (!result.meta.changes)
-    return yield* new Conflict({
-      message:
-        "This collection changed, no longer exists, or its name is already in use. Reload before saving.",
-    });
-
-  return {
-    collection: yield* decodeCollection(saved.results[0]),
-  };
+  return { collection: yield* decodeCollection(data.collection) };
 });
 
 /** Deletes a collection; database triggers leave its recipes uncollected. */
@@ -308,20 +299,15 @@ export const saveMeal = Effect.fn("household.saveMeal")(function* (
     assets.push(...photo.statements);
   }
 
-  const [write, saved] = yield* commit(
-    db,
-    [mealStatement(db, meal, prepared, revision)],
-    {
-      data: `(SELECT json_object('meal',json_object('id',id,'revision',revision,'recipeId',recipeId,
-      'recipe',json(recipe),'date',date,'slot',slot,'scale',scale,'note',note)) FROM meals WHERE id=?)`,
-      bindings: [meal.id],
-    },
-    [db.prepare("SELECT * FROM meals WHERE id=?").bind(meal.id), ...assets],
-  );
+  const { data } = yield* execute(db, { meal, prepared, revision }, ({ meal, prepared, revision }) => ({
+    replay: "ticket",
+    admission: { kind: "changed", statement: mealStatement(db, meal, prepared, revision) },
+    evidence: rowEvidence("meals", meal.id),
+    after: assets,
+    miss: staleWrite,
+  }));
 
-  if (!write.meta.changes) return yield* staleWrite();
-
-  return { meal: yield* decodeMeal(saved.results[0]) };
+  return { meal: yield* decodeMeal(data.meal) };
 });
 
 /** Deletes only the observed meal version. */
@@ -358,27 +344,17 @@ export const saveShoppingList = Effect.fn("household.saveShoppingList")(function
     "Choose a list date and a label of 100 characters or less.",
   );
 
-  const [write, rows] = yield* commit(
-    db,
-    [
-      db
-        .prepare(
-          `INSERT INTO shopping_lists(id,date,label) SELECT ?1,?2,?3
-            WHERE ?4 IS NULL OR EXISTS (SELECT 1 FROM shopping_lists WHERE id=?1 AND revision=?4)
-            ON CONFLICT(id) DO UPDATE SET date=excluded.date,label=excluded.label WHERE shopping_lists.revision=?4`,
-        )
-        .bind(list.id, list.date, list.label, revision),
-    ],
-    {
-      data: `(SELECT json_object('list',json_object('id',id,'date',date,'label',label,'revision',revision)) FROM shopping_lists WHERE id=?)`,
-      bindings: [list.id],
+  const { data } = yield* execute(db, { list, revision }, ({ list, revision }) => ({
+    replay: "ticket",
+    admission: {
+      kind: "changed",
+      statement: versionStatement(db, { table: "shopping_lists", id: list.id, revision, values: list }),
     },
-    [db.prepare("SELECT id,date,label,revision FROM shopping_lists WHERE id=?").bind(list.id)],
-  );
+    evidence: rowEvidence("shopping_lists", list.id),
+    miss: staleWrite,
+  }));
 
-  if (!write.meta.changes) return yield* staleWrite();
-
-  return { list: yield* decodeShoppingList(rows.results[0]) };
+  return { list: yield* decodeShoppingList(data.list) };
 });
 
 /** Deletes the observed list version together with every item on it. */
@@ -478,29 +454,37 @@ export const addShoppingItems = Effect.fn("household.addShoppingItems")(function
   const valid = `EXISTS (SELECT 1 FROM shopping_lists WHERE id=?)
           AND NOT EXISTS (SELECT 1 FROM requested WHERE id IS NULL OR (saved IS NULL AND (attaching OR expected_count IS NOT NULL)))`;
 
-  // The receipt and the SQL guard see the same pre-write snapshot in this transaction.
-  const [known, list, before, , after] = yield* commit(
-    db,
-    [
-      db.prepare("SELECT id FROM groceries WHERE id IN (SELECT value FROM json_each(?))").bind(ids),
-      db.prepare("SELECT id FROM shopping_lists WHERE id=?").bind(listId),
-      db
-        .prepare(`SELECT list_id AS listId,grocery_id AS groceryId,checked,packages FROM shopping_list_items
-        WHERE list_id=? AND grocery_id IN (SELECT value FROM json_each(?))`)
-        .bind(listId, ids),
-    ],
-    {
-      // Store the reviewed purchases before the upsert. Replays apply the same decision to
-      // those facts, including successful batches where every item conflicted.
-      data: `json_object('before',(SELECT json_group_array(json_object('listId',list_id,'groceryId',grocery_id,
-        'checked',checked,'packages',packages)) FROM shopping_list_items
-        WHERE list_id=? AND grocery_id IN (SELECT value FROM json_each(?))))`,
-      when: `(${requested} SELECT ${valid})`,
-      bindings: [listId, ids, ...chunks, listId, listId],
-    },
-    [
-      db
-        .prepare(`${requested}
+  const after = includeItems
+    ? db
+        .prepare(`SELECT ${shoppingItemColumns} FROM shopping_list_items
+    WHERE list_id=? AND grocery_id IN (SELECT value FROM json_each(?))`)
+        .bind(listId, ids)
+    : undefined;
+
+  // Every conflict is still an admitted result. Freeze its purchases before the merge.
+  const saved = yield* execute(db, { listId, chunks, ids }, ({ listId, chunks, ids }) => {
+    const known = db
+      .prepare("SELECT id FROM groceries WHERE id IN (SELECT value FROM json_each(?))")
+      .bind(ids);
+
+    const list = db.prepare("SELECT id FROM shopping_lists WHERE id=?").bind(listId);
+
+    return {
+      replay: "ticket",
+      before: [known, list],
+      admission: {
+        kind: "predicate",
+        test: { sql: `(${requested} SELECT ${valid})`, bindings: [...chunks, listId, listId] },
+      },
+      evidence: {
+        sql: `json_object('before',(SELECT json_group_array(json_object('listId',list_id,'groceryId',grocery_id,
+          'checked',checked,'packages',packages)) FROM shopping_list_items
+          WHERE list_id=? AND grocery_id IN (SELECT value FROM json_each(?))))`,
+        bindings: [listId, ids],
+      },
+      after: [
+        db
+          .prepare(`${requested}
         INSERT INTO shopping_list_items(list_id,grocery_id,checked,packages,sources,checked_at)
         SELECT ?,id,CASE WHEN saved IS NULL OR replacing THEN pickup ELSE picked END,
           COALESCE(quantity,saved,1),reasons,CASE WHEN pickup THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') END
@@ -518,36 +502,35 @@ export const addShoppingItems = Effect.fn("household.addShoppingItems")(function
             UNION ALL SELECT value FROM json_each(excluded.sources)
               WHERE value NOT IN (SELECT value FROM json_each(shopping_list_items.sources))
             LIMIT ${shoppingSourceLimit}))`)
-        .bind(...chunks, listId, listId, listId),
-      // A source-only merge can keep a count the client has never seen. Read it before another writer can act.
-      ...(includeItems
-        ? [
-            db
-              .prepare(`SELECT ${shoppingItemColumns} FROM shopping_list_items
-            WHERE list_id=? AND grocery_id IN (SELECT value FROM json_each(?))`)
-              .bind(listId, ids),
-          ]
-        : []),
-    ],
-  );
+          .bind(...chunks, listId, listId, listId),
+        ...(after ? [after] : []),
+      ],
+      miss(result) {
+        if (result(known).results.length !== additions.length)
+          return new MissingReference({
+            message:
+              "Some of those groceries no longer exist. Refresh the groceries before adding them; no items were added.",
+          });
 
-  if (known.results.length !== additions.length)
-    return yield* new MissingReference({
-      message:
-        "Some of those groceries no longer exist. Refresh the groceries before adding them; no items were added.",
-    });
+        return result(list).results.length ? missingPurchase() : missingList();
+      },
+    };
+  });
 
-  if (!list.results.length) return yield* missingList();
+  const result = yield* shoppingReceipt(additions, saved.data.before);
 
-  const result = yield* shoppingReceipt(additions, before.results);
-
-  return after ? { ...result, items: yield* decodeShoppingItems(after.results) } : result;
+  return after ? { ...result, items: yield* decodeShoppingItems(saved.result(after).results) } : result;
 });
+
+const missingPurchase = () =>
+  new MissingReference({
+    message: "A reviewed grocery is no longer on this list. Refresh the list; no items were added.",
+  });
 
 /** The same pre-write rows determine the first response and any replay, even after a later shop. */
 export const shoppingReceipt = Effect.fn("household.shoppingReceipt")(function* (
   additions: readonly ShoppingAddition[],
-  before: readonly unknown[],
+  before: typeof Schema.Json.Type,
 ) {
   const existing = new Map((yield* decodePurchases(before)).map((row) => [row.groceryId, row]));
 
@@ -570,10 +553,7 @@ export const shoppingReceipt = Effect.fn("household.shoppingReceipt")(function* 
         unchanged.push(item.groceryId);
         break;
       case "conflict": {
-        if (!decision.prior)
-          return yield* new MissingReference({
-            message: "A reviewed grocery is no longer on this list. Refresh the list; no items were added.",
-          });
+        if (!decision.prior) return yield* missingPurchase();
         const { groceryId, checked, packages } = decision.prior;
         conflicts.push({ groceryId, checked, packages });
         break;
@@ -597,41 +577,38 @@ export const setShoppingItem = Effect.fn("household.setShoppingItem")(function* 
     "Choose checked or unchecked and a whole package count.",
   );
 
-  const update = db
-    .prepare(
-      `UPDATE shopping_list_items SET
+  yield* execute(db, { listId, groceryId, patch }, ({ listId, groceryId, patch }) => {
+    const existing = db
+      .prepare("SELECT 1 FROM shopping_list_items WHERE list_id=? AND grocery_id=?")
+      .bind(listId, groceryId);
+
+    const update = db
+      .prepare(
+        `UPDATE shopping_list_items SET
           checked=COALESCE(?3,checked),
           checked_at=CASE WHEN ?3 IS NULL OR ?3=checked THEN checked_at
             WHEN ?3=1 THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE NULL END,
           packages=COALESCE(?4,packages)
         WHERE list_id=?1 AND grocery_id=?2 AND (?5 IS NULL OR packages=?5)`,
-    )
-    .bind(listId, groceryId, patch.checked ?? null, patch.packages ?? null, patch.expectedPackages ?? null);
+      )
+      .bind(listId, groceryId, patch.checked ?? null, patch.packages ?? null, patch.expectedPackages ?? null);
 
-  // Only a guarded update can miss an existing row. Distinguish that from removal in the same snapshot.
-  const [result, existing] = yield* commit(
-    db,
-    [update],
-    {},
-    patch.expectedPackages === undefined
-      ? []
-      : [
-          db
-            .prepare("SELECT 1 FROM shopping_list_items WHERE list_id=? AND grocery_id=?")
-            .bind(listId, groceryId),
-        ],
-  );
-
-  if (!result.meta.changes && existing?.results.length)
-    return yield* new Conflict({
-      message:
-        "The amount changed while you were editing. Cancel and reopen the amount to edit the latest count.",
-    });
-
-  if (!result.meta.changes)
-    return yield* new MissingReference({
-      message: "That grocery is no longer on this list. Refresh the list before changing it.",
-    });
+    return {
+      replay: "ticket",
+      admission: { kind: "changed", statement: update },
+      evidence: acknowledged,
+      after: [existing],
+      miss: (result) =>
+        result(existing).results.length
+          ? new Conflict({
+              message:
+                "The amount changed while you were editing. Cancel and reopen the amount to edit the latest count.",
+            })
+          : new MissingReference({
+              message: "That grocery is no longer on this list. Refresh the list before changing it.",
+            }),
+    };
+  });
 
   return ok;
 });
@@ -642,19 +619,21 @@ export const removeShoppingItems = Effect.fn("household.removeShoppingItems")(fu
   listId: string,
   groceryIds: readonly GroceryId[],
 ) {
-  const [result] = yield* commit(
-    db,
-    [
+  const { data } = yield* execute(db, { listId, groceryIds }, ({ listId, groceryIds }) => ({
+    replay: "ticket",
+    before: [
       db
         .prepare(
           "DELETE FROM shopping_list_items WHERE list_id=? AND grocery_id IN (SELECT value FROM json_each(?))",
         )
         .bind(listId, JSON.stringify(groceryIds)),
     ],
-    { when: "1", data: "json_object('removed',changes())" },
-  );
+    admission: { kind: "predicate", test: { sql: "1", bindings: [] } },
+    evidence: { sql: "json_object('removed',changes())", bindings: [] },
+    miss: staleWrite,
+  }));
 
-  return { removed: result.meta.changes ?? 0 };
+  return yield* decodeStored(Schema.Struct({ removed: Schema.Int }))(data);
 });
 
 /** Replaces both saved shopping sequences after validating uniqueness and size. */
@@ -665,22 +644,25 @@ export const setShoppingOrder = Effect.fn("household.setShoppingOrder")(function
 ) {
   const order = yield* validate(ShoppingOrderSchema, input, "Shopping order must contain unique strings.");
 
-  const [result, saved] = yield* commit(
-    db,
-    [
-      db
-        .prepare(
-          "INSERT INTO shopping_order(id,aisles,items) SELECT 1,?1,?2 WHERE ?3 IS NULL OR EXISTS (SELECT 1 FROM shopping_order WHERE id=1 AND revision=?3) ON CONFLICT(id) DO UPDATE SET aisles=excluded.aisles,items=excluded.items WHERE shopping_order.revision=?3",
-        )
-        .bind(JSON.stringify(order.aisles), JSON.stringify(order.items), revision),
-    ],
-    { data: `(SELECT json_object('ok',json('true'),'revision',revision) FROM shopping_order WHERE id=1)` },
-    [db.prepare("SELECT revision FROM shopping_order WHERE id=1")],
-  );
+  const { data } = yield* execute(db, { order, revision }, ({ order, revision }) => ({
+    replay: "ticket",
+    admission: {
+      kind: "changed",
+      statement: versionStatement(db, {
+        table: "shopping_order",
+        id: 1,
+        revision,
+        values: { aisles: JSON.stringify(order.aisles), items: JSON.stringify(order.items) },
+      }),
+    },
+    evidence: {
+      sql: `(SELECT json_object('ok',json('true'),'revision',revision) FROM shopping_order WHERE id=1)`,
+      bindings: [],
+    },
+    miss: staleWrite,
+  }));
 
-  if (!result.meta.changes) return yield* staleWrite();
-
-  const token = yield* decodeRevision(saved.results[0]);
+  const token = yield* decodeRevision(data);
 
   return { ...ok, ...token };
 });
@@ -702,11 +684,17 @@ export const addDemoData = Effect.fn("household.addDemoData")(function* (
   );
 
   const linkedSamples = yield* matchRecipeIngredients(db, sampleRecipes, [...groceries, ...additions]);
-  const { admission, following } = sampleStatements(db, today, additions, linkedSamples);
-  const [list] = yield* commit(db, [admission], {}, following);
+  yield* execute(db, { today, additions, linkedSamples }, ({ today, additions, linkedSamples }) => {
+    const { admission, following } = sampleStatements(db, today, additions, linkedSamples);
 
-  if (!list.meta.changes)
-    return yield* new Conflict({ message: "Sample recipes are only added to an empty household." });
+    return {
+      replay: "ticket",
+      admission: { kind: "changed", statement: admission },
+      evidence: acknowledged,
+      after: following,
+      miss: () => new Conflict({ message: "Sample recipes are only added to an empty household." }),
+    };
+  });
 
   return ok;
 });

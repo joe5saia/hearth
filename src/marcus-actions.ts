@@ -1,5 +1,5 @@
 import { Option, Schema } from "effect";
-import type { Outcome, Publication } from "./storage";
+import type { Publication } from "./storage";
 
 /** A household member's message a support call acts through. */
 export type TicketMessage = { ticketId: string; messageId: string; authorId: string; authorName: string };
@@ -158,38 +158,34 @@ export async function actOnce(
 
   // A plain INSERT is the fence: a concurrent winner rolls back this entire batch, including
   // statements preceding the claim. No pending key is visible between transactions.
-  const prepare = ({
-    when = "changes()>0",
-    data = `json_object('ok',json('true'))`,
-    bindings = [],
-    snapshots,
-  }: Outcome) => {
-    return {
-      receipt: [
-        db
-          .prepare(`INSERT INTO mcp_idempotency(principal,key,request_hash,created_at,result)
-        SELECT ?,?,?,?,json_object('receipt',?,'data',json(${data})) WHERE ${when}`)
-          .bind(principal, key, hash, now, receipt, ...bindings),
-        db
-          .prepare(`INSERT INTO marcus_actions(ticket_id,message_id,author_id,author_name,tool,arguments,receipt)
-        SELECT ?,?,?,?,?,?,? WHERE changes()=1`)
-          .bind(
-            message.ticketId,
-            message.messageId,
-            message.authorId,
-            message.authorName,
-            call.params.name,
-            parts.length ? JSON.stringify({ argumentParts: parts.length }) : args,
-            receipt,
-          ),
-        ...parts,
-      ],
-      snapshots: snapshots?.(receipt) ?? [],
-    };
-  };
+  const prepare: Publication["prepare"] = ({ sql, bindings }) => [
+    db
+      .prepare(`INSERT INTO mcp_idempotency(principal,key,request_hash,created_at,result)
+        SELECT ?,?,?,?,json_object('receipt',?,'data',json(data)) FROM (${sql})
+        RETURNING json_extract(result,'$.data') AS data`)
+      .bind(principal, key, hash, now, receipt, ...bindings),
+    db
+      .prepare(`INSERT INTO marcus_actions(ticket_id,message_id,author_id,author_name,tool,arguments,receipt)
+        SELECT ?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM mcp_idempotency
+          WHERE principal=? AND key=? AND json_extract(result,'$.receipt')=?)`)
+      .bind(
+        message.ticketId,
+        message.messageId,
+        message.authorId,
+        message.authorName,
+        call.params.name,
+        parts.length ? JSON.stringify({ argumentParts: parts.length }) : args,
+        receipt,
+        principal,
+        key,
+        receipt,
+      ),
+    ...parts,
+  ];
 
   const response = await serve(request, {
     publish: {
+      receipt,
       prepare,
       settle(outcome) {
         // A later read or external delivery failure cannot undo an acknowledged commit.
@@ -219,10 +215,12 @@ export async function actOnce(
     } else {
       // A successful no-op still needs a receipt so a retry cannot become a new edit.
       try {
-        await db.batch(
-          prepare({ when: "1", data: "?", bindings: [JSON.stringify(outcome.result.structuredContent)] })
-            .receipt,
-        );
+        await db.batch([
+          ...prepare({
+            sql: "SELECT ? AS data",
+            bindings: [JSON.stringify(outcome.result.structuredContent)],
+          }),
+        ]);
 
         return response;
       } catch (error) {

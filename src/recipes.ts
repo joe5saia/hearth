@@ -19,6 +19,10 @@ import {
   Publication,
   ValidationError,
   commit,
+  execute,
+  acknowledged,
+  versionStatement,
+  deleteVersion,
   database,
   decodeStored,
   staleWrite,
@@ -47,26 +51,17 @@ export const decodeRecipes = decodeStored(
 
 /** Builds a conditional write; null permits creation only, never replacement. */
 export function recipeStatement(db: D1Database, recipe: Recipe, expectedRevision: string | null) {
-  return db
-    .prepare(`INSERT INTO recipes (id,title,description,servings,minutes,category,photo,source,ingredients,instructions)
-    SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10 WHERE ?11 IS NULL OR EXISTS (SELECT 1 FROM recipes WHERE id=?1 AND revision=?11)
-    ON CONFLICT(id) DO UPDATE SET title=excluded.title,description=excluded.description,
-    servings=excluded.servings,minutes=excluded.minutes,category=excluded.category,photo=excluded.photo,
-    source=excluded.source,ingredients=excluded.ingredients,instructions=excluded.instructions
-    WHERE recipes.revision=?11`)
-    .bind(
-      recipe.id,
-      recipe.title.trim(),
-      recipe.description,
-      recipe.servings,
-      recipe.minutes,
-      recipe.category,
-      recipe.photo,
-      recipe.source,
-      JSON.stringify(recipe.ingredients),
-      JSON.stringify(recipe.instructions),
-      expectedRevision,
-    );
+  return versionStatement(db, {
+    table: "recipes",
+    id: recipe.id,
+    revision: expectedRevision,
+    values: {
+      ...recipe,
+      title: recipe.title.trim(),
+      ingredients: JSON.stringify(recipe.ingredients),
+      instructions: JSON.stringify(recipe.instructions),
+    },
+  });
 }
 
 const recipesById = Effect.fn("recipes.byId")(function* (db: D1Database, ids: readonly RecipeId[]) {
@@ -417,18 +412,19 @@ export const saveRecipe = Effect.fn("recipes.saveRecipe")(function* (
   const [linked] = yield* matchRecipeIngredients(db, [decoded]);
   const photo = yield* preparePhoto(db, linked.photo);
 
-  // Existence check, guarded write and assets share one transaction; concurrent creates cannot both win.
-  const [existing, saved] = yield* database(() =>
-    db.batch([
-      db.prepare("SELECT id FROM recipes WHERE id=?").bind(linked.id),
-      recipeStatement(db, { ...linked, photo: photo.photo }, revision),
-      ...photo.statements,
-    ]),
-  );
+  yield* execute(db, { linked, revision }, ({ linked, revision }) => ({
+    replay: "local",
+    admission: {
+      kind: "changed",
+      statement: recipeStatement(db, { ...linked, photo: photo.photo }, revision),
+    },
+    evidence: acknowledged,
+    after: photo.statements,
+    miss: staleWrite,
+  }));
 
-  if (!saved.meta.changes) return yield* staleWrite();
-
-  return { ok: true as const, created: !existing.results.length };
+  // Only create-only admission can insert a new row.
+  return { ok: true as const, created: revision === null };
 });
 
 /** Deletes the observed recipe version; the database detaches meals without changing their snapshots. */
@@ -437,16 +433,16 @@ export const deleteRecipe = Effect.fn("recipes.deleteRecipe")(function* (
   id: RecipeId,
   revision: string | null,
 ) {
-  const [result] = yield* commit(db, [
-    db.prepare("DELETE FROM recipes WHERE id=? AND revision=?").bind(id, revision),
-  ]);
-
-  if (!result.meta.changes)
-    return yield* new Conflict({
-      message: "This recipe changed or no longer exists. Reload before deleting it.",
-    });
-
-  return { ok: true as const };
+  return yield* deleteVersion(
+    db,
+    "recipes",
+    id,
+    revision,
+    () =>
+      new Conflict({
+        message: "This recipe changed or no longer exists. Reload before deleting it.",
+      }),
+  );
 });
 
 /** Downloads and validates an import draft without persisting it. */

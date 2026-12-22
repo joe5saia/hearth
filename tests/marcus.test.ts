@@ -1015,13 +1015,112 @@ function ticketRequest(messageId: string, name: string, args: Json, id = 1) {
 
 const answers = ["refused", "late", "lost"] as const;
 
-it.each(answers)("freezes shopping writes at the D1 boundary: %s", async (answer) => {
+async function ticketRace() {
   const db = await worker.getD1Database("DB", "mcp");
   const messageId = randomUUID();
-  await site("joe", "/api/marcus/tickets", { ticketId: randomUUID(), messageId, text: "Shop" });
+  await site("joe", "/api/marcus/tickets", { ticketId: randomUUID(), messageId, text: "Plan dinner" });
   const message = await ticketMessage(db, messageId);
 
   if (!message) throw new Error("Missing ticket message");
+
+  const counts = () =>
+    db
+      .prepare(`SELECT
+    (SELECT count(*) FROM marcus_actions) audits,
+    (SELECT count(*) FROM mcp_idempotency WHERE result IS NOT NULL) receipts,
+    (SELECT count(*) FROM event_outbox) outbox`)
+      .first();
+
+  const send = async (connection: D1Database, input: Request) => {
+    const response = await recipeMcp(
+      connection,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      {},
+      { household: true, ticket: { principal: "support", message } },
+    ).fetch(input);
+
+    const rpc = JSONRPCResponseSchema.parse(await response.json());
+
+    if ("error" in rpc) throw new Error(rpc.error.message);
+
+    return CallToolResultSchema.parse(rpc.result);
+  };
+
+  return { db, messageId, send, counts };
+}
+
+it.each(answers)("freezes versioned writes at the D1 boundary: %s", async (answer) => {
+  const { db, messageId, send, counts } = await ticketRace();
+
+  const read = async () =>
+    (await db.prepare("SELECT * FROM collections WHERE id IN ('alpha','beta') ORDER BY id").all()).results;
+
+  const snapshot = async () => ({ rows: await read(), counts: await counts() });
+  await db.prepare("INSERT INTO collections(id,name) VALUES('alpha','Original'),('beta','Neighbor')").run();
+  const refused = answer === "refused";
+
+  for (const remove of [false, true]) {
+    const [original, neighbor] = await read();
+    const expectedRevision = Schema.decodeUnknownSync(Schema.String)(original.revision);
+
+    const request = ticketRequest(messageId, remove ? "delete_collection" : "save_collection", {
+      id: "alpha",
+      expectedRevision,
+      ...(!remove && { name: "Approved" }),
+    });
+
+    request.headers.set("Idempotency-Key", randomUUID());
+    let saved;
+    const n = remove ? 2 : 1;
+
+    const first = await writeRace(db, {
+      request,
+      answer,
+      table: "collections",
+      send,
+      snapshot,
+      async before() {
+        const row = refused ? original : neighbor;
+
+        const changed = await db
+          .prepare("UPDATE collections SET name=? WHERE id=? RETURNING id")
+          .bind(`Other ${n}`, row.id)
+          .all();
+
+        expect(changed.results).toEqual([{ id: row.id }]);
+      },
+      async committed() {
+        const rows = await read();
+        expect(rows.at(-1)).toMatchObject(refused ? neighbor : { id: "beta", name: `Other ${n}` });
+
+        if (remove && !refused) expect(rows).toHaveLength(1);
+        else {
+          expect(rows[0]).toMatchObject({ id: "alpha", name: refused ? `Other ${n}` : "Approved" });
+          expect(rows[0].revision).not.toBe(expectedRevision);
+          saved = rows[0];
+        }
+
+        expect(await counts()).toEqual({ audits: refused ? 0 : n, receipts: refused ? n - 1 : n, outbox: 0 });
+      },
+      async later() {
+        await db.prepare("DELETE FROM collections WHERE id='alpha'").run();
+        await db.prepare("INSERT INTO collections(id,name) VALUES('alpha','Restored')").run();
+        // Restore the *exact* observed token, so a missing refusal receipt would authorize this retry.
+        await db.prepare("UPDATE collections SET revision=? WHERE id='alpha'").bind(expectedRevision).run();
+      },
+    });
+
+    if (refused) expect(first.isError).toBe(true);
+    else expect(first.structuredContent).toEqual(remove ? { ok: true } : { collection: saved });
+    expect(await counts()).toEqual({ audits: refused ? 0 : n, receipts: n, outbox: 0 });
+  }
+});
+
+it.each(answers)("freezes shopping writes at the D1 boundary: %s", async (answer) => {
+  const { db, messageId, send, counts } = await ticketRace();
   await db.batch([
     db.prepare("INSERT INTO shopping_lists(id,date) VALUES('trip','2033-06-11'),('other','2033-06-12')"),
     db.prepare(`INSERT INTO groceries(id,name,url,aisle,quantity,unit,aliases) VALUES
@@ -1040,12 +1139,7 @@ it.each(answers)("freezes shopping writes at the D1 boundary: %s", async (answer
 
   const snapshot = async () => ({
     rows: await rows(),
-    counts: await db
-      .prepare(`SELECT
-    (SELECT count(*) FROM marcus_actions) audits,
-    (SELECT count(*) FROM mcp_idempotency WHERE result IS NOT NULL) receipts,
-    (SELECT count(*) FROM event_outbox) outbox`)
-      .first(),
+    counts: await counts(),
   });
 
   const neighbor = (await rows())[0];
@@ -1079,23 +1173,7 @@ it.each(answers)("freezes shopping writes at the D1 boundary: %s", async (answer
       answer,
       table: "shopping_list_items",
       snapshot,
-      async send(connection, input) {
-        const response = await recipeMcp(
-          connection,
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          {},
-          { household: true, ticket: { principal: "support", message } },
-        ).fetch(input);
-
-        const rpc = JSONRPCResponseSchema.parse(await response.json());
-
-        if ("error" in rpc) throw new Error(rpc.error.message);
-
-        return CallToolResultSchema.parse(rpc.result);
-      },
+      send,
       async before() {
         const change =
           refused && !patch

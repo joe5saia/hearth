@@ -1,4 +1,5 @@
 import { Context, Effect, Option, Schema } from "effect";
+import { SavedMealSchema, SavedGrocerySchema, SavedCollectionSchema, ShoppingListSchema } from "./domain";
 import { record } from "./observability";
 
 /** Caller input failed validation; message is safe for public responses. */
@@ -56,18 +57,112 @@ export const checkRevision = Effect.fn("storage.checkRevision")(function* (
   return revision;
 });
 
+// Only these columns can be replaced. Never derive identifiers or a replacement set from a request.
+const columns = {
+  recipes: [
+    "title",
+    "description",
+    "servings",
+    "minutes",
+    "category",
+    "photo",
+    "source",
+    "ingredients",
+    "instructions",
+  ],
+  meals: ["recipeId", "date", "slot", "scale", "note", "recipe"],
+  groceries: ["name", "url", "aisle", "quantity", "unit", "aliases"],
+  shopping_lists: ["date", "label"],
+  collections: ["name"],
+  shopping_order: ["aisles", "items"],
+} as const;
+
+type Table = keyof typeof columns;
+
+type Version = {
+  [K in Table]: {
+    readonly table: K;
+    readonly id: K extends "shopping_order" ? 1 : string;
+    readonly revision: string | null;
+    readonly values: Readonly<Record<(typeof columns)[K][number], string | number | null>>;
+  } & (K extends "meals" ? { readonly capture: boolean } : {});
+}[Table];
+
+/** Creates only on null, replaces only a live version. Additional domain checks share the same statement. */
+export function versionStatement(db: D1Database, target: Version) {
+  const { table, id, revision, values } = target;
+  const fields: readonly string[] = columns[table];
+  const value: Readonly<Record<string, string | number | null>> = values;
+  const args: (string | number | null)[] = [id, revision];
+  const parameter = (field: string) => `?${fields.indexOf(field) + 3}`;
+  const recipe = parameter("recipeId");
+
+  const condition =
+    table === "meals"
+      ? `${recipe} IS NULL OR EXISTS (SELECT 1 FROM recipes WHERE id=${recipe})`
+      : table === "collections"
+        ? `NOT EXISTS (SELECT 1 FROM collections WHERE name=${parameter("name")} AND id<>?1)`
+        : "1";
+
+  const input = fields.map((field) => {
+    if (field === "recipe" && table === "meals" && target.capture)
+      return `(SELECT json_object('id',id,'title',title,'description',description,'servings',servings,
+        'minutes',minutes,'category',category,'photo',photo,'source',source,
+        'ingredients',json(ingredients),'instructions',json(instructions)) FROM recipes WHERE id=${recipe})`;
+
+    return `?${args.push(value[field])}`;
+  });
+
+  // The meal intent trigger distinguishes explicit relinking from a legacy writer by revision.
+  const rotate = table === "meals" ? ", revision=lower(hex(randomblob(16)))" : "";
+
+  return db
+    .prepare(`INSERT INTO ${table}(id,${fields.join(",")}) SELECT ?1,${input.join(",")}
+    WHERE (${condition}) AND (?2 IS NULL OR EXISTS (SELECT 1 FROM ${table} WHERE id=?1 AND revision=?2))
+    ON CONFLICT(id) DO UPDATE SET ${fields.map((field) => `${field}=excluded.${field}`).join(",")}${rotate}
+    WHERE ${table}.revision=?2`)
+    .bind(...args);
+}
+
+// MCP also returns JSON text. Use the decoder's key order so retries return the same bytes.
+const projections = {
+  meals: { name: "meal", fields: SavedMealSchema.fields },
+  groceries: { name: "grocery", fields: SavedGrocerySchema.fields },
+  shopping_lists: { name: "list", fields: ShoppingListSchema.fields },
+  collections: { name: "collection", fields: SavedCollectionSchema.fields },
+} as const;
+
+/** Read the post-trigger row once, in the same shape for ordinary responses and durable ticket receipts. */
+export function rowEvidence(table: keyof typeof projections, id: string): Expression {
+  const projection = projections[table];
+
+  const fields = Object.keys(projection.fields).map(
+    (key) => `'${key}',${key === "aliases" || key === "recipe" ? `json(${key})` : key}`,
+  );
+
+  return {
+    sql: `(SELECT json_object('${projection.name}',json_object(${fields.join(",")})) FROM ${table} WHERE id=?)`,
+    bindings: [id],
+  };
+}
+
 /** Deletes exactly the observed version; never treats a missing target as success. */
 export const deleteVersion = Effect.fn("storage.deleteVersion")(function* (
   db: D1Database,
-  table: "meals" | "shopping_lists" | "collections",
+  table: Exclude<Table, "shopping_order">,
   id: string,
   revision: string | null,
+  miss: () => Conflict = staleWrite,
 ) {
-  const [result] = yield* commit(db, [
-    db.prepare(`DELETE FROM ${table} WHERE id=? AND revision=?`).bind(id, revision),
-  ]);
-
-  if (!result.meta.changes) return yield* staleWrite();
+  yield* execute(db, { table, id, revision }, ({ table, id, revision }) => ({
+    replay: "ticket",
+    admission: {
+      kind: "changed",
+      statement: db.prepare(`DELETE FROM ${table} WHERE id=? AND revision=?`).bind(id, revision),
+    },
+    evidence: acknowledged,
+    miss,
+  }));
 
   return { ok: true as const };
 });
@@ -146,21 +241,21 @@ const DatabaseResult = Schema.Struct({
   }),
 });
 
-/** SQL evidence for a successful write. By default the preceding statement must have changed a row. */
-export type Outcome = {
+type Outcome = {
   readonly when?: string;
   readonly data?: string;
   readonly bindings?: readonly (string | number)[];
   readonly snapshots?: (receipt: string) => D1PreparedStatement[];
 };
 
-/** The first statement claims the key. Only its acknowledged insert proves publication. */
+/** A single SQL expression with its bound values, never interpolated request data. */
+export type Expression = { readonly sql: string; readonly bindings: readonly (string | number | null)[] };
+
+/** Only an admitted transaction can publish its evidence under the ticket's key. */
 export type Publication = {
-  readonly prepare: (outcome: Outcome) => {
-    receipt: D1PreparedStatement[];
-    snapshots: D1PreparedStatement[];
-  };
-  readonly settle: (outcome: "committed" | "refused" | "unresolved") => void;
+  readonly receipt: string;
+  readonly prepare: (decision: Expression) => readonly [D1PreparedStatement, ...D1PreparedStatement[]];
+  readonly settle: (outcome: "committed" | "refused" | "miss" | "unresolved") => void;
 };
 
 /** Only ticket-authorized calls attach a durable receipt to the household transaction. */
@@ -168,7 +263,75 @@ export const Publication = Context.Reference<Publication | undefined>("hearth/Pu
   defaultValue: () => undefined,
 });
 
-/** Publish immediately after the guarded statement, before any other writes can replace changes(). */
+/** The guard is the last mutation before the decision. SELECTs and triggers cannot replace its count. */
+const affected = { sql: "changes()>0", bindings: [] };
+
+/** Evidence for operations whose public result is just an acknowledgement. */
+export const acknowledged = { sql: `json_object('ok',json('true'))`, bindings: [] };
+
+/** All effects are in one batch. The decision can precede a guarded merge or follow a conditional write. */
+export type WritePlan = {
+  readonly replay: "ticket" | "local";
+  readonly admission:
+    | { readonly kind: "changed"; readonly statement: D1PreparedStatement }
+    | { readonly kind: "predicate"; readonly test: Expression };
+  readonly evidence: Expression;
+  readonly before?: readonly D1PreparedStatement[];
+  readonly after?: readonly D1PreparedStatement[];
+  readonly miss: (result: ResultOf) => Conflict | MissingReference | NotFound;
+};
+
+type ResultOf = (statement: D1PreparedStatement) => D1Result;
+
+const decision = (test: Expression, data: Expression): Expression => ({
+  sql: `SELECT ${data.sql} AS data WHERE ${test.sql}`,
+  bindings: [...data.bindings, ...test.bindings],
+});
+
+/** Bind one immutable observation. The returned row is also the receipt; no row means no success audit. */
+export const execute = Effect.fn("storage.execute")(function* <T extends object>(
+  db: D1Database,
+  target: Readonly<T>,
+  build: (target: Readonly<T>) => WritePlan,
+) {
+  const plan = build(target);
+  const publish = plan.replay === "ticket" ? yield* Publication : undefined;
+  const guard = plan.admission;
+  const proof = decision(guard.kind === "changed" ? affected : guard.test, plan.evidence);
+
+  const [answer, ...audit] = publish
+    ? publish.prepare(proof)
+    : [db.prepare(proof.sql).bind(...proof.bindings)];
+
+  const batch = [
+    ...(plan.before ?? []),
+    ...(guard.kind === "changed" ? [guard.statement] : []),
+    answer,
+    ...audit,
+    ...(plan.after ?? []),
+  ];
+
+  publish?.settle("unresolved");
+  const results = yield* database(() => db.batch(batch));
+  const result: ResultOf = (statement) => results[batch.indexOf(statement)];
+  const row = result(answer).results[0];
+
+  if (!row) {
+    publish?.settle("refused");
+
+    return yield* plan.miss(result);
+  }
+
+  publish?.settle("committed");
+
+  const { data } = yield* decodeStored(
+    Schema.Struct({ data: Schema.fromJsonString(Schema.Record(Schema.String, Schema.Json)) }),
+  )(row);
+
+  return { data, result };
+});
+
+/** Publish legacy snapshot batches through the same ticket fence. */
 export const commit = Effect.fn("storage.commit")(function* (
   db: D1Database,
   writes: D1PreparedStatement[],
@@ -179,7 +342,12 @@ export const commit = Effect.fn("storage.commit")(function* (
 
   if (!publish) return yield* database(() => db.batch([...writes, ...following]));
 
-  const { receipt, snapshots } = publish.prepare(outcome);
+  const receipt = publish.prepare({
+    sql: `SELECT ${outcome.data ?? acknowledged.sql} AS data WHERE ${outcome.when ?? affected.sql}`,
+    bindings: outcome.bindings ?? [],
+  });
+
+  const snapshots = outcome.snapshots?.(publish.receipt) ?? [];
   publish.settle("unresolved");
   const results = yield* database(() => db.batch([...writes, ...receipt, ...snapshots, ...following]));
   const [claim] = results.splice(writes.length, receipt.length);
