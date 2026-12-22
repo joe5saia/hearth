@@ -556,15 +556,15 @@ afterAll(async () => {
   await worker?.dispose();
 });
 
-// Ordinary legacy scenarios deliberately read fresh state; regression scenarios use raw requests.
-const send = async (path: string, method: string, body: string) => {
-  const dispatch = () =>
-    worker.dispatchFetch(`http://localhost/api/${path}`, {
-      method,
-      headers: { "Content-Type": "application/json" },
-      body,
-    });
+const send = (path: string, method: string, body: string) =>
+  worker.dispatchFetch(`http://localhost/api/${path}`, {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body,
+  });
 
+// Opt in only for setup and sequential edits. Never use for a retry or a delayed draft.
+const sendAtCurrentRevision = async (path: string, method: string, body: string) => {
   const resource = path.split("/")[0];
 
   if (
@@ -585,7 +585,7 @@ const send = async (path: string, method: string, body: string) => {
     try {
       input = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Json))(JSON.parse(body || "{}"));
     } catch {
-      return dispatch();
+      return send(path, method, body);
     }
 
     if (!("expectedRevision" in input)) {
@@ -610,7 +610,7 @@ const send = async (path: string, method: string, body: string) => {
       } catch {
         body = JSON.stringify({ ...input, expectedRevision: "invalid-id" });
 
-        return dispatch();
+        return send(path, method, body);
       }
 
       const row =
@@ -626,11 +626,7 @@ const send = async (path: string, method: string, body: string) => {
     }
   }
 
-  return worker.dispatchFetch(`http://localhost/api/${path}`, {
-    method,
-    headers: { "Content-Type": "application/json" },
-    body,
-  });
+  return send(path, method, body);
 };
 
 // Historical writer intentionally predates revision and snapshot columns.
@@ -924,12 +920,7 @@ describe("real Worker with disposable SQLite D1", () => {
   });
 
   it("rejects stale, missing, creation-conflicting and deleted-version writes for every structural resource", async () => {
-    const raw = (path: string, method: string, input: JsonBody) =>
-      worker.dispatchFetch(`http://localhost/api/${path}`, {
-        method,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(input),
-      });
+    const raw = (path: string, method: string, input: JsonBody) => send(path, method, JSON.stringify(input));
 
     const read = async () =>
       Schema.decodeUnknownSync(HouseholdSchema)(
@@ -1085,8 +1076,8 @@ describe("real Worker with disposable SQLite D1", () => {
         await (await worker.dispatchFetch("http://localhost/api/household")).json(),
       );
 
-    await send("recipes", "PUT", JSON.stringify(sampleRecipes[0]));
-    await send("meals", "PUT", JSON.stringify(meal));
+    await sendAtCurrentRevision("recipes", "PUT", JSON.stringify(sampleRecipes[0]));
+    await sendAtCurrentRevision("meals", "PUT", JSON.stringify(meal));
     const stale = (await read()).meals[0];
 
     if (!stale.revision || !stale.recipe) throw new Error("Missing meal");
@@ -1120,7 +1111,7 @@ describe("real Worker with disposable SQLite D1", () => {
     expect(
       (await raw(`meals/${stale.id}`, "PATCH", { note: "Recreate", expectedNote: "New note" })).status,
     ).toBe(409);
-    await send(
+    await sendAtCurrentRevision(
       "groceries",
       "PUT",
       JSON.stringify({
@@ -1133,7 +1124,7 @@ describe("real Worker with disposable SQLite D1", () => {
         aliases: [],
       }),
     );
-    await send(
+    await sendAtCurrentRevision(
       "shopping-lists",
       "PUT",
       JSON.stringify({ id: "patch-list", date: "2026-09-26", label: "Original" }),
@@ -1141,7 +1132,7 @@ describe("real Worker with disposable SQLite D1", () => {
     expect(
       (await raw("shopping-lists/patch-list/items", "POST", { items: [{ groceryId: "soap" }] })).status,
     ).toBe(200);
-    await send(
+    await sendAtCurrentRevision(
       "shopping-lists",
       "PUT",
       JSON.stringify({ id: "patch-list", date: "2026-09-26", label: "Renamed" }),
@@ -1154,7 +1145,7 @@ describe("real Worker with disposable SQLite D1", () => {
       groceryId: "soap",
       checked: 1,
     });
-    await send("shopping-lists/patch-list", "DELETE", "{}");
+    await sendAtCurrentRevision("shopping-lists/patch-list", "DELETE", "{}");
     expect((await raw("shopping-lists/patch-list/items/soap", "PATCH", { checked: 0 })).status).toBe(400);
     expect(
       (await raw("shopping-lists/patch-list/items", "POST", { items: [{ groceryId: "soap" }] })).status,
@@ -1209,7 +1200,7 @@ describe("real Worker with disposable SQLite D1", () => {
       .run();
     const renamed = (await read()).recipes.find((row) => row.id === sampleRecipes[0].id);
     expect(renamed?.revision).not.toBe(beforeRename?.revision);
-    await send(
+    await sendAtCurrentRevision(
       "groceries",
       "PUT",
       JSON.stringify({
@@ -1230,11 +1221,11 @@ describe("real Worker with disposable SQLite D1", () => {
       )
       .run();
     const linked = (await read()).recipes.find((row) => row.id === sampleRecipes[0].id);
-    await send("groceries/indirect", "DELETE", "{}");
+    await sendAtCurrentRevision("groceries/indirect", "DELETE", "{}");
     const unlinked = (await read()).recipes.find((row) => row.id === sampleRecipes[0].id);
     expect(unlinked?.revision).not.toBe(linked?.revision);
     expect(unlinked?.ingredients[0].groceryItemId).toBeNull();
-    await send(
+    await sendAtCurrentRevision(
       "shopping-lists",
       "PUT",
       JSON.stringify({ id: "indirect-list", date: "2026-09-26", label: "" }),
@@ -1509,7 +1500,7 @@ describe("real Worker with disposable SQLite D1", () => {
     }
 
     // A removal names each grocery once, as MCP requires.
-    const repeated = await send(
+    const repeated = await sendAtCurrentRevision(
       "shopping-lists/missing/items",
       "DELETE",
       JSON.stringify({ groceryIds: ["oats", "oats"] }),
@@ -1553,7 +1544,7 @@ describe("real Worker with disposable SQLite D1", () => {
       .run();
 
     try {
-      const failed = await send("recipes", "PUT", JSON.stringify(sampleRecipes[0]));
+      const failed = await sendAtCurrentRevision("recipes", "PUT", JSON.stringify(sampleRecipes[0]));
       expect(failed.status).toBe(500);
       expect(failed.headers.get("Cache-Control")).toBe("no-store");
       expect(await failed.json()).toEqual({
@@ -1565,7 +1556,9 @@ describe("real Worker with disposable SQLite D1", () => {
       await db.prepare("DROP TRIGGER reject_recipe").run();
     }
 
-    expect((await send("recipes", "PUT", JSON.stringify(sampleRecipes[0]))).status).toBe(200);
+    expect((await sendAtCurrentRevision("recipes", "PUT", JSON.stringify(sampleRecipes[0]))).status).toBe(
+      200,
+    );
 
     const grocery = {
       id: "corruption-check",
@@ -1577,8 +1570,11 @@ describe("real Worker with disposable SQLite D1", () => {
       url: "",
     };
 
-    expect((await send("groceries", "PUT", JSON.stringify(grocery))).status).toBe(200);
-    expect((await send("shopping-order", "PUT", JSON.stringify({ aisles: [], items: [] }))).status).toBe(200);
+    expect((await sendAtCurrentRevision("groceries", "PUT", JSON.stringify(grocery))).status).toBe(200);
+    expect(
+      (await sendAtCurrentRevision("shopping-order", "PUT", JSON.stringify({ aisles: [], items: [] })))
+        .status,
+    ).toBe(200);
 
     const before = Schema.decodeUnknownSync(HouseholdSchema)(
       await (await worker.dispatchFetch("http://localhost/api/household")).json(),
@@ -1621,8 +1617,8 @@ describe("real Worker with disposable SQLite D1", () => {
     }
   });
   it("builds a persistent manual grocery list independently of recipes and meal scales", async () => {
-    const put = async (path: string, value: JsonBody) => {
-      expect((await send(path, "PUT", JSON.stringify(value))).status).toBe(200);
+    const putAtCurrentRevision = async (path: string, value: JsonBody) => {
+      expect((await sendAtCurrentRevision(path, "PUT", JSON.stringify(value))).status).toBe(200);
     };
 
     const state = async () =>
@@ -1657,7 +1653,7 @@ describe("real Worker with disposable SQLite D1", () => {
       { id: "half", name: "Half pack", aliases: [], quantity: 500, unit: "g", aisle: "2", url: "" },
     ]);
 
-    for (const item of products) await put("groceries", item);
+    for (const item of products) await putAtCurrentRevision("groceries", item);
 
     const first = Schema.decodeUnknownSync(RecipeSchema)({
       ...sampleRecipes[0],
@@ -1690,13 +1686,31 @@ describe("real Worker with disposable SQLite D1", () => {
       ],
     });
 
-    await put("recipes", first);
-    await put("recipes", second);
-    await put("meals", { ...meal, id: "first-meal", recipeId: "first", date: "2026-09-21", scale: 1.5 });
-    await put("meals", { ...meal, id: "second-meal", recipeId: "second", date: "2026-09-27", scale: 1 });
-    await put("meals", { ...meal, id: "outside", recipeId: "second", date: "2026-09-28", scale: 100 });
-    await put("shopping-lists", { id: "week", date: "2026-09-26", label: "" });
-    await put("shopping-lists", { id: "top-up", date: "2026-09-30", label: "Top-up" });
+    await putAtCurrentRevision("recipes", first);
+    await putAtCurrentRevision("recipes", second);
+    await putAtCurrentRevision("meals", {
+      ...meal,
+      id: "first-meal",
+      recipeId: "first",
+      date: "2026-09-21",
+      scale: 1.5,
+    });
+    await putAtCurrentRevision("meals", {
+      ...meal,
+      id: "second-meal",
+      recipeId: "second",
+      date: "2026-09-27",
+      scale: 1,
+    });
+    await putAtCurrentRevision("meals", {
+      ...meal,
+      id: "outside",
+      recipeId: "second",
+      date: "2026-09-28",
+      scale: 100,
+    });
+    await putAtCurrentRevision("shopping-lists", { id: "week", date: "2026-09-26", label: "" });
+    await putAtCurrentRevision("shopping-lists", { id: "top-up", date: "2026-09-30", label: "Top-up" });
     let household = await state();
 
     const list = (listId = "week") =>
@@ -1717,7 +1731,7 @@ describe("real Worker with disposable SQLite D1", () => {
     };
 
     expect(items).toHaveLength(products.length);
-    // Planned meals alone never put catalog groceries on a list.
+    // Planned meals alone never putAtCurrentRevision catalog groceries on a list.
     expect(items.every((item) => item.entry === undefined)).toBe(true);
     expect([...new Set(items.filter((item) => item.grocery).map((item) => item.grocery?.aisle))]).toEqual([
       "2",
@@ -1751,7 +1765,7 @@ describe("real Worker with disposable SQLite D1", () => {
       items: [byId("rice").key, byId("oil").key],
     };
 
-    await put("shopping-order", order);
+    await putAtCurrentRevision("shopping-order", order);
     household = await state();
     items = list();
     expect(items[0].grocery?.id).toBe("limes");
@@ -1761,11 +1775,17 @@ describe("real Worker with disposable SQLite D1", () => {
     ]);
     expect(byId("rice").entry).toMatchObject(onList);
     expect(items.filter((item) => item.entry).map((item) => item.grocery.id)).toEqual(["rice"]);
-    await put("meals", { ...meal, id: "second-meal", recipeId: "second", date: "2026-09-27", scale: 1.1 });
+    await putAtCurrentRevision("meals", {
+      ...meal,
+      id: "second-meal",
+      recipeId: "second",
+      date: "2026-09-27",
+      scale: 1.1,
+    });
     household = await state();
     items = list();
     expect(byId("rice").entry).toMatchObject(onList);
-    await put("groceries", { ...products[0], quantity: 750, name: "Renamed rice" });
+    await putAtCurrentRevision("groceries", { ...products[0], quantity: 750, name: "Renamed rice" });
     household = await state();
     items = list();
     // Catalog edits change neither membership nor the package count chosen on each list.
@@ -1791,7 +1811,8 @@ describe("real Worker with disposable SQLite D1", () => {
   });
 
   it("does not revive list membership after a late list write and same-ID product recreation", async () => {
-    const put = (path: string, value: JsonBody) => send(path, "PUT", JSON.stringify(value));
+    const putAtCurrentRevision = (path: string, value: JsonBody) =>
+      sendAtCurrentRevision(path, "PUT", JSON.stringify(value));
 
     const post = (path: string, value: JsonBody) => send(path, "POST", JSON.stringify(value));
 
@@ -1818,8 +1839,10 @@ describe("real Worker with disposable SQLite D1", () => {
     const patch = (value: JsonBody, groceryId = product.id) =>
       send(`shopping-lists/late/items/${encodeURIComponent(groceryId)}`, "PATCH", JSON.stringify(value));
 
-    expect((await put("shopping-lists", { id: "late", date: "2026-09-26", label: "" })).status).toBe(200);
-    expect((await put("groceries", product)).status).toBe(200);
+    expect(
+      (await putAtCurrentRevision("shopping-lists", { id: "late", date: "2026-09-26", label: "" })).status,
+    ).toBe(200);
+    expect((await putAtCurrentRevision("groceries", product)).status).toBe(200);
     expect(await (await add([{ groceryId: product.id, packages: 3 }])).json()).toMatchObject({
       added: [product.id],
     });
@@ -1839,18 +1862,22 @@ describe("real Worker with disposable SQLite D1", () => {
     }
 
     expect(await membership()).toEqual({ checked: 0, packages: 5 });
-    expect((await put("groceries", { ...product, name: "Renamed rice", quantity: 750 })).status).toBe(200);
+    expect(
+      (await putAtCurrentRevision("groceries", { ...product, name: "Renamed rice", quantity: 750 })).status,
+    ).toBe(200);
     expect(await membership()).toEqual({ checked: 0, packages: 5 });
 
     // Force the harmful ordering: deletion commits before the delayed list-add reaches D1.
-    expect((await send(`groceries/${encodeURIComponent(product.id)}`, "DELETE", "")).status).toBe(200);
+    expect(
+      (await sendAtCurrentRevision(`groceries/${encodeURIComponent(product.id)}`, "DELETE", "")).status,
+    ).toBe(200);
     expect(await membership()).toBeNull();
     const late = await add([{ groceryId: product.id }]);
     // Read now: Miniflare cancels an unread dispatchFetch body once its inner Response is garbage-collected.
     const lateBody: unknown = await late.json();
     expect((await patch({ checked: 1 })).status).toBe(400);
     const orphan = await membership();
-    expect((await put("groceries", product)).status).toBe(200);
+    expect((await putAtCurrentRevision("groceries", product)).status).toBe(200);
     const revived = await membership();
     expect(orphan).toBeNull();
     expect(revived).toBeNull();
@@ -1878,8 +1905,8 @@ describe("real Worker with disposable SQLite D1", () => {
 
     // Either database ordering of overlapping DELETE/add requests must leave no orphan.
     for (let attempt = 0; attempt < 12; attempt++) {
-      expect((await put("groceries", product)).status).toBe(200);
-      const remove = () => send(`groceries/${encodeURIComponent(product.id)}`, "DELETE", "");
+      expect((await putAtCurrentRevision("groceries", product)).status).toBe(200);
+      const remove = () => sendAtCurrentRevision(`groceries/${encodeURIComponent(product.id)}`, "DELETE", "");
       const addOne = () => add([{ groceryId: product.id }]);
 
       const [deleted, added] =
@@ -1895,11 +1922,13 @@ describe("real Worker with disposable SQLite D1", () => {
 
     // Unicode and control-character IDs round-trip through the body and the encoded item path.
     for (const id of ["line\nfeed\t\u0000", "emoji-🛒/rice"]) {
-      expect((await put("groceries", { ...product, id })).status).toBe(200);
+      expect((await putAtCurrentRevision("groceries", { ...product, id })).status).toBe(200);
       expect((await add([{ groceryId: id }])).status).toBe(200);
       expect((await patch({ checked: 1 }, id)).status).toBe(200);
       expect(await membership(id)).toEqual({ checked: 1, packages: 1 });
-      expect((await send(`groceries/${encodeURIComponent(id)}`, "DELETE", "")).status).toBe(200);
+      expect((await sendAtCurrentRevision(`groceries/${encodeURIComponent(id)}`, "DELETE", "")).status).toBe(
+        200,
+      );
       expect(await membership(id)).toBeNull();
       expect((await add([{ groceryId: id }])).status).toBe(400);
     }
@@ -1934,7 +1963,8 @@ describe("real Worker with disposable SQLite D1", () => {
   });
 
   it("persists groceries, exact links, backfill, ordering and deletion guards", async () => {
-    const put = (path: string, value: JsonBody) => send(path, "PUT", JSON.stringify(value));
+    const putAtCurrentRevision = (path: string, value: JsonBody) =>
+      sendAtCurrentRevision(path, "PUT", JSON.stringify(value));
 
     const state = async () =>
       Schema.decodeUnknownSync(HouseholdSchema)(
@@ -1961,40 +1991,42 @@ describe("real Worker with disposable SQLite D1", () => {
       { id: "" },
       { unit: "bag" },
     ])
-      expect((await put("groceries", { ...item, ...changes })).status).toBe(400);
-    expect((await put("groceries", item)).status).toBe(200);
-    expect((await put("groceries", { ...item, aisle: "Dry goods" })).status).toBe(200);
+      expect((await putAtCurrentRevision("groceries", { ...item, ...changes })).status).toBe(400);
+    expect((await putAtCurrentRevision("groceries", item)).status).toBe(200);
+    expect((await putAtCurrentRevision("groceries", { ...item, aisle: "Dry goods" })).status).toBe(200);
     // Writes trim names, as MCP does, and keep the checks on the trimmed value.
-    expect((await put("groceries", { ...item, name: "  Rice ", aisle: " Dry goods  " })).status).toBe(200);
+    expect(
+      (await putAtCurrentRevision("groceries", { ...item, name: "  Rice ", aisle: " Dry goods  " })).status,
+    ).toBe(200);
     expect((await state()).groceries.find((entry) => entry.id === "rice")).toMatchObject({
       name: "Rice",
       aisle: "Dry goods",
     });
-    expect((await put("groceries", { ...item, name: "   " })).status).toBe(400);
+    expect((await putAtCurrentRevision("groceries", { ...item, name: "   " })).status).toBe(400);
 
     const recipe = Schema.decodeUnknownSync(RecipeSchema)({
       ...sampleRecipes[0],
       ingredients: [{ name: " WHITE   rice ", quantity: 100, unit: "g" }],
     });
 
-    expect((await put("recipes", recipe)).status).toBe(200);
+    expect((await putAtCurrentRevision("recipes", recipe)).status).toBe(200);
     expect((await state()).recipes[0].ingredients[0].groceryItemId).toBe("rice");
     expect(
       (
-        await put("recipes", {
+        await putAtCurrentRevision("recipes", {
           ...recipe,
           ingredients: [{ ...recipe.ingredients[0], groceryItemId: "missing" }],
         })
       ).status,
     ).toBe(400);
-    expect((await send("groceries/rice", "DELETE", "")).status).toBe(200);
+    expect((await sendAtCurrentRevision("groceries/rice", "DELETE", "")).status).toBe(200);
     expect((await state()).recipes[0].ingredients[0].groceryItemId).toBeNull();
-    await put("groceries", item);
-    await put("recipes", recipe);
+    await putAtCurrentRevision("groceries", item);
+    await putAtCurrentRevision("recipes", recipe);
     const db = await worker.getD1Database("DB");
     await db.prepare("DELETE FROM groceries WHERE id='rice'").run();
     expect((await state()).recipes[0].ingredients[0].groceryItemId).toBeNull();
-    await put("groceries", item);
+    await putAtCurrentRevision("groceries", item);
     await expect(
       recipeStatement(
         db,
@@ -2018,8 +2050,8 @@ describe("real Worker with disposable SQLite D1", () => {
         ],
       }),
     ).run();
-    await put("groceries", { ...item, aliases: ["White rice", "Ambiguous"] });
-    await put("groceries", { ...item, id: "other", name: "Other", aliases: ["Ambiguous"] });
+    await putAtCurrentRevision("groceries", { ...item, aliases: ["White rice", "Ambiguous"] });
+    await putAtCurrentRevision("groceries", { ...item, id: "other", name: "Other", aliases: ["Ambiguous"] });
     const unavailable = await send("groceries/match", "POST", "");
     expect(unavailable.status).toBe(503);
     expect(await unavailable.json()).toHaveProperty(
@@ -2033,14 +2065,17 @@ describe("real Worker with disposable SQLite D1", () => {
       undefined,
     ]);
     const order = { aisles: ["Dry goods", ""], items: ["rice", "unresolved:test"] };
-    expect((await put("shopping-order", order)).status).toBe(200);
+    expect((await putAtCurrentRevision("shopping-order", order)).status).toBe(200);
     expect((await state()).shoppingOrder).toEqual({ ...order, revision: expect.any(String) });
-    expect((await put("shopping-order", { ...order, items: ["rice", "rice"] })).status).toBe(400);
-    expect((await send("groceries/other", "DELETE", "")).status).toBe(200);
+    expect((await putAtCurrentRevision("shopping-order", { ...order, items: ["rice", "rice"] })).status).toBe(
+      400,
+    );
+    expect((await sendAtCurrentRevision("groceries/other", "DELETE", "")).status).toBe(200);
     expect((await state()).groceries).toHaveLength(1);
   });
   it("deletes linked products atomically from every list without losing recipe data or unrelated list membership", async () => {
-    const put = (path: string, value: JsonBody) => send(path, "PUT", JSON.stringify(value));
+    const putAtCurrentRevision = (path: string, value: JsonBody) =>
+      sendAtCurrentRevision(path, "PUT", JSON.stringify(value));
 
     const state = async () =>
       Schema.decodeUnknownSync(HouseholdSchema)(
@@ -2059,7 +2094,8 @@ describe("real Worker with disposable SQLite D1", () => {
 
     const keep = { ...removed, id: "keep", name: "Oil" };
 
-    for (const product of [removed, keep]) expect((await put("groceries", product)).status).toBe(200);
+    for (const product of [removed, keep])
+      expect((await putAtCurrentRevision("groceries", product)).status).toBe(200);
 
     const ingredients = Schema.decodeUnknownSync(RecipeSchema.fields.ingredients)([
       {
@@ -2082,16 +2118,23 @@ describe("real Worker with disposable SQLite D1", () => {
 
     for (const [index, recipe] of sampleRecipes.slice(0, 2).entries())
       expect(
-        (await put("recipes", { ...recipe, ingredients: index ? ingredients.slice(2) : ingredients })).status,
+        (
+          await putAtCurrentRevision("recipes", {
+            ...recipe,
+            ingredients: index ? ingredients.slice(2) : ingredients,
+          })
+        ).status,
       ).toBe(200);
-    expect((await put("meals", { ...meal, recipeId: sampleRecipes[0].id })).status).toBe(200);
+    expect((await putAtCurrentRevision("meals", { ...meal, recipeId: sampleRecipes[0].id })).status).toBe(
+      200,
+    );
 
     for (const [id, date] of [
       ["this-week", "2026-09-26"],
       ["same-day", "2026-09-26"],
       ["next-week", "2026-10-03"],
     ]) {
-      expect((await put("shopping-lists", { id, date, label: "" })).status).toBe(200);
+      expect((await putAtCurrentRevision("shopping-lists", { id, date, label: "" })).status).toBe(200);
       expect(
         (
           await send(
@@ -2116,7 +2159,9 @@ describe("real Worker with disposable SQLite D1", () => {
       ),
     }));
 
-    expect((await send(`groceries/${encodeURIComponent(removed.id)}`, "DELETE", "")).status).toBe(200);
+    expect(
+      (await sendAtCurrentRevision(`groceries/${encodeURIComponent(removed.id)}`, "DELETE", "")).status,
+    ).toBe(200);
     const after = await state();
     expect(after).toEqual({
       ...before,
@@ -2125,12 +2170,14 @@ describe("real Worker with disposable SQLite D1", () => {
       shoppingItems: before.shoppingItems.filter((entry) => entry.groceryId !== removed.id),
     });
     expect(after.shoppingItems.filter((entry) => entry.groceryId === keep.id)).toHaveLength(3);
-    expect((await send(`groceries/${encodeURIComponent(removed.id)}`, "DELETE", "")).status).toBe(409);
+    expect(
+      (await sendAtCurrentRevision(`groceries/${encodeURIComponent(removed.id)}`, "DELETE", "")).status,
+    ).toBe(409);
     expect(await state()).toEqual(after);
     // A stale editor cannot resurrect dangling links or overwrite the unlinked recipe.
     expect(
       (
-        await put("recipes", {
+        await putAtCurrentRevision("recipes", {
           ...before.recipes[0],
           expectedRevision: before.recipes[0].revision ?? "missing",
         })
@@ -2148,11 +2195,12 @@ describe("real Worker with disposable SQLite D1", () => {
     ).toBe(400);
     expect(await state()).toEqual(after);
     // Recreating an identical name/ID does not silently re-match explicitly unlinked ingredients.
-    expect((await put("groceries", removed)).status).toBe(200);
+    expect((await putAtCurrentRevision("groceries", removed)).status).toBe(200);
 
-    for (const recipe of after.recipes) expect((await put("recipes", recipe)).status).toBe(200);
+    for (const recipe of after.recipes)
+      expect((await putAtCurrentRevision("recipes", recipe)).status).toBe(200);
     expect((await state()).recipes).toEqual(expectedRecipes);
-    // A recreated product is not silently put back on any list.
+    // A recreated product is not silently putAtCurrentRevision back on any list.
     expect((await state()).shoppingItems).toEqual(after.shoppingItems);
     // Failure of the list cascade rolls back the product deletion and recipe unlinking.
     const db = await worker.getD1Database("DB");
@@ -2164,14 +2212,15 @@ describe("real Worker with disposable SQLite D1", () => {
     const beforeFailure = await state();
 
     try {
-      expect((await send("groceries/keep", "DELETE", "")).status).toBe(500);
+      expect((await sendAtCurrentRevision("groceries/keep", "DELETE", "")).status).toBe(500);
       expect(await state()).toEqual(beforeFailure);
     } finally {
       await db.prepare("DROP TRIGGER reject_product_delete").run();
     }
   });
   it("renames whole aisles atomically while preserving route and list membership", async () => {
-    const put = (path: string, value: JsonBody) => send(path, "PUT", JSON.stringify(value));
+    const putAtCurrentRevision = (path: string, value: JsonBody) =>
+      sendAtCurrentRevision(path, "PUT", JSON.stringify(value));
 
     const state = async () =>
       Schema.decodeUnknownSync(HouseholdSchema)(
@@ -2188,17 +2237,17 @@ describe("real Worker with disposable SQLite D1", () => {
       aliases: [],
     };
 
-    await put("groceries", grocery);
-    await put("groceries", { ...grocery, id: "chicken", name: "Chicken" });
-    await put("groceries", { ...grocery, id: "apples", name: "Apples", aisle: "Produce" });
+    await putAtCurrentRevision("groceries", grocery);
+    await putAtCurrentRevision("groceries", { ...grocery, id: "chicken", name: "Chicken" });
+    await putAtCurrentRevision("groceries", { ...grocery, id: "apples", name: "Apples", aisle: "Produce" });
 
     const order = {
       aisles: ["Produce", "Meat", "Butcher", ""],
       items: ['["grocery","chicken"]', '["grocery","steak"]'],
     };
 
-    await put("shopping-order", order);
-    await put("shopping-lists", { id: "aisle-list", date: "2026-09-26", label: "" });
+    await putAtCurrentRevision("shopping-order", order);
+    await putAtCurrentRevision("shopping-lists", { id: "aisle-list", date: "2026-09-26", label: "" });
     await send(
       "shopping-lists/aisle-list/items",
       "POST",
@@ -2208,11 +2257,15 @@ describe("real Worker with disposable SQLite D1", () => {
     expect(before.shoppingItems).toHaveLength(1);
 
     for (const to of ["   ", "x".repeat(151)])
-      expect((await put("shopping-aisles", { from: "Meat", to })).status).toBe(400);
-    expect((await put("shopping-aisles", { from: "Meat", to: "Produce" })).status).toBe(409);
-    expect((await put("shopping-aisles", { from: "Missing", to: "Butcher" })).status).toBe(409);
+      expect((await putAtCurrentRevision("shopping-aisles", { from: "Meat", to })).status).toBe(400);
+    expect((await putAtCurrentRevision("shopping-aisles", { from: "Meat", to: "Produce" })).status).toBe(409);
+    expect((await putAtCurrentRevision("shopping-aisles", { from: "Missing", to: "Butcher" })).status).toBe(
+      409,
+    );
     expect(await state()).toEqual(before);
-    expect((await put("shopping-aisles", { from: "Meat", to: "  Butcher  " })).status).toBe(200);
+    expect((await putAtCurrentRevision("shopping-aisles", { from: "Meat", to: "  Butcher  " })).status).toBe(
+      200,
+    );
     const after = await state();
     expect(after.groceries).toEqual(
       before.groceries.map((item) =>
@@ -2226,12 +2279,14 @@ describe("real Worker with disposable SQLite D1", () => {
     });
     expect(after.shoppingLists).toEqual(before.shoppingLists);
     expect(after.shoppingItems).toEqual(before.shoppingItems);
-    expect((await put("shopping-aisles", { from: "Butcher", to: "Butcher" })).status).toBe(200);
+    expect((await putAtCurrentRevision("shopping-aisles", { from: "Butcher", to: "Butcher" })).status).toBe(
+      200,
+    );
     expect(await state()).toEqual(after);
   });
   it("returns one household snapshot when a collection is renamed during a read", async () => {
     const recipe = { ...sampleRecipes[0], category: "Vegetarian" };
-    expect((await send("recipes", "PUT", JSON.stringify(recipe))).status).toBe(200);
+    expect((await sendAtCurrentRevision("recipes", "PUT", JSON.stringify(recipe))).status).toBe(200);
     const db = await worker.getD1Database("DB");
     let resolveRename: (() => void) | undefined;
 
@@ -2291,11 +2346,13 @@ describe("real Worker with disposable SQLite D1", () => {
       { id: "single", name: "Sunday suppers" },
       { id: "double", name: "Sunday  suppers" },
     ]) {
-      expect((await send("collections", "PUT", JSON.stringify(collection))).status).toBe(200);
+      expect((await sendAtCurrentRevision("collections", "PUT", JSON.stringify(collection))).status).toBe(
+        200,
+      );
     }
 
     const recipe = { ...sampleRecipes[0], category: "Sunday  suppers" };
-    expect((await send("recipes", "PUT", JSON.stringify(recipe))).status).toBe(200);
+    expect((await sendAtCurrentRevision("recipes", "PUT", JSON.stringify(recipe))).status).toBe(200);
 
     const state = Schema.decodeUnknownSync(HouseholdSchema)(
       await (await worker.dispatchFetch("http://localhost/api/household")).json(),
@@ -2381,7 +2438,7 @@ describe("real Worker with disposable SQLite D1", () => {
   });
   it("allows adding recipes and sample content after every collection is deleted", async () => {
     for (const collection of defaultCollections) {
-      expect((await send(`collections/${collection.id}`, "DELETE", "{}")).status).toBe(200);
+      expect((await sendAtCurrentRevision(`collections/${collection.id}`, "DELETE", "{}")).status).toBe(200);
     }
 
     expect((await send("demo?today=2026-09-21", "POST", "{}")).status).toBe(200);
@@ -2394,19 +2451,32 @@ describe("real Worker with disposable SQLite D1", () => {
     expect(state.recipes).toHaveLength(6);
     expect(state.recipes.every((recipe) => recipe.category === "")).toBe(true);
     expect(
-      (await send("recipes", "PUT", JSON.stringify({ ...sampleRecipes[0], id: "uncollected", category: "" })))
-        .status,
+      (
+        await sendAtCurrentRevision(
+          "recipes",
+          "PUT",
+          JSON.stringify({ ...sampleRecipes[0], id: "uncollected", category: "" }),
+        )
+      ).status,
     ).toBe(200);
   });
   it("creates, renames, and deletes collections without losing recipes or planned meals", async () => {
     const collection = { id: "custom/collection", name: "  Sunday suppers  " };
-    expect((await send("collections", "PUT", JSON.stringify(collection))).status).toBe(200);
+    expect((await sendAtCurrentRevision("collections", "PUT", JSON.stringify(collection))).status).toBe(200);
     const recipe = { ...sampleRecipes[0], category: "Sunday suppers" };
-    expect((await send("recipes", "PUT", JSON.stringify(recipe))).status).toBe(200);
-    expect((await send("recipes", "PUT", JSON.stringify(sampleRecipes[1]))).status).toBe(200);
-    expect((await send("meals", "PUT", JSON.stringify(meal))).status).toBe(200);
+    expect((await sendAtCurrentRevision("recipes", "PUT", JSON.stringify(recipe))).status).toBe(200);
+    expect((await sendAtCurrentRevision("recipes", "PUT", JSON.stringify(sampleRecipes[1]))).status).toBe(
+      200,
+    );
+    expect((await sendAtCurrentRevision("meals", "PUT", JSON.stringify(meal))).status).toBe(200);
     expect(
-      (await send("collections", "PUT", JSON.stringify({ ...collection, name: "Weekend dinners" }))).status,
+      (
+        await sendAtCurrentRevision(
+          "collections",
+          "PUT",
+          JSON.stringify({ ...collection, name: "Weekend dinners" }),
+        )
+      ).status,
     ).toBe(200);
 
     const read = async () =>
@@ -2429,7 +2499,10 @@ describe("real Worker with disposable SQLite D1", () => {
       ...sampleRecipes[1],
       revision: expect.any(String),
     });
-    expect((await send(`collections/${encodeURIComponent(collection.id)}`, "DELETE", "{}")).status).toBe(200);
+    expect(
+      (await sendAtCurrentRevision(`collections/${encodeURIComponent(collection.id)}`, "DELETE", "{}"))
+        .status,
+    ).toBe(200);
     const deleted = await read();
     expect(deleted.collections).toEqual(defaultCollections);
     expect(deleted.recipes.find((item) => item.id === recipe.id)).toEqual({
@@ -2438,20 +2511,27 @@ describe("real Worker with disposable SQLite D1", () => {
       revision: expect.any(String),
     });
     expect(deleted.meals).toEqual([{ ...meal, recipe, revision: expect.any(String) }]);
-    expect((await send("recipes", "PUT", JSON.stringify(recipe))).status).toBe(400);
-    expect((await send("recipes", "PUT", JSON.stringify({ ...recipe, category: "" }))).status).toBe(200);
+    expect((await sendAtCurrentRevision("recipes", "PUT", JSON.stringify(recipe))).status).toBe(400);
+    expect(
+      (await sendAtCurrentRevision("recipes", "PUT", JSON.stringify({ ...recipe, category: "" }))).status,
+    ).toBe(200);
   });
   it("rejects blank, oversized, duplicate, and missing collections without changing assignments", async () => {
     for (const name of ["   ", "x".repeat(101)]) {
-      expect((await send("collections", "PUT", JSON.stringify({ id: "invalid", name }))).status).toBe(400);
+      expect(
+        (await sendAtCurrentRevision("collections", "PUT", JSON.stringify({ id: "invalid", name }))).status,
+      ).toBe(400);
     }
 
-    expect((await send("recipes", "PUT", JSON.stringify(sampleRecipes[0]))).status).toBe(200);
+    expect((await sendAtCurrentRevision("recipes", "PUT", JSON.stringify(sampleRecipes[0]))).status).toBe(
+      200,
+    );
 
     for (const id of ["duplicate", "weeknight"]) {
-      expect((await send("collections", "PUT", JSON.stringify({ id, name: " vegetarian " }))).status).toBe(
-        409,
-      );
+      expect(
+        (await sendAtCurrentRevision("collections", "PUT", JSON.stringify({ id, name: " vegetarian " })))
+          .status,
+      ).toBe(409);
     }
 
     const state = Schema.decodeUnknownSync(HouseholdSchema)(
@@ -2460,7 +2540,7 @@ describe("real Worker with disposable SQLite D1", () => {
 
     expect(state.collections).toEqual(defaultCollections);
     expect(state.recipes).toEqual([{ ...sampleRecipes[0], revision: expect.any(String) }]);
-    expect((await send("collections/missing", "DELETE", "{}")).status).toBe(409);
+    expect((await sendAtCurrentRevision("collections/missing", "DELETE", "{}")).status).toBe(409);
   });
   it("starts empty and saves recipe JSON, decimal quantities, source, and photo", async () => {
     const initial = await worker.dispatchFetch("http://localhost/api/household");
@@ -2474,7 +2554,9 @@ describe("real Worker with disposable SQLite D1", () => {
       shoppingLists: [],
       shoppingItems: [],
     });
-    expect((await send("recipes", "PUT", JSON.stringify(sampleRecipes[0]))).status).toBe(200);
+    expect((await sendAtCurrentRevision("recipes", "PUT", JSON.stringify(sampleRecipes[0]))).status).toBe(
+      200,
+    );
     const db = await worker.getD1Database("DB");
 
     const stored = Schema.decodeUnknownSync(
@@ -2512,14 +2594,16 @@ describe("real Worker with disposable SQLite D1", () => {
         await (await worker.dispatchFetch("http://localhost/api/household")).json(),
       );
 
-    expect((await send("recipes", "PUT", JSON.stringify(source))).status).toBe(200);
+    expect((await sendAtCurrentRevision("recipes", "PUT", JSON.stringify(source))).status).toBe(200);
     expect(
-      (await send("recipes", "PUT", JSON.stringify({ ...sampleRecipes[1], photo: upload }))).status,
+      (await sendAtCurrentRevision("recipes", "PUT", JSON.stringify({ ...sampleRecipes[1], photo: upload })))
+        .status,
     ).toBe(200);
 
     for (let index = 0; index < 32; index++)
       expect(
-        (await send("meals", "PUT", JSON.stringify({ ...meal, id: `photo-meal-${index}` }))).status,
+        (await sendAtCurrentRevision("meals", "PUT", JSON.stringify({ ...meal, id: `photo-meal-${index}` })))
+          .status,
       ).toBe(200);
     const response = await worker.dispatchFetch("http://localhost/api/household");
     const body = await response.text();
@@ -2540,16 +2624,17 @@ describe("real Worker with disposable SQLite D1", () => {
       await db.prepare("SELECT count(*) AS count FROM meals WHERE recipe LIKE '%data:image/%'").first(),
     ).toEqual({ count: 0 });
 
-    expect((await send("recipes", "PUT", JSON.stringify({ ...source, photo: uploadedPng }))).status).toBe(
-      200,
-    );
+    expect(
+      (await sendAtCurrentRevision("recipes", "PUT", JSON.stringify({ ...source, photo: uploadedPng })))
+        .status,
+    ).toBe(200);
     const replacement = (await read()).recipes.find((recipe) => recipe.id === source.id)?.photo;
     expect(replacement).toMatch(/^\/photos\/upload-[a-p]{64}\.jpg$/);
     expect(replacement).not.toBe(path);
     expect((await read()).meals.every((entry) => entry.recipe?.photo === path)).toBe(true);
     expect(
       (
-        await send(
+        await sendAtCurrentRevision(
           "meals",
           "PUT",
           JSON.stringify({ ...meal, id: "photo-meal-0", recipe: { ...source, photo: uploadedWebp } }),
@@ -2568,14 +2653,16 @@ describe("real Worker with disposable SQLite D1", () => {
     // Explicit snapshots may share an existing pointer without uploading again.
     expect(
       (
-        await send(
+        await sendAtCurrentRevision(
           "meals",
           "PUT",
           JSON.stringify({ ...meal, id: "photo-meal-1", recipe: { ...source, photo: replacement } }),
         )
       ).status,
     ).toBe(200);
-    expect((await send("recipes", "PUT", JSON.stringify({ ...source, photo: "" }))).status).toBe(200);
+    expect(
+      (await sendAtCurrentRevision("recipes", "PUT", JSON.stringify({ ...source, photo: "" }))).status,
+    ).toBe(200);
     expect((await read()).meals.find((entry) => entry.id === "photo-meal-1")?.recipe?.photo).toBe(
       replacement,
     );
@@ -2615,10 +2702,10 @@ describe("real Worker with disposable SQLite D1", () => {
     expect(assets).toHaveLength(4);
 
     for (const entry of (await read()).meals)
-      expect((await send(`meals/${entry.id}`, "DELETE", "{}")).status).toBe(200);
+      expect((await sendAtCurrentRevision(`meals/${entry.id}`, "DELETE", "{}")).status).toBe(200);
 
     for (const recipe of (await read()).recipes)
-      expect((await send(`recipes/${recipe.id}`, "DELETE", "{}")).status).toBe(200);
+      expect((await sendAtCurrentRevision(`recipes/${recipe.id}`, "DELETE", "{}")).status).toBe(200);
     expect((await db.prepare("SELECT path,data FROM photos ORDER BY path").all()).results).toEqual(assets);
     const retained = await worker.dispatchFetch(`http://localhost${path}`);
     expect(retained.status).toBe(200);
@@ -2636,8 +2723,13 @@ describe("real Worker with disposable SQLite D1", () => {
 
     for (const [index, photo] of uploads.entries()) {
       expect(
-        (await send("recipes", "PUT", JSON.stringify({ ...sampleRecipes[0], id: `asset-${index}`, photo })))
-          .status,
+        (
+          await sendAtCurrentRevision(
+            "recipes",
+            "PUT",
+            JSON.stringify({ ...sampleRecipes[0], id: `asset-${index}`, photo }),
+          )
+        ).status,
       ).toBe(200);
 
       const household = Schema.decodeUnknownSync(HouseholdSchema)(
@@ -2704,8 +2796,10 @@ describe("real Worker with disposable SQLite D1", () => {
   });
 
   it("rejects missing upload references and malformed base64 before recipe or explicit meal writes", async () => {
-    expect((await send("recipes", "PUT", JSON.stringify(sampleRecipes[0]))).status).toBe(200);
-    expect((await send("meals", "PUT", JSON.stringify(meal))).status).toBe(200);
+    expect((await sendAtCurrentRevision("recipes", "PUT", JSON.stringify(sampleRecipes[0]))).status).toBe(
+      200,
+    );
+    expect((await sendAtCurrentRevision("meals", "PUT", JSON.stringify(meal))).status).toBe(200);
     const before = await (await worker.dispatchFetch("http://localhost/api/household")).json();
     const db = await worker.getD1Database("DB");
 
@@ -2717,18 +2811,31 @@ describe("real Worker with disposable SQLite D1", () => {
       "data:image/png;base64,====",
       "data:image/png;base64,not base64!",
     ]) {
-      expect((await send("recipes", "PUT", JSON.stringify({ ...sampleRecipes[0], photo }))).status).toBe(400);
       expect(
-        (await send("recipes", "PUT", JSON.stringify({ ...sampleRecipes[0], id: "invalid-photo", photo })))
-          .status,
-      ).toBe(400);
-      expect(
-        (await send("meals", "PUT", JSON.stringify({ ...meal, recipe: { ...sampleRecipes[0], photo } })))
+        (await sendAtCurrentRevision("recipes", "PUT", JSON.stringify({ ...sampleRecipes[0], photo })))
           .status,
       ).toBe(400);
       expect(
         (
-          await send(
+          await sendAtCurrentRevision(
+            "recipes",
+            "PUT",
+            JSON.stringify({ ...sampleRecipes[0], id: "invalid-photo", photo }),
+          )
+        ).status,
+      ).toBe(400);
+      expect(
+        (
+          await sendAtCurrentRevision(
+            "meals",
+            "PUT",
+            JSON.stringify({ ...meal, recipe: { ...sampleRecipes[0], photo } }),
+          )
+        ).status,
+      ).toBe(400);
+      expect(
+        (
+          await sendAtCurrentRevision(
             "meals",
             "PUT",
             JSON.stringify({ ...meal, id: "invalid-photo-meal", recipe: { ...sampleRecipes[0], photo } }),
@@ -2741,7 +2848,9 @@ describe("real Worker with disposable SQLite D1", () => {
   });
 
   it("rejects malformed JSON, invalid URLs, quantities, empty ingredients, and invalid dates", async () => {
-    expect((await send("recipes", "PUT", JSON.stringify(sampleRecipes[0]))).status).toBe(200);
+    expect((await sendAtCurrentRevision("recipes", "PUT", JSON.stringify(sampleRecipes[0]))).status).toBe(
+      200,
+    );
     expect((await send("recipes", "PUT", "{")).status).toBe(400);
 
     for (const patch of [
@@ -2751,16 +2860,19 @@ describe("real Worker with disposable SQLite D1", () => {
       { servings: -1 },
       { ingredients: [{ name: "Flour", quantity: 0, unit: "g" }] },
     ]) {
-      expect((await send("recipes", "PUT", JSON.stringify({ ...sampleRecipes[0], ...patch }))).status).toBe(
-        400,
-      );
+      expect(
+        (await sendAtCurrentRevision("recipes", "PUT", JSON.stringify({ ...sampleRecipes[0], ...patch })))
+          .status,
+      ).toBe(400);
     }
 
     for (const patch of [{ date: "2026-02-30" }, { scale: 0 }, { scale: 101 }, { recipeId: "missing" }]) {
-      expect((await send("meals", "PUT", JSON.stringify({ ...meal, ...patch }))).status).toBe(400);
+      expect(
+        (await sendAtCurrentRevision("meals", "PUT", JSON.stringify({ ...meal, ...patch }))).status,
+      ).toBe(400);
     }
 
-    expect((await send("meals", "PUT", JSON.stringify(meal))).status).toBe(200);
+    expect((await sendAtCurrentRevision("meals", "PUT", JSON.stringify(meal))).status).toBe(200);
     const db = await worker.getD1Database("DB");
     expect(await db.prepare("SELECT scale,note,date FROM meals WHERE id='test-meal'").first()).toEqual({
       scale: 1.5,
@@ -2769,18 +2881,25 @@ describe("real Worker with disposable SQLite D1", () => {
     });
   });
   it("updates rather than duplicates and detaches meals when deleting their source recipe", async () => {
-    expect((await send("recipes", "PUT", JSON.stringify(sampleRecipes[0]))).status).toBe(200);
-    expect((await send("meals", "PUT", JSON.stringify(meal))).status).toBe(200);
+    expect((await sendAtCurrentRevision("recipes", "PUT", JSON.stringify(sampleRecipes[0]))).status).toBe(
+      200,
+    );
+    expect((await sendAtCurrentRevision("meals", "PUT", JSON.stringify(meal))).status).toBe(200);
     expect(
-      (await send("recipes", "PUT", JSON.stringify({ ...sampleRecipes[0], title: "Updated chicken" })))
-        .status,
+      (
+        await sendAtCurrentRevision(
+          "recipes",
+          "PUT",
+          JSON.stringify({ ...sampleRecipes[0], title: "Updated chicken" }),
+        )
+      ).status,
     ).toBe(200);
     const db = await worker.getD1Database("DB");
     expect(await db.prepare("SELECT count(*) AS count,title FROM recipes").first()).toEqual({
       count: 1,
       title: "Updated chicken",
     });
-    expect((await send(`recipes/${sampleRecipes[0].id}`, "DELETE", "{}")).status).toBe(200);
+    expect((await sendAtCurrentRevision(`recipes/${sampleRecipes[0].id}`, "DELETE", "{}")).status).toBe(200);
     expect(await db.prepare("SELECT count(*) AS count FROM recipes").first()).toEqual({ count: 0 });
 
     const state = Schema.decodeUnknownSync(HouseholdSchema)(
@@ -2790,7 +2909,7 @@ describe("real Worker with disposable SQLite D1", () => {
     expect(state.meals).toEqual([
       { ...meal, recipeId: null, recipe: sampleRecipes[0], revision: expect.any(String) },
     ]);
-    expect((await send("meals/test-meal", "DELETE", "{}")).status).toBe(200);
+    expect((await sendAtCurrentRevision("meals/test-meal", "DELETE", "{}")).status).toBe(200);
   });
 
   it("preserves detached snapshots and photos, rejects stale and old-Worker saves, and keeps meals editable", async () => {
@@ -2799,18 +2918,24 @@ describe("real Worker with disposable SQLite D1", () => {
         await (await worker.dispatchFetch("http://localhost/api/household")).json(),
       );
 
-    const put = (entry: MealDraft) => send("meals", "PUT", JSON.stringify(entry));
+    const putAtCurrentRevision = (entry: MealDraft) =>
+      sendAtCurrentRevision("meals", "PUT", JSON.stringify(entry));
+
     const source = { ...sampleRecipes[0], photo: uploadedPng };
-    expect((await send("recipes", "PUT", JSON.stringify(source))).status).toBe(200);
+    expect((await sendAtCurrentRevision("recipes", "PUT", JSON.stringify(source))).status).toBe(200);
     const first = { ...meal, date: "2020-01-02", note: "", scale: 2.25 };
     const second = { ...meal, id: "future-meal", date: "2037-04-05" };
     const note = { ...meal, id: "note", recipeId: null, note: "Takeout" };
-    expect((await put(first)).status).toBe(200);
+    expect((await putAtCurrentRevision(first)).status).toBe(200);
     expect(
-      (await put({ ...second, recipe: { ...source, title: "Customized dinner", photo: uploadedWebp } }))
-        .status,
+      (
+        await putAtCurrentRevision({
+          ...second,
+          recipe: { ...source, title: "Customized dinner", photo: uploadedWebp },
+        })
+      ).status,
     ).toBe(200);
-    expect((await put(note)).status).toBe(200);
+    expect((await putAtCurrentRevision(note)).status).toBe(200);
     const before = await read();
     const original = before.meals.find((entry) => entry.id === first.id);
 
@@ -2818,7 +2943,7 @@ describe("real Worker with disposable SQLite D1", () => {
     const endpoint = `recipes/${encodeURIComponent(source.id)}`;
     expect((await send(endpoint, "DELETE", JSON.stringify({ expectedRevision: "stale" }))).status).toBe(409);
     expect(await read()).toEqual(before);
-    expect((await send(endpoint, "DELETE", "{}")).status).toBe(200);
+    expect((await sendAtCurrentRevision(endpoint, "DELETE", "{}")).status).toBe(200);
     const detached = await read();
     expect(detached).toEqual({
       ...before,
@@ -2874,13 +2999,16 @@ describe("real Worker with disposable SQLite D1", () => {
     expect(await read()).toEqual(detached);
 
     // Reusing the deleted recipe ID must not relink or rewrite historical meals.
-    expect((await send("recipes", "PUT", JSON.stringify({ ...source, title: "New source" }))).status).toBe(
-      200,
-    );
+    expect(
+      (await sendAtCurrentRevision("recipes", "PUT", JSON.stringify({ ...source, title: "New source" })))
+        .status,
+    ).toBe(200);
     expect((await read()).meals).toEqual(detached.meals);
-    expect((await send(endpoint, "DELETE", "{}")).status).toBe(200);
+    expect((await sendAtCurrentRevision(endpoint, "DELETE", "{}")).status).toBe(200);
     expect((await read()).meals).toEqual(detached.meals);
-    expect((await put({ ...first, recipeId: null, date: "2028-03-04", scale: 0.5 })).status).toBe(200);
+    expect(
+      (await putAtCurrentRevision({ ...first, recipeId: null, date: "2028-03-04", scale: 0.5 })).status,
+    ).toBe(200);
     let current = (await read()).meals.find((entry) => entry.id === first.id);
     expect(current).toEqual({
       ...original,
@@ -2899,7 +3027,9 @@ describe("real Worker with disposable SQLite D1", () => {
       photo: uploadedWebp,
     };
 
-    expect((await put({ ...current, recipe: edited, note: "Cauliflower" })).status).toBe(200);
+    expect((await putAtCurrentRevision({ ...current, recipe: edited, note: "Cauliflower" })).status).toBe(
+      200,
+    );
     expect(
       (await send(`meals/${first.id}`, "PATCH", JSON.stringify({ note: "", expectedNote: "Cauliflower" })))
         .status,
@@ -2911,7 +3041,9 @@ describe("real Worker with disposable SQLite D1", () => {
 
     if (!current) throw new Error("Missing meal");
     // Explicit conversion remains available; omission alone never discards the snapshot.
-    expect((await put({ ...current, recipe: null, note: "Pizza instead" })).status).toBe(200);
+    expect((await putAtCurrentRevision({ ...current, recipe: null, note: "Pizza instead" })).status).toBe(
+      200,
+    );
     expect((await read()).meals.find((entry) => entry.id === first.id)?.recipe).toBeNull();
     expect((await db.prepare("PRAGMA foreign_key_check").all()).results).toEqual([]);
   });
@@ -2919,13 +3051,15 @@ describe("real Worker with disposable SQLite D1", () => {
   it("keeps a supplied private copy when relinking to a recreated source with the same ID", async () => {
     const source = sampleRecipes[0];
     const recipe = { ...source, instructions: ["Roast the vegetables separately."] };
-    const put = (entry: MealDraft) => send("meals", "PUT", JSON.stringify(entry));
 
-    expect((await send("recipes", "PUT", JSON.stringify(source))).status).toBe(200);
-    expect((await put({ ...meal, recipe })).status).toBe(200);
-    expect((await send(`recipes/${source.id}`, "DELETE", "{}")).status).toBe(200);
-    expect((await send("recipes", "PUT", JSON.stringify(source))).status).toBe(200);
-    expect((await put({ ...meal, recipe })).status).toBe(200);
+    const putAtCurrentRevision = (entry: MealDraft) =>
+      sendAtCurrentRevision("meals", "PUT", JSON.stringify(entry));
+
+    expect((await sendAtCurrentRevision("recipes", "PUT", JSON.stringify(source))).status).toBe(200);
+    expect((await putAtCurrentRevision({ ...meal, recipe })).status).toBe(200);
+    expect((await sendAtCurrentRevision(`recipes/${source.id}`, "DELETE", "{}")).status).toBe(200);
+    expect((await sendAtCurrentRevision("recipes", "PUT", JSON.stringify(source))).status).toBe(200);
+    expect((await putAtCurrentRevision({ ...meal, recipe })).status).toBe(200);
 
     const state = Schema.decodeUnknownSync(HouseholdSchema)(
       await (await worker.dispatchFetch("http://localhost/api/household")).json(),
@@ -2936,7 +3070,7 @@ describe("real Worker with disposable SQLite D1", () => {
 
   it("captures the source at meal commit and refuses a source deleted just before commit", async () => {
     const source = sampleRecipes[0];
-    expect((await send("recipes", "PUT", JSON.stringify(source))).status).toBe(200);
+    expect((await sendAtCurrentRevision("recipes", "PUT", JSON.stringify(source))).status).toBe(200);
     const db = await worker.getD1Database("DB");
     const instructions = ["Add the lemon only after cooking."];
 
@@ -2984,7 +3118,8 @@ describe("real Worker with disposable SQLite D1", () => {
   });
 
   it("keeps complete meal snapshots independent from their source and each other across old-style and concurrent saves", async () => {
-    const put = (entry: MealDraft) => send("meals", "PUT", JSON.stringify(entry));
+    const putAtCurrentRevision = (entry: MealDraft) =>
+      sendAtCurrentRevision("meals", "PUT", JSON.stringify(entry));
 
     const read = async () =>
       Schema.decodeUnknownSync(HouseholdSchema)(
@@ -2995,11 +3130,11 @@ describe("real Worker with disposable SQLite D1", () => {
     const otherSource = sampleRecipes[1];
 
     for (const recipe of [source, otherSource])
-      expect((await send("recipes", "PUT", JSON.stringify(recipe))).status).toBe(200);
+      expect((await sendAtCurrentRevision("recipes", "PUT", JSON.stringify(recipe))).status).toBe(200);
     const original = source;
     const secondMeal = { ...meal, id: "second-meal" };
 
-    for (const entry of [meal, secondMeal]) expect((await put(entry)).status).toBe(200);
+    for (const entry of [meal, secondMeal]) expect((await putAtCurrentRevision(entry)).status).toBe(200);
     expect((await read()).meals).toEqual([
       { ...secondMeal, recipe: original, revision: expect.any(String) },
       { ...meal, recipe: original, revision: expect.any(String) },
@@ -3027,7 +3162,7 @@ describe("real Worker with disposable SQLite D1", () => {
       instructions: ["A completely different meal step."],
     };
 
-    expect((await put({ ...meal, recipe: editedRecipe })).status).toBe(200);
+    expect((await putAtCurrentRevision({ ...meal, recipe: editedRecipe })).status).toBe(200);
     let state = await read();
     expect(state.recipes.find((recipe) => recipe.id === source.id)).toEqual({
       ...original,
@@ -3042,7 +3177,7 @@ describe("real Worker with disposable SQLite D1", () => {
       instructions: ["Source-only step."],
     };
 
-    expect((await send("recipes", "PUT", JSON.stringify(changedSource))).status).toBe(200);
+    expect((await sendAtCurrentRevision("recipes", "PUT", JSON.stringify(changedSource))).status).toBe(200);
 
     const rescheduled = {
       ...meal,
@@ -3052,7 +3187,7 @@ describe("real Worker with disposable SQLite D1", () => {
       note: "Keep my independent recipe",
     };
 
-    expect((await put(rescheduled)).status).toBe(200);
+    expect((await putAtCurrentRevision(rescheduled)).status).toBe(200);
     state = await read();
     expect(state.meals.find((entry) => entry.id === meal.id)).toEqual({
       ...rescheduled,
@@ -3073,12 +3208,12 @@ describe("real Worker with disposable SQLite D1", () => {
       if (!current?.revision) throw new Error("Missing meal revision");
 
       const responses = await Promise.all([
-        send(
+        sendAtCurrentRevision(
           "meals",
           "PUT",
           JSON.stringify({ ...rescheduled, recipe: concurrentRecipe, expectedRevision: current.revision }),
         ),
-        send(
+        sendAtCurrentRevision(
           "meals",
           "PUT",
           JSON.stringify({
@@ -3096,22 +3231,24 @@ describe("real Worker with disposable SQLite D1", () => {
     }
 
     const changedMeal = { ...rescheduled, recipeId: otherSource.id };
-    expect((await put(changedMeal)).status).toBe(200);
+    expect((await putAtCurrentRevision(changedMeal)).status).toBe(200);
     expect((await read()).meals.find((entry) => entry.id === meal.id)).toEqual({
       ...changedMeal,
       recipe: otherSource,
       revision: expect.any(String),
     });
     const note = { ...changedMeal, recipeId: null, note: "Takeout", recipe: null };
-    expect((await put(note)).status).toBe(200);
+    expect((await putAtCurrentRevision(note)).status).toBe(200);
     expect((await read()).meals.find((entry) => entry.id === meal.id)).toEqual({
       ...note,
       revision: expect.any(String),
     });
-    expect((await put({ ...rescheduled })).status).toBe(200);
+    expect((await putAtCurrentRevision({ ...rescheduled })).status).toBe(200);
     expect((await read()).meals.find((entry) => entry.id === meal.id)?.recipe).toEqual(changedSource);
     // A supplied snapshot also wins on creation; it is not silently replaced with the source.
-    expect((await put({ ...meal, id: "explicit-new", recipe: editedRecipe })).status).toBe(200);
+    expect((await putAtCurrentRevision({ ...meal, id: "explicit-new", recipe: editedRecipe })).status).toBe(
+      200,
+    );
     expect((await read()).meals.find((entry) => entry.id === "explicit-new")?.recipe).toEqual(editedRecipe);
   });
 
@@ -3125,10 +3262,10 @@ describe("real Worker with disposable SQLite D1", () => {
     const chicken = { ...pork, id: "chicken", name: "Chicken", aliases: ["chicken breast"] };
 
     for (const grocery of [pork, chicken])
-      expect((await send("groceries", "PUT", JSON.stringify(grocery))).status).toBe(200);
+      expect((await sendAtCurrentRevision("groceries", "PUT", JSON.stringify(grocery))).status).toBe(200);
     expect(
       (
-        await send(
+        await sendAtCurrentRevision(
           "recipes",
           "PUT",
           JSON.stringify({
@@ -3140,7 +3277,7 @@ describe("real Worker with disposable SQLite D1", () => {
     ).toBe(200);
 
     for (const id of ["substitution", "unchanged"])
-      expect((await send("meals", "PUT", JSON.stringify({ ...meal, id }))).status).toBe(200);
+      expect((await sendAtCurrentRevision("meals", "PUT", JSON.stringify({ ...meal, id }))).status).toBe(200);
     const before = await read();
     const first = before.meals.find((entry) => entry.id === "substitution");
 
@@ -3155,7 +3292,7 @@ describe("real Worker with disposable SQLite D1", () => {
 
     expect(
       (
-        await send(
+        await sendAtCurrentRevision(
           "meals",
           "PUT",
           JSON.stringify({
@@ -3180,8 +3317,8 @@ describe("real Worker with disposable SQLite D1", () => {
 
   it("rejects invalid meal snapshots before writes and validates stored snapshot JSON at the read boundary", async () => {
     const source = sampleRecipes[0];
-    expect((await send("recipes", "PUT", JSON.stringify(source))).status).toBe(200);
-    expect((await send("meals", "PUT", JSON.stringify(meal))).status).toBe(200);
+    expect((await sendAtCurrentRevision("recipes", "PUT", JSON.stringify(source))).status).toBe(200);
+    expect((await sendAtCurrentRevision("meals", "PUT", JSON.stringify(meal))).status).toBe(200);
 
     const read = async () =>
       Schema.decodeUnknownSync(HouseholdSchema)(
@@ -3202,7 +3339,9 @@ describe("real Worker with disposable SQLite D1", () => {
       { recipeId: null, recipe: { ...source, ingredients: [] }, note: "Detached invalid recipe" },
       { recipeId: "missing", recipe: { ...source, id: "missing" } },
     ]) {
-      expect((await send("meals", "PUT", JSON.stringify({ ...meal, ...patch }))).status).toBe(400);
+      expect(
+        (await sendAtCurrentRevision("meals", "PUT", JSON.stringify({ ...meal, ...patch }))).status,
+      ).toBe(400);
       expect(await read()).toEqual(before);
     }
 
@@ -3222,16 +3361,17 @@ describe("real Worker with disposable SQLite D1", () => {
       );
 
     for (const recipe of [pasta, lemon, bowl])
-      expect((await send("recipes", "PUT", JSON.stringify(recipe))).status).toBe(200);
+      expect((await sendAtCurrentRevision("recipes", "PUT", JSON.stringify(recipe))).status).toBe(200);
     let household = await snapshot();
     expect(household.recipes.map((recipe) => recipe.id)).toEqual([bowl.id, lemon.id, pasta.id]);
     expect(household.recipesAdded).toEqual([pasta.id, lemon.id, bowl.id]);
 
-    expect((await send("recipes", "PUT", JSON.stringify({ ...pasta, title: "Aardvark pasta" }))).status).toBe(
-      200,
-    );
-    expect((await send(`recipes/${bowl.id}`, "DELETE", "{}")).status).toBe(200);
-    expect((await send("recipes", "PUT", JSON.stringify(salmon))).status).toBe(200);
+    expect(
+      (await sendAtCurrentRevision("recipes", "PUT", JSON.stringify({ ...pasta, title: "Aardvark pasta" })))
+        .status,
+    ).toBe(200);
+    expect((await sendAtCurrentRevision(`recipes/${bowl.id}`, "DELETE", "{}")).status).toBe(200);
+    expect((await sendAtCurrentRevision("recipes", "PUT", JSON.stringify(salmon))).status).toBe(200);
     household = await snapshot();
     expect(household.recipes.map((recipe) => recipe.id)).toEqual([pasta.id, salmon.id, lemon.id]);
     expect(household.recipesAdded).toEqual([pasta.id, lemon.id, salmon.id]);
@@ -3246,14 +3386,15 @@ describe("real Worker with disposable SQLite D1", () => {
       note: "Pizza",
     });
 
-    const put = (entry: MealDraft) => send("meals", "PUT", JSON.stringify(entry));
+    const putAtCurrentRevision = (entry: MealDraft) =>
+      sendAtCurrentRevision("meals", "PUT", JSON.stringify(entry));
 
     const household = async () =>
       Schema.decodeUnknownSync(HouseholdSchema)(
         await (await worker.dispatchFetch("http://localhost/api/household")).json(),
       );
 
-    expect((await put(note)).status).toBe(200);
+    expect((await putAtCurrentRevision(note)).status).toBe(200);
     expect((await household()).meals).toEqual([{ ...note, recipe: null, revision: expect.any(String) }]);
     expect((await household()).recipes).toEqual([]);
 
@@ -3270,27 +3411,29 @@ describe("real Worker with disposable SQLite D1", () => {
       { recipeId: "missing" },
       { date: "2026-02-30" },
     ])
-      expect((await put({ ...note, ...patch })).status).toBe(400);
+      expect((await putAtCurrentRevision({ ...note, ...patch })).status).toBe(400);
     expect((await household()).meals).toEqual([{ ...note, recipe: null, revision: expect.any(String) }]);
 
-    expect((await send("recipes", "PUT", JSON.stringify(sampleRecipes[0]))).status).toBe(200);
-    expect((await put(meal)).status).toBe(200);
+    expect((await sendAtCurrentRevision("recipes", "PUT", JSON.stringify(sampleRecipes[0]))).status).toBe(
+      200,
+    );
+    expect((await putAtCurrentRevision(meal)).status).toBe(200);
     let state = await household();
     const ingredients = shoppingList(state.groceries);
     expect(ingredients).toEqual([]);
     const edited = { ...note, date: "2026-09-23", slot: "Lunch" as const, note: "Leftovers" };
-    expect((await put(edited)).status).toBe(200);
+    expect((await putAtCurrentRevision(edited)).status).toBe(200);
     expect((await household()).meals).toEqual([
       { ...meal, recipe: sampleRecipes[0], revision: expect.any(String) },
       { ...edited, recipe: null, revision: expect.any(String) },
     ]);
     // Both conversions replace the same row; no phantom ingredients or lost recipe links.
-    expect((await put({ ...meal, id: note.id })).status).toBe(200);
+    expect((await putAtCurrentRevision({ ...meal, id: note.id })).status).toBe(200);
     expect((await household()).meals).toHaveLength(2);
-    expect((await put(edited)).status).toBe(200);
+    expect((await putAtCurrentRevision(edited)).status).toBe(200);
     state = await household();
     expect(shoppingList(state.groceries)).toEqual(ingredients);
-    expect((await send(`meals/${note.id}`, "DELETE", "{}")).status).toBe(200);
+    expect((await sendAtCurrentRevision(`meals/${note.id}`, "DELETE", "{}")).status).toBe(200);
     expect((await household()).meals).toEqual([
       { ...meal, recipe: sampleRecipes[0], revision: expect.any(String) },
     ]);
@@ -3357,16 +3500,23 @@ describe("real Worker with disposable SQLite D1", () => {
         await (await worker.dispatchFetch("http://localhost/api/household")).json(),
       );
 
-    const quickAdd = (value: JsonBody) => send("shopping-items", "PUT", JSON.stringify(value));
+    const quickAddAtCurrentRevision = (value: JsonBody) =>
+      sendAtCurrentRevision("shopping-items", "PUT", JSON.stringify(value));
 
     for (const id of ["quick", "other"])
       expect(
-        (await send("shopping-lists", "PUT", JSON.stringify({ id, date: "2026-09-26", label: id }))).status,
+        (
+          await sendAtCurrentRevision(
+            "shopping-lists",
+            "PUT",
+            JSON.stringify({ id, date: "2026-09-26", label: id }),
+          )
+        ).status,
       ).toBe(200);
 
     // The list is part of the contract; a missing list writes neither the product nor membership.
-    expect((await quickAdd(coffee)).status).toBe(400);
-    const missing = await quickAdd({ ...coffee, listId: "deleted-list" });
+    expect((await quickAddAtCurrentRevision(coffee)).status).toBe(400);
+    const missing = await quickAddAtCurrentRevision({ ...coffee, listId: "deleted-list" });
     expect(missing.status).toBe(400);
     expect(await missing.json()).toEqual({
       error: "That shopping list no longer exists. Refresh to see the current lists; nothing was saved.",
@@ -3374,7 +3524,7 @@ describe("real Worker with disposable SQLite D1", () => {
     expect((await state()).groceries).toEqual([]);
     expect((await state()).shoppingItems).toEqual([]);
 
-    expect((await quickAdd({ ...coffee, listId: "quick" })).status).toBe(200);
+    expect((await quickAddAtCurrentRevision({ ...coffee, listId: "quick" })).status).toBe(200);
     expect((await state()).groceries).toEqual([
       { ...coffee, name: "Coffee", aisle: "4", revision: expect.any(String) },
     ]);
@@ -3400,7 +3550,7 @@ describe("real Worker with disposable SQLite D1", () => {
       checkedAt: expect.any(String),
     });
     // Quick-adding something already picked up puts it back as needed, keeping the chosen count.
-    expect((await quickAdd({ ...coffee, listId: "quick" })).status).toBe(200);
+    expect((await quickAddAtCurrentRevision({ ...coffee, listId: "quick" })).status).toBe(200);
     expect((await state()).shoppingItems).toEqual([
       expect.objectContaining({
         listId: "quick",
@@ -3411,7 +3561,7 @@ describe("real Worker with disposable SQLite D1", () => {
       }),
     ]);
     // Another list on the same date gets its own fresh row.
-    expect((await quickAdd({ ...coffee, listId: "other" })).status).toBe(200);
+    expect((await quickAddAtCurrentRevision({ ...coffee, listId: "other" })).status).toBe(200);
     expect(
       (await state()).shoppingItems.map(({ listId, checked, packages }) => ({ listId, checked, packages })),
     ).toEqual(
@@ -3422,7 +3572,9 @@ describe("real Worker with disposable SQLite D1", () => {
     );
 
     // A rejected item writes neither the product nor its list membership.
-    expect((await quickAdd({ ...coffee, id: "blank", name: " ", listId: "quick" })).status).toBe(400);
+    expect(
+      (await quickAddAtCurrentRevision({ ...coffee, id: "blank", name: " ", listId: "quick" })).status,
+    ).toBe(400);
     expect((await state()).groceries.map((item) => item.id)).toEqual(["coffee"]);
     expect((await state()).shoppingItems).toHaveLength(2);
   });
@@ -3432,7 +3584,7 @@ describe("real Worker with disposable SQLite D1", () => {
     for (const id of ["milk", "eggs"])
       expect(
         (
-          await send(
+          await sendAtCurrentRevision(
             "groceries",
             "PUT",
             JSON.stringify({ id, name: id, url: "", aisle: "", quantity: 1, unit: "each", aliases: [] }),
@@ -3441,7 +3593,7 @@ describe("real Worker with disposable SQLite D1", () => {
       ).toBe(200);
     expect(
       (
-        await send(
+        await sendAtCurrentRevision(
           "shopping-lists",
           "PUT",
           JSON.stringify({ id: "later", date: "2026-10-03", label: "  Party  " }),
@@ -3449,8 +3601,13 @@ describe("real Worker with disposable SQLite D1", () => {
       ).status,
     ).toBe(200);
     expect(
-      (await send("shopping-lists", "PUT", JSON.stringify({ id: "sooner", date: "2026-09-26", label: "" })))
-        .status,
+      (
+        await sendAtCurrentRevision(
+          "shopping-lists",
+          "PUT",
+          JSON.stringify({ id: "sooner", date: "2026-09-26", label: "" }),
+        )
+      ).status,
     ).toBe(200);
 
     const sources = [{ title: "Pancakes", mealId: "meal-1", date: "2026-09-27" }, { title: "Custard" }];
@@ -3522,7 +3679,7 @@ describe("real Worker with disposable SQLite D1", () => {
     for (const id of ["milk", "bread"])
       expect(
         (
-          await send(
+          await sendAtCurrentRevision(
             "groceries",
             "PUT",
             JSON.stringify({ id, name: id, url: "", aisle: "", quantity: 1, unit: "each", aliases: [] }),
@@ -3532,7 +3689,13 @@ describe("real Worker with disposable SQLite D1", () => {
 
     for (const id of ["weekly", "top-up"])
       expect(
-        (await send("shopping-lists", "PUT", JSON.stringify({ id, date: "2026-09-26", label: id }))).status,
+        (
+          await sendAtCurrentRevision(
+            "shopping-lists",
+            "PUT",
+            JSON.stringify({ id, date: "2026-09-26", label: id }),
+          )
+        ).status,
       ).toBe(200);
 
     const rows = async () =>
@@ -3602,8 +3765,13 @@ describe("real Worker with disposable SQLite D1", () => {
     );
 
     expect(
-      (await send("shopping-lists", "PUT", JSON.stringify({ id: "top-up", date: "2026-09-27", label: "" })))
-        .status,
+      (
+        await sendAtCurrentRevision(
+          "shopping-lists",
+          "PUT",
+          JSON.stringify({ id: "top-up", date: "2026-09-27", label: "" }),
+        )
+      ).status,
     ).toBe(200);
 
     const after = Schema.decodeUnknownSync(HouseholdSchema)(
@@ -3784,7 +3952,7 @@ describe("real Worker with disposable SQLite D1", () => {
     for (const id of ["a", "b", "c", "d", "e", "f"])
       expect(
         (
-          await send(
+          await sendAtCurrentRevision(
             "groceries",
             "PUT",
             JSON.stringify({
@@ -3800,8 +3968,13 @@ describe("real Worker with disposable SQLite D1", () => {
         ).status,
       ).toBe(200);
     expect(
-      (await send("shopping-lists", "PUT", JSON.stringify({ id: "list", date: "2026-09-26", label: "" })))
-        .status,
+      (
+        await sendAtCurrentRevision(
+          "shopping-lists",
+          "PUT",
+          JSON.stringify({ id: "list", date: "2026-09-26", label: "" }),
+        )
+      ).status,
     ).toBe(200);
 
     const add = (items: JsonBody, listId = "list") =>
@@ -3979,7 +4152,7 @@ describe("real Worker with disposable SQLite D1", () => {
 
     expect(
       (
-        await send(
+        await sendAtCurrentRevision(
           "groceries",
           "PUT",
           JSON.stringify({
@@ -3995,8 +4168,13 @@ describe("real Worker with disposable SQLite D1", () => {
       ).status,
     ).toBe(200);
     expect(
-      (await send("shopping-lists", "PUT", JSON.stringify({ id: "list", date: "2026-09-26", label: "" })))
-        .status,
+      (
+        await sendAtCurrentRevision(
+          "shopping-lists",
+          "PUT",
+          JSON.stringify({ id: "list", date: "2026-09-26", label: "" }),
+        )
+      ).status,
     ).toBe(200);
     expect(
       (
@@ -4107,7 +4285,7 @@ describe("real Worker with disposable SQLite D1", () => {
 
     expect(
       (
-        await send(
+        await sendAtCurrentRevision(
           "groceries",
           "PUT",
           JSON.stringify({
@@ -4125,7 +4303,13 @@ describe("real Worker with disposable SQLite D1", () => {
 
     for (const id of ["doomed", "kept"]) {
       expect(
-        (await send("shopping-lists", "PUT", JSON.stringify({ id, date: "2026-09-26", label: "" }))).status,
+        (
+          await sendAtCurrentRevision(
+            "shopping-lists",
+            "PUT",
+            JSON.stringify({ id, date: "2026-09-26", label: "" }),
+          )
+        ).status,
       ).toBe(200);
       expect(
         (await send(`shopping-lists/${id}/items`, "POST", JSON.stringify({ items: [{ groceryId: "milk" }] })))
@@ -4138,7 +4322,7 @@ describe("real Worker with disposable SQLite D1", () => {
     if (!stale) throw new Error("List revision missing");
     expect(
       (
-        await send(
+        await sendAtCurrentRevision(
           "shopping-lists",
           "PUT",
           JSON.stringify({ id: "doomed", date: "2026-09-26", label: "Renamed" }),
@@ -4147,7 +4331,7 @@ describe("real Worker with disposable SQLite D1", () => {
     ).toBe(200);
     const before = await read();
 
-    const rejected = await send(
+    const rejected = await sendAtCurrentRevision(
       "shopping-lists/doomed",
       "DELETE",
       JSON.stringify({ expectedRevision: stale }),
@@ -4156,7 +4340,7 @@ describe("real Worker with disposable SQLite D1", () => {
     expect(rejected.status).toBe(409);
     expect(await read()).toEqual(before);
 
-    expect((await send("shopping-lists/doomed", "DELETE", "{}")).status).toBe(200);
+    expect((await sendAtCurrentRevision("shopping-lists/doomed", "DELETE", "{}")).status).toBe(200);
     const after = await read();
     expect(after.shoppingLists.map((list) => list.id)).toEqual(["kept"]);
     expect(after.shoppingItems).toEqual(before.shoppingItems.filter((entry) => entry.listId === "kept"));
@@ -4169,7 +4353,7 @@ describe("real Worker with disposable SQLite D1", () => {
 
     if (!opened) throw new Error("Expected the renamed list before deletion");
     const edit = { ...opened, expectedRevision: opened.revision, label: "Stale edit" };
-    expect((await send("shopping-lists", "PUT", JSON.stringify(edit))).status).toBe(409);
+    expect((await sendAtCurrentRevision("shopping-lists", "PUT", JSON.stringify(edit))).status).toBe(409);
     expect(await read()).toEqual(after);
     // The deleted list cannot be revived by item writes.
     expect(
@@ -4352,7 +4536,7 @@ describe("real Worker with disposable SQLite D1", () => {
       const table = resource.replace("-", "_");
 
       for (const id of ["%", "%E0%A4%A"]) {
-        const response = await send(`${resource}/${id}`, "DELETE", "{}");
+        const response = await sendAtCurrentRevision(`${resource}/${id}`, "DELETE", "{}");
         expect(response.status).toBe(400);
         expect(await response.json()).toEqual({ error: "Invalid item ID." });
       }
@@ -4374,10 +4558,12 @@ describe("real Worker with disposable SQLite D1", () => {
                     ? { id: itemId, name: "Milk", aliases: [], quantity: 1, unit: "l", aisle: "", url: "" }
                     : { id: itemId, name: itemId };
 
-          expect((await send(resource, "PUT", JSON.stringify(item))).status).toBe(200);
+          expect((await sendAtCurrentRevision(resource, "PUT", JSON.stringify(item))).status).toBe(200);
         }
 
-        expect((await send(`${resource}/${encodeURIComponent(id)}`, "DELETE", "{}")).status).toBe(200);
+        expect(
+          (await sendAtCurrentRevision(`${resource}/${encodeURIComponent(id)}`, "DELETE", "{}")).status,
+        ).toBe(200);
         expect(await db.prepare(`SELECT id FROM ${table} WHERE id=?`).bind(id).first()).toBeNull();
         expect(await db.prepare(`SELECT id FROM ${table} WHERE id=?`).bind(base).first()).toEqual({
           id: base,
@@ -4433,7 +4619,7 @@ describe("real Worker with disposable SQLite D1", () => {
       aliases: [],
     };
 
-    expect((await send("groceries", "PUT", JSON.stringify(grocery))).status).toBe(200);
+    expect((await sendAtCurrentRevision("groceries", "PUT", JSON.stringify(grocery))).status).toBe(200);
     expect((await send("demo?today=2026-09-27", "POST", "{}")).status).toBe(200);
     expect((await send("demo?today=2026-09-27", "POST", "{}")).status).toBe(409);
     const db = await worker.getD1Database("DB");
@@ -4482,7 +4668,7 @@ describe("real Worker with disposable SQLite D1", () => {
   it("rolls back sample groceries and recipes when the demo batch cannot finish", async () => {
     expect(
       (
-        await send(
+        await sendAtCurrentRevision(
           "shopping-lists",
           "PUT",
           JSON.stringify({ id: "sample-list", date: "2026-09-01", label: "Keep" }),
@@ -4557,7 +4743,7 @@ describe("real Worker with disposable SQLite D1", () => {
     expect(result.recipe.ingredients[0].originalText).toBe("3 pounds chicken legs and thighs");
     expect(result.recipe.ingredients.filter((item) => item.section !== undefined)).toEqual([]);
     expect(result.recipe.instructions).toHaveLength(9);
-    expect((await send("recipes", "PUT", JSON.stringify(result.recipe))).status).toBe(200);
+    expect((await sendAtCurrentRevision("recipes", "PUT", JSON.stringify(result.recipe))).status).toBe(200);
 
     const stored = Schema.decodeUnknownSync(
       Schema.Struct({
@@ -4576,7 +4762,7 @@ describe("real Worker with disposable SQLite D1", () => {
     expect(stored.source).toBe(source);
     expect(stored.ingredients).toEqual(result.recipe.ingredients);
     expect(stored.instructions).toEqual(result.recipe.instructions);
-    expect((await send(`recipes/${result.recipe.id}`, "DELETE", "{}")).status).toBe(200);
+    expect((await sendAtCurrentRevision(`recipes/${result.recipe.id}`, "DELETE", "{}")).status).toBe(200);
   });
   it("imports NYT ingredient sections, saves them, and rejects recipes that section only some ingredients", async () => {
     const source =
@@ -4608,12 +4794,12 @@ describe("real Worker with disposable SQLite D1", () => {
       ingredients: recipe.ingredients.map((item, index) => (index ? item : { ...item, section: undefined })),
     };
 
-    const rejected = await send("recipes", "PUT", JSON.stringify(partial));
+    const rejected = await sendAtCurrentRevision("recipes", "PUT", JSON.stringify(partial));
 
     expect(rejected.status).toBe(400);
     await rejected.body?.cancel();
 
-    expect((await send("recipes", "PUT", JSON.stringify(recipe))).status).toBe(200);
+    expect((await sendAtCurrentRevision("recipes", "PUT", JSON.stringify(recipe))).status).toBe(200);
 
     const db = await worker.getD1Database("DB");
 
@@ -4629,7 +4815,7 @@ describe("real Worker with disposable SQLite D1", () => {
       ingredients: recipe.ingredients.map((item) => ({ ...item, section: undefined })),
     };
 
-    const legacy = await send("recipes", "PUT", JSON.stringify(plain));
+    const legacy = await sendAtCurrentRevision("recipes", "PUT", JSON.stringify(plain));
 
     expect(legacy.status).toBe(409);
     await legacy.body?.cancel();
@@ -4646,7 +4832,7 @@ describe("real Worker with disposable SQLite D1", () => {
 
     expect(current.status).toBe(200);
     await current.body?.cancel();
-    expect((await send(`recipes/${recipe.id}`, "DELETE", "{}")).status).toBe(200);
+    expect((await sendAtCurrentRevision(`recipes/${recipe.id}`, "DELETE", "{}")).status).toBe(200);
   });
   it("imports ingredient sections from recipe-card headings and from heading lines in other publishers' data", async () => {
     const sections = async (source: string) => {
@@ -4757,14 +4943,14 @@ describe("real Worker with disposable SQLite D1", () => {
         expect(result.warnings.join(" ")).toContain("Servings are set to 1 as a placeholder");
       }
 
-      expect((await send("recipes", "PUT", JSON.stringify(result.recipe))).status).toBe(200);
+      expect((await sendAtCurrentRevision("recipes", "PUT", JSON.stringify(result.recipe))).status).toBe(200);
 
       const household = Schema.decodeUnknownSync(HouseholdSchema)(
         await (await worker.dispatchFetch("http://localhost/api/household")).json(),
       );
 
       expect(household.recipes.find((recipe) => recipe.id === result.recipe.id)).toMatchObject(result.recipe);
-      expect((await send(`recipes/${result.recipe.id}`, "DELETE", "{}")).status).toBe(200);
+      expect((await sendAtCurrentRevision(`recipes/${result.recipe.id}`, "DELETE", "{}")).status).toBe(200);
     }
   });
   it("keeps recipe entity ownership and complete instructions while recovering optional metadata", async () => {
@@ -4802,14 +4988,14 @@ describe("real Worker with disposable SQLite D1", () => {
         path === "metadata-fallback" ? 0 : 2,
       );
       expect(await db.prepare("SELECT count(*) AS count FROM recipes").first()).toEqual({ count: 0 });
-      expect((await send("recipes", "PUT", JSON.stringify(result.recipe))).status).toBe(200);
+      expect((await sendAtCurrentRevision("recipes", "PUT", JSON.stringify(result.recipe))).status).toBe(200);
 
       const household = Schema.decodeUnknownSync(HouseholdSchema)(
         await (await worker.dispatchFetch("http://localhost/api/household")).json(),
       );
 
       expect(household.recipes.find((recipe) => recipe.id === result.recipe.id)).toMatchObject(result.recipe);
-      expect((await send(`recipes/${result.recipe.id}`, "DELETE", "{}")).status).toBe(200);
+      expect((await sendAtCurrentRevision(`recipes/${result.recipe.id}`, "DELETE", "{}")).status).toBe(200);
     }
   });
   it("rejects unsafe DNS destinations and URLs, excessive redirects, blocked or incomplete pages, and oversized pages", async () => {

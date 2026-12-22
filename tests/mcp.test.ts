@@ -283,8 +283,7 @@ async function listTools(bearer = token) {
   return ListToolsResultSchema.parse(response.result).tools;
 }
 
-const call = async <Name extends keyof typeof outputs>(name: Name, args: Json, bearer = token) => {
-  // Fresh-write convenience for existing scenarios only. Explicit guards are never replaced.
+const atCurrentRevision = async (name: keyof typeof outputs, args: Json) => {
   const tables: Partial<Record<keyof typeof outputs, string>> = {
     save_collection: "collections",
     delete_collection: "collections",
@@ -340,6 +339,16 @@ const call = async <Name extends keyof typeof outputs>(name: Name, args: Json, b
     args = { updates };
   }
 
+  return args;
+};
+
+const callAtCurrentRevision = async <Name extends keyof typeof outputs>(name: Name, args: Json) =>
+  call(name, await atCurrentRevision(name, args));
+
+const successAtCurrentRevision = async <Name extends keyof typeof outputs>(name: Name, args: Json) =>
+  success(name, await atCurrentRevision(name, args));
+
+const call = async <Name extends keyof typeof outputs>(name: Name, args: Json, bearer = token) => {
   const response = await rpc("tools/call", { name, arguments: args }, bearer);
 
   const result =
@@ -414,7 +423,7 @@ it("auto-links MCP ingredient writes and rejects invalid references atomically",
   expect(recipe.ingredients[1].groceryItemId).toBe("mcp-lemon");
   expect(recipe.ingredients[0].originalText).toBe(originalText);
 
-  const updated = await call("update_recipes", {
+  const updated = await callAtCurrentRevision("update_recipes", {
     updates: [{ id: recipe.id, changes: { title: "Preserved MCP" } }],
   });
 
@@ -434,7 +443,7 @@ it("auto-links MCP ingredient writes and rejects invalid references atomically",
   expect(failed.isError).toBe(true);
   expect(await db.prepare("SELECT id FROM recipes WHERE title='Atomic valid'").first()).toBeNull();
 
-  const badUpdate = await call("update_recipes", {
+  const badUpdate = await callAtCurrentRevision("update_recipes", {
     updates: [
       {
         id: recipe.id,
@@ -448,7 +457,7 @@ it("auto-links MCP ingredient writes and rejects invalid references atomically",
 
   expect(badUpdate.isError).toBe(true);
 
-  const linkedUpdate = await call("update_recipes", {
+  const linkedUpdate = await callAtCurrentRevision("update_recipes", {
     updates: [{ id: recipe.id, changes: { ingredients: [{ name: " LEMON ", quantity: 2, unit: "each" }] } }],
   });
 
@@ -866,7 +875,7 @@ it("decodes shared Effect defaults and trimming while rejecting nested excess fi
     expect((await call("create_recipes", { recipes: [invalid] })).isError).toBe(true);
   expect((await call("list_groceries", { unexpected: true })).isError).toBe(true);
   expect((await success("search_recipes", { query: "Schema boundary" })).pagination.total).toBe(1);
-  await success("delete_recipe", { id: saved.id });
+  await successAtCurrentRevision("delete_recipe", { id: saved.id });
 });
 
 it("lists empty and custom collections with exact names and tracks renames and deletion", async () => {
@@ -905,8 +914,11 @@ it("lists empty and custom collections with exact names and tracks renames and d
     try {
       expect(saved.category).toBe("A holiday & brunch");
       expect(
-        (await call("update_recipes", { updates: [{ id: saved.id, changes: { category: "special" } }] }))
-          .isError,
+        (
+          await callAtCurrentRevision("update_recipes", {
+            updates: [{ id: saved.id, changes: { category: "special" } }],
+          })
+        ).isError,
       ).toBe(true);
       await db
         .prepare("UPDATE collections SET name='Z holiday & brunch' WHERE id=?")
@@ -950,7 +962,7 @@ it("rejects mixed valid and nonexistent collections with actionable errors and n
   const created = await call("create_recipes", { recipes: [draft("Membership A"), draft("Membership B")] });
   const [a, b] = created.structuredContent.recipes;
 
-  const failedUpdate = await call("update_recipes", {
+  const failedUpdate = await callAtCurrentRevision("update_recipes", {
     updates: [
       { id: a.id, changes: { title: "Must not rename" } },
       { id: b.id, changes: { category: "Missing collection" } },
@@ -978,7 +990,11 @@ it("accepts custom collections and Uncollected in recipe tool inputs and outputs
   expect(created.isError).not.toBe(true);
   const saved = created.structuredContent.recipes[0];
   expect(saved.category).toBe("Holiday meals");
-  const updated = await call("update_recipes", { updates: [{ id: saved.id, changes: { category: "" } }] });
+
+  const updated = await callAtCurrentRevision("update_recipes", {
+    updates: [{ id: saved.id, changes: { category: "" } }],
+  });
+
   expect(updated.isError).not.toBe(true);
   expect(updated.structuredContent.recipes[0].category).toBe("");
   await db.prepare("DELETE FROM recipes WHERE id=?").bind(saved.id).run();
@@ -1116,6 +1132,11 @@ it("rejects stale and deleted recipe batches atomically through RPC and advertis
   const db = await worker.getD1Database("DB");
 
   if (!a.revision || !b.revision) throw new Error("Missing persisted revisions");
+
+  expect((await call("update_recipes", { updates: [{ id: a.id, changes: { minutes: 91 } }] })).isError).toBe(
+    true,
+  );
+  expect((await call("delete_recipe", { id: a.id })).isError).toBe(true);
 
   const updates = [
     { id: a.id, expectedRevision: a.revision, changes: { minutes: 91 } },
@@ -1281,7 +1302,7 @@ it("rolls back recipe batch fields and revisions when SQLite rejects a later row
     .run();
 
   try {
-    const failed = await call("update_recipes", {
+    const failed = await callAtCurrentRevision("update_recipes", {
       updates: before.map((recipe, index) => ({
         id: recipe.id,
         expectedRevision: recipe.revision,
@@ -1308,7 +1329,7 @@ it("patches only requested fields and rejects invalid batches without partial wr
   const [a, b] = created;
 
   const updated = (
-    await call("update_recipes", {
+    await callAtCurrentRevision("update_recipes", {
       updates: [
         { id: a.id, changes: { title: "Renamed" } },
         { id: b.id, changes: { minutes: 37 } },
@@ -1330,7 +1351,7 @@ it("patches only requested fields and rejects invalid batches without partial wr
   ]) {
     expect(
       (
-        await call("update_recipes", {
+        await callAtCurrentRevision("update_recipes", {
           updates: [
             { id: a.id, changes: { title: "Must not persist" } },
             { id: b.id, changes },
@@ -1342,7 +1363,7 @@ it("patches only requested fields and rejects invalid batches without partial wr
 
   expect(
     (
-      await call("update_recipes", {
+      await callAtCurrentRevision("update_recipes", {
         updates: [
           { id: a.id, changes: { title: "Must not persist" } },
           { id: "missing", changes: { title: "Missing" } },
@@ -1390,7 +1411,7 @@ it("keeps storage failures distinct from actionable input errors through the hou
     .run();
 
   try {
-    const failed = await call("save_grocery", input);
+    const failed = await callAtCurrentRevision("save_grocery", input);
     expect(failed.isError).toBe(true);
     expect(failed.content[0].text).toBe(
       "Household data is unavailable. Refresh to check the current state before retrying any changes.",
@@ -1401,7 +1422,7 @@ it("keeps storage failures distinct from actionable input errors through the hou
   }
 
   // Shared schema validation now rejects unsafe URLs before entering the operation.
-  const invalidUrl = await call("save_grocery", { ...input, url: "javascript:alert(1)" });
+  const invalidUrl = await callAtCurrentRevision("save_grocery", { ...input, url: "javascript:alert(1)" });
   expect(invalidUrl.isError).toBe(true);
   expect(invalidUrl.content[0].text).toContain("HTTP(S) product URL");
 
@@ -1409,12 +1430,12 @@ it("keeps storage failures distinct from actionable input errors through the hou
   for (const [name, args, message] of [
     [
       "delete_collection",
-      { id: "missing-retry-collection" },
+      { id: "missing-retry-collection", expectedRevision: "missing" },
       "This item changed or no longer exists. Reload the latest household before saving or deleting; your changes were not applied.",
     ],
     [
       "save_collection",
-      { name: "Vegetarian" },
+      { name: "Vegetarian", expectedRevision: null },
       "This collection changed, no longer exists, or its name is already in use. Reload before saving.",
     ],
   ] as const) {
@@ -1423,11 +1444,11 @@ it("keeps storage failures distinct from actionable input errors through the hou
     expect(failed.content[0].text).toBe(message);
   }
 
-  const { grocery } = await success("save_grocery", input);
+  const { grocery } = await successAtCurrentRevision("save_grocery", input);
   expect((await success("list_groceries", {})).groceries.filter((item) => item.name === input.name)).toEqual([
     grocery,
   ]);
-  await success("delete_grocery", { id: grocery.id });
+  await successAtCurrentRevision("delete_grocery", { id: grocery.id });
 });
 
 it("arranges unused catalog products before planning them through the documented route contract", async () => {
@@ -1446,7 +1467,7 @@ it("arranges unused catalog products before planning them through the documented
   ]) {
     products.push(
       (
-        await success("save_grocery", {
+        await successAtCurrentRevision("save_grocery", {
           id,
           name,
           url: "",
@@ -1471,7 +1492,7 @@ it("arranges unused catalog products before planning them through the documented
   expect(catalog).toEqual(products);
   // Reverse alphabetical order within one aisle; use only discovered IDs, not planned-item keys.
   const keys = [...catalog].reverse().map((item) => JSON.stringify(["grocery", item.id]));
-  await success("set_shopping_order", { aisles: ["4"], items: keys });
+  await successAtCurrentRevision("set_shopping_order", { aisles: ["4"], items: keys });
   expect((await success("get_shopping_list", { listId: list.id })).shoppingOrder).toEqual({
     aisles: ["4"],
     items: keys,
@@ -1494,7 +1515,7 @@ it("arranges unused catalog products before planning them through the documented
     ],
   });
 
-  const { meal } = await success("save_meal", {
+  const { meal } = await successAtCurrentRevision("save_meal", {
     recipeId: recipe.id,
     date: range.start,
     slot: "Lunch",
@@ -1513,21 +1534,21 @@ it("arranges unused catalog products before planning them through the documented
   expect(ordered.items.map((item) => item.key)).toEqual(keys);
   expect(ordered.items.every((item) => item.groceryId !== item.key)).toBe(true);
 
-  await success("set_shopping_order", { aisles: [], items: [] });
+  await successAtCurrentRevision("set_shopping_order", { aisles: [], items: [] });
   expect((await success("get_shopping_list", { listId: list.id })).items.map((item) => item.name)).toEqual([
     "A unused product",
     "Z unused product",
   ]);
-  await success("delete_shopping_list", { id: list.id });
-  await success("delete_meal", { id: meal.id });
-  await success("delete_recipe", { id: recipe.id });
+  await successAtCurrentRevision("delete_shopping_list", { id: list.id });
+  await successAtCurrentRevision("delete_meal", { id: meal.id });
+  await successAtCurrentRevision("delete_recipe", { id: recipe.id });
 
-  for (const product of products) await success("delete_grocery", { id: product.id });
+  for (const product of products) await successAtCurrentRevision("delete_grocery", { id: product.id });
 });
 
 it("manages a collection, matched products, inclusive meal plan and shopping lifecycle through RPC", async () => {
-  const { collection } = await success("save_collection", { name: "MCP workflow" });
-  expect((await call("save_collection", { name: "mcp WORKFLOW" })).isError).toBe(true);
+  const { collection } = await successAtCurrentRevision("save_collection", { name: "MCP workflow" });
+  expect((await callAtCurrentRevision("save_collection", { name: "mcp WORKFLOW" })).isError).toBe(true);
 
   const {
     recipes: [a, b],
@@ -1550,7 +1571,7 @@ it("manages a collection, matched products, inclusive meal plan and shopping lif
     ],
   });
 
-  await success("save_collection", { id: collection.id, name: "MCP renamed" });
+  await successAtCurrentRevision("save_collection", { id: collection.id, name: "MCP renamed" });
   expect((await success("get_recipes", { ids: [a.id, b.id] })).recipes.map((r) => r.category)).toEqual([
     "MCP renamed",
     "MCP renamed",
@@ -1561,7 +1582,7 @@ it("manages a collection, matched products, inclusive meal plan and shopping lif
     revision: expect.any(String),
   });
 
-  const { grocery: rice } = await success("save_grocery", {
+  const { grocery: rice } = await successAtCurrentRevision("save_grocery", {
     name: "Rice pack",
     url: "",
     aisle: "Dry",
@@ -1570,7 +1591,7 @@ it("manages a collection, matched products, inclusive meal plan and shopping lif
     aliases: ["Workflow rice"],
   });
 
-  const { grocery: milk } = await success("save_grocery", {
+  const { grocery: milk } = await successAtCurrentRevision("save_grocery", {
     name: "Workflow milk",
     url: "",
     aisle: "Cold",
@@ -1579,7 +1600,11 @@ it("manages a collection, matched products, inclusive meal plan and shopping lif
     aliases: [],
   });
 
-  await success("save_grocery", { ...rice, url: "https://example.com/rice", aisle: "Pantry" });
+  await successAtCurrentRevision("save_grocery", {
+    ...rice,
+    url: "https://example.com/rice",
+    aisle: "Pantry",
+  });
   expect((await success("list_groceries", {})).groceries).toContainEqual({
     ...rice,
     url: "https://example.com/rice",
@@ -1594,7 +1619,7 @@ it("manages a collection, matched products, inclusive meal plan and shopping lif
     b.ingredients,
   ]);
   // Local recipe saves still perform exact matching without any AI calls.
-  await success("update_recipes", {
+  await successAtCurrentRevision("update_recipes", {
     updates: [a, b].map((r) => ({ id: r.id, changes: { ingredients: r.ingredients } })),
   });
   const linked = (await success("get_recipes", { ids: [a.id, b.id] })).recipes;
@@ -1613,7 +1638,15 @@ it("manages a collection, matched products, inclusive meal plan and shopping lif
     [b.id, "2030-05-13", 10],
   ] as const) {
     meals.push(
-      (await success("save_meal", { recipeId, date, scale, slot: "Dinner", note: "workflow" })).meal,
+      (
+        await successAtCurrentRevision("save_meal", {
+          recipeId,
+          date,
+          scale,
+          slot: "Dinner",
+          note: "workflow",
+        })
+      ).meal,
     );
   }
 
@@ -1654,7 +1687,7 @@ it("manages a collection, matched products, inclusive meal plan and shopping lif
   });
   await success("set_shopping_item", { listId: list.id, groceryId: rice.id, packages: 3 });
   await success("set_shopping_item", { listId: list.id, groceryId: rice.id, checked: true });
-  await success("save_meal", { ...meals[0], scale: 2 });
+  await successAtCurrentRevision("save_meal", { ...meals[0], scale: 2 });
   // Meal edits never rewrite list rows.
   current = await shopping();
   expect(current.items.find((i) => i.key === riceKey)).toMatchObject({
@@ -1664,10 +1697,10 @@ it("manages a collection, matched products, inclusive meal plan and shopping lif
     sources: riceSources,
   });
   const route = { aisles: ["Pantry", "Cold"], items: [riceKey, milkKey] };
-  await success("set_shopping_order", route);
+  await successAtCurrentRevision("set_shopping_order", route);
   expect((await shopping()).shoppingOrder).toEqual({ ...route, revision: expect.any(String) });
   expect((await shopping()).items.map((i) => i.key)).toEqual(route.items);
-  await success("set_shopping_order", { aisles: [], items: [] });
+  await successAtCurrentRevision("set_shopping_order", { aisles: [], items: [] });
   expect((await shopping()).shoppingOrder).toEqual({ aisles: [], items: [], revision: expect.any(String) });
 
   const db = await worker.getD1Database("DB");
@@ -1702,15 +1735,15 @@ it("manages a collection, matched products, inclusive meal plan and shopping lif
     expect(await snapshot(), name).toEqual(before);
   }
 
-  await success("delete_collection", { id: collection.id });
+  await successAtCurrentRevision("delete_collection", { id: collection.id });
   expect((await success("get_recipes", { ids: [a.id, b.id] })).recipes.map((r) => r.category)).toEqual([
     "",
     "",
   ]);
 
-  for (const meal of meals) await success("delete_meal", { id: meal.id });
+  for (const meal of meals) await successAtCurrentRevision("delete_meal", { id: meal.id });
 
-  for (const grocery of [rice, milk]) await success("delete_grocery", { id: grocery.id });
+  for (const grocery of [rice, milk]) await successAtCurrentRevision("delete_grocery", { id: grocery.id });
   const unlinked = (await success("get_recipes", { ids: linked.map((recipe) => recipe.id) })).recipes;
   expect(unlinked).toEqual(
     linked.map((recipe) => ({
@@ -1733,21 +1766,21 @@ it("manages a collection, matched products, inclusive meal plan and shopping lif
   expect(lateAdd.content[0].text).toBe(
     "Some of those groceries no longer exist. Refresh the groceries before adding them; no items were added.",
   );
-  await success("save_grocery", rice);
+  await successAtCurrentRevision("save_grocery", rice);
   // Recreating a product does not restore old list membership.
   expect((await shopping()).items).toEqual([]);
   await success("add_shopping_items", { listId: list.id, items: [{ groceryId: rice.id }] });
   expect((await shopping()).items.map((i) => i.groceryId)).toEqual([rice.id]);
-  await success("delete_grocery", { id: rice.id });
+  await successAtCurrentRevision("delete_grocery", { id: rice.id });
 
-  for (const recipe of linked) await success("delete_recipe", { id: recipe.id });
+  for (const recipe of linked) await successAtCurrentRevision("delete_recipe", { id: recipe.id });
   expect((await success("get_recipes", { ids: [a.id, b.id] })).missingIds).toEqual([a.id, b.id]);
   expect((await shopping()).items).toEqual([]);
-  await success("delete_shopping_list", { id: list.id });
+  await successAtCurrentRevision("delete_shopping_list", { id: list.id });
 });
 
 it("reads the shopping name, count and store order from one snapshot", async () => {
-  const { grocery } = await success("save_grocery", {
+  const { grocery } = await successAtCurrentRevision("save_grocery", {
     name: "Rice",
     url: "",
     aisle: "",
@@ -1830,7 +1863,7 @@ it("rejects both shopping additions when one grocery disappears before the MCP b
 });
 
 it("only replaces the reviewed purchase over MCP", async () => {
-  const { grocery } = await success("save_grocery", {
+  const { grocery } = await successAtCurrentRevision("save_grocery", {
     name: "Rice",
     url: "",
     aisle: "",
@@ -1879,7 +1912,16 @@ it("manages dated shopping lists by ID: sources, conflicts, replace, checks, rem
   const db = await worker.getD1Database("DB");
 
   const product = async (name: string, aisle: string) =>
-    (await success("save_grocery", { name, url: "", aisle, quantity: 1, unit: "each", aliases: [] })).grocery;
+    (
+      await successAtCurrentRevision("save_grocery", {
+        name,
+        url: "",
+        aisle,
+        quantity: 1,
+        unit: "each",
+        aliases: [],
+      })
+    ).grocery;
 
   const oats = await product("Lifecycle oats", "Dry");
   const milk = await product("Lifecycle milk", "Cold");
@@ -2169,7 +2211,8 @@ it("manages dated shopping lists by ID: sources, conflicts, replace, checks, rem
   await success("delete_shopping_list", { id: topUp.id, expectedRevision: moved.revision });
   expect(await summary()).toEqual([]);
 
-  for (const grocery of [oats, milk, eggs]) await success("delete_grocery", { id: grocery.id });
+  for (const grocery of [oats, milk, eggs])
+    await successAtCurrentRevision("delete_grocery", { id: grocery.id });
 });
 
 it("shares small immutable photo references through MCP creation, updates, snapshot saves and reads", async () => {
@@ -2197,11 +2240,16 @@ it("shares small immutable photo references through MCP creation, updates, snaps
   const range = { start: "2036-05-06", end: "2036-05-06" };
   const input = { recipeId: source.id, date: range.start, slot: "Dinner", scale: 1, note: "Shared photo" };
   const { revision: _revision, ...snapshot } = source;
-  const { meal: first } = await success("save_meal", { ...input, recipe: { ...snapshot, photo: upload } });
+
+  const { meal: first } = await successAtCurrentRevision("save_meal", {
+    ...input,
+    recipe: { ...snapshot, photo: upload },
+  });
+
   expect(first.recipe?.photo).toBe(source.photo);
 
   for (let index = 0; index < 12; index++)
-    expect((await success("save_meal", input)).meal.recipe?.photo).toBe(source.photo);
+    expect((await successAtCurrentRevision("save_meal", input)).meal.recipe?.photo).toBe(source.photo);
   const listed = await call("list_meals", range);
   expect(listed.isError).not.toBe(true);
   expect(JSON.stringify(listed).length).toBeLessThan(upload.length);
@@ -2210,7 +2258,7 @@ it("shares small immutable photo references through MCP creation, updates, snaps
 
   const {
     recipes: [updated],
-  } = await success("update_recipes", {
+  } = await successAtCurrentRevision("update_recipes", {
     updates: [{ id: source.id, changes: { photo: replacement } }],
   });
 
@@ -2220,7 +2268,7 @@ it("shares small immutable photo references through MCP creation, updates, snaps
     (await success("list_meals", range)).meals.every((entry) => entry.recipe?.photo === source.photo),
   ).toBe(true);
 
-  const { meal: changed } = await success("save_meal", {
+  const { meal: changed } = await successAtCurrentRevision("save_meal", {
     ...first,
     recipe: { ...snapshot, photo: replacement },
   });
@@ -2229,17 +2277,18 @@ it("shares small immutable photo references through MCP creation, updates, snaps
   expect((await success("get_recipes", { ids: [other.id] })).recipes[0].photo).toBe(source.photo);
   expect((await success("get_recipes", { ids: [source.id] })).recipes[0].photo).toBe(updated.photo);
 
-  const pointer = await success("update_recipes", {
+  const pointer = await successAtCurrentRevision("update_recipes", {
     updates: [{ id: other.id, changes: { photo: updated.photo } }],
   });
 
   expect(pointer.recipes[0].photo).toBe(updated.photo);
-  await success("update_recipes", { updates: [{ id: source.id, changes: { photo: "" } }] });
+  await successAtCurrentRevision("update_recipes", { updates: [{ id: source.id, changes: { photo: "" } }] });
   expect(
     (await success("list_meals", range)).meals.find((entry) => entry.id === first.id)?.recipe?.photo,
   ).toBe(updated.photo);
   expect(
-    (await success("save_meal", { ...changed, recipe: { ...snapshot, photo: "" } })).meal.recipe?.photo,
+    (await successAtCurrentRevision("save_meal", { ...changed, recipe: { ...snapshot, photo: "" } })).meal
+      .recipe?.photo,
   ).toBe("");
   expect((await success("get_recipes", { ids: [other.id] })).recipes[0].photo).toBe(updated.photo);
   expect((await db.prepare("SELECT path,data FROM photos WHERE data=?").bind(upload).all()).results).toEqual([
@@ -2251,7 +2300,7 @@ it("shares small immutable photo references through MCP creation, updates, snaps
 
   const beforeDeletion = (await success("list_meals", range)).meals;
 
-  for (const recipe of [source, other]) await success("delete_recipe", { id: recipe.id });
+  for (const recipe of [source, other]) await successAtCurrentRevision("delete_recipe", { id: recipe.id });
   const detached = (await success("list_meals", range)).meals;
   expect(detached).toEqual(
     beforeDeletion.map((entry) => ({ ...entry, recipeId: null, revision: expect.any(String) })),
@@ -2264,7 +2313,7 @@ it("shares small immutable photo references through MCP creation, updates, snaps
   if (!editable.recipe) throw new Error("Missing detached snapshot");
 
   const edited = (
-    await success("save_meal", {
+    await successAtCurrentRevision("save_meal", {
       ...editable,
       recipe: { ...editable.recipe, title: "Meal after source deletion" },
     })
@@ -2273,11 +2322,14 @@ it("shares small immutable photo references through MCP creation, updates, snaps
   expect(edited.recipe?.title).toBe("Meal after source deletion");
   expect(edited.recipeId).toBeNull();
   const { recipe: _snapshot, ...schedule } = edited;
-  const rescheduled = (await success("save_meal", { ...schedule, scale: 0.5, note: "" })).meal;
+
+  const rescheduled = (await successAtCurrentRevision("save_meal", { ...schedule, scale: 0.5, note: "" }))
+    .meal;
+
   expect(rescheduled.recipe).toEqual(edited.recipe);
   expect(rescheduled.scale).toBe(0.5);
 
-  for (const entry of detached) await success("delete_meal", { id: entry.id });
+  for (const entry of detached) await successAtCurrentRevision("delete_meal", { id: entry.id });
   expect(
     (
       await db
@@ -2297,7 +2349,7 @@ it("rejects missing photo pointers and malformed base64 through every MCP write 
   } = await success("create_recipes", { recipes: [draft("Invalid upload guard")] });
 
   const input = { recipeId: source.id, date: "2036-06-01", slot: "Dinner", scale: 1, note: "Guard" };
-  const { meal } = await success("save_meal", input);
+  const { meal } = await successAtCurrentRevision("save_meal", input);
   const { revision: _revision, ...snapshot } = source;
   const db = await worker.getD1Database("DB");
 
@@ -2324,16 +2376,21 @@ it("rejects missing photo pointers and malformed base64 through every MCP write 
         })
       ).isError,
     ).toBe(true);
-    expect((await call("update_recipes", { updates: [{ id: source.id, changes: { photo } }] })).isError).toBe(
-      true,
-    );
-    expect((await call("save_meal", { ...meal, recipe: { ...snapshot, photo } })).isError).toBe(true);
-    expect((await call("save_meal", { ...input, recipe: { ...snapshot, photo } })).isError).toBe(true);
+    expect(
+      (await callAtCurrentRevision("update_recipes", { updates: [{ id: source.id, changes: { photo } }] }))
+        .isError,
+    ).toBe(true);
+    expect(
+      (await callAtCurrentRevision("save_meal", { ...meal, recipe: { ...snapshot, photo } })).isError,
+    ).toBe(true);
+    expect(
+      (await callAtCurrentRevision("save_meal", { ...input, recipe: { ...snapshot, photo } })).isError,
+    ).toBe(true);
     expect(await read()).toEqual(before);
   }
 
-  await success("delete_meal", { id: meal.id });
-  await success("delete_recipe", { id: source.id });
+  await successAtCurrentRevision("delete_meal", { id: meal.id });
+  await successAtCurrentRevision("delete_recipe", { id: source.id });
 });
 
 it("keeps private dinner instructions and a one-package purchase across website and MCP edits", async () => {
@@ -2356,8 +2413,13 @@ it("keeps private dinner instructions and a one-package purchase across website 
   };
 
   const can = { name: "Chickpeas", url: "", aisle: "Pantry", quantity: 1, unit: "can", aliases: [] };
-  const { grocery: beans } = await success("save_grocery", can);
-  const { grocery: soap } = await success("save_grocery", { ...can, name: "Dish soap", unit: "each" });
+  const { grocery: beans } = await successAtCurrentRevision("save_grocery", can);
+
+  const { grocery: soap } = await successAtCurrentRevision("save_grocery", {
+    ...can,
+    name: "Dish soap",
+    unit: "each",
+  });
 
   const original = {
     ...draft("Chickpea stew"),
@@ -2372,8 +2434,8 @@ it("keeps private dinner instructions and a one-package purchase across website 
   const { revision, ...snapshot } = source;
   const range = { start: "2035-05-06", end: "2035-05-09" };
   const plan = { recipeId: source.id, slot: "Dinner", scale: 1, note: "" };
-  const { meal: dinner } = await success("save_meal", { ...plan, date: range.start });
-  const { meal: other } = await success("save_meal", { ...plan, date: "2035-05-07" });
+  const { meal: dinner } = await successAtCurrentRevision("save_meal", { ...plan, date: range.start });
+  const { meal: other } = await successAtCurrentRevision("save_meal", { ...plan, date: "2035-05-07" });
 
   const privateCopy = {
     ...snapshot,
@@ -2402,7 +2464,7 @@ it("keeps private dinner instructions and a one-package purchase across website 
   expect(await shopping()).toEqual(adjusted);
 
   const instructions = ["Roast the chickpeas until crisp."];
-  await success("update_recipes", {
+  await successAtCurrentRevision("update_recipes", {
     updates: [{ id: source.id, expectedRevision: revision, changes: { instructions } }],
   });
 
@@ -2433,8 +2495,8 @@ it("returns and edits independent meal recipes through MCP while preserving omit
 
   const range = { start: "2035-05-06", end: "2035-05-08" };
   const input = { recipeId: source.id, date: range.start, slot: "Dinner", scale: 1.5, note: "Plan" };
-  const { meal: first } = await success("save_meal", input);
-  const { meal: second } = await success("save_meal", input);
+  const { meal: first } = await successAtCurrentRevision("save_meal", input);
+  const { meal: second } = await successAtCurrentRevision("save_meal", input);
   const { revision: _sourceRevision, ...sourceSnapshot } = source;
   const { revision: _otherRevision, ...otherSnapshot } = otherSource;
   expect(first.recipe).toEqual(sourceSnapshot);
@@ -2462,9 +2524,13 @@ it("returns and edits independent meal recipes through MCP while preserving omit
     instructions: ["Meal-only instructions."],
   };
 
-  expect((await success("save_meal", { ...first, recipe: editedRecipe })).meal.recipe).toEqual(editedRecipe);
+  expect(
+    (await successAtCurrentRevision("save_meal", { ...first, recipe: editedRecipe })).meal.recipe,
+  ).toEqual(editedRecipe);
   expect((await success("get_recipes", { ids: [source.id] })).recipes).toEqual([source]);
-  await success("update_recipes", { updates: [{ id: source.id, changes: { title: "Changed source" } }] });
+  await successAtCurrentRevision("update_recipes", {
+    updates: [{ id: source.id, changes: { title: "Changed source" } }],
+  });
 
   const moved = {
     ...input,
@@ -2475,7 +2541,7 @@ it("returns and edits independent meal recipes through MCP while preserving omit
     note: "Moved without recipe",
   };
 
-  const movedMeal = (await success("save_meal", moved)).meal;
+  const movedMeal = (await successAtCurrentRevision("save_meal", moved)).meal;
   expect(movedMeal).toEqual({ ...moved, recipe: editedRecipe, revision: expect.any(String) });
   expect((await success("list_meals", range)).meals).toEqual([second, movedMeal]);
 
@@ -2486,23 +2552,27 @@ it("returns and edits independent meal recipes through MCP while preserving omit
     { recipe: { ...source, photo: `data:image/png;base64,${"a".repeat(1_900_000)}` } },
     { recipeId: null, recipe: { ...source, ingredients: [] } },
   ])
-    expect((await call("save_meal", { ...moved, ...patch })).isError).toBe(true);
+    expect((await callAtCurrentRevision("save_meal", { ...moved, ...patch })).isError).toBe(true);
   expect((await success("list_meals", range)).meals).toEqual([second, movedMeal]);
   const changed = { ...moved, recipeId: otherSource.id };
-  expect((await success("save_meal", changed)).meal).toEqual({
+  expect((await successAtCurrentRevision("save_meal", changed)).meal).toEqual({
     ...changed,
     recipe: otherSnapshot,
     revision: expect.any(String),
   });
   const note = { ...changed, recipeId: null, recipe: null, note: "Pizza" };
-  expect((await success("save_meal", note)).meal).toEqual({ ...note, revision: expect.any(String) });
+  expect((await successAtCurrentRevision("save_meal", note)).meal).toEqual({
+    ...note,
+    revision: expect.any(String),
+  });
   expect((await success("get_recipes", { ids: [source.id] })).recipes).toEqual([
     { ...source, title: "Changed source", revision: expect.any(String) },
   ]);
 
-  for (const meal of [first, second]) await success("delete_meal", { id: meal.id });
+  for (const meal of [first, second]) await successAtCurrentRevision("delete_meal", { id: meal.id });
 
-  for (const recipe of [source, otherSource]) await success("delete_recipe", { id: recipe.id });
+  for (const recipe of [source, otherSource])
+    await successAtCurrentRevision("delete_recipe", { id: recipe.id });
 });
 
 it("moves a detached private recipe by omission and clears it only on explicit conversion to a note", async () => {
@@ -2512,10 +2582,10 @@ it("moves a detached private recipe by omission and clears it only on explicit c
 
   const range = { start: "2036-06-10", end: "2036-06-12" };
   const schedule = { recipeId: source.id, date: range.start, slot: "Dinner", scale: 2, note: "" };
-  const { meal } = await success("save_meal", schedule);
+  const { meal } = await successAtCurrentRevision("save_meal", schedule);
   const privateRecipe = { ...source, instructions: ["Reserve half the broth for lunch."] };
-  await success("save_meal", { ...meal, recipe: privateRecipe });
-  await success("delete_recipe", { id: source.id });
+  await successAtCurrentRevision("save_meal", { ...meal, recipe: privateRecipe });
+  await successAtCurrentRevision("delete_recipe", { id: source.id });
   const list = async () => (await success("list_meals", range)).meals;
   const [detached] = await list();
   expect(detached).toEqual({ ...meal, recipeId: null, recipe: privateRecipe, revision: expect.any(String) });
@@ -2528,15 +2598,15 @@ it("moves a detached private recipe by omission and clears it only on explicit c
   const clear = { ...move, recipe: null, expectedRevision: moved.revision };
   expect((await call("save_meal", clear)).isError).toBe(true);
   expect(await list()).toEqual([moved]);
-  await success("save_meal", { ...clear, note: "Dinner out" });
+  await successAtCurrentRevision("save_meal", { ...clear, note: "Dinner out" });
   expect(await list()).toEqual([{ ...move, recipe: null, note: "Dinner out", revision: expect.any(String) }]);
-  await success("delete_meal", { id: meal.id });
+  await successAtCurrentRevision("delete_meal", { id: meal.id });
 });
 
 it("saves, lists, edits and deletes note-only meals through RPC without shopping ingredients", async () => {
   const range = { start: "2032-04-05", end: "2032-04-05" };
 
-  const { meal } = await success("save_meal", {
+  const { meal } = await successAtCurrentRevision("save_meal", {
     recipeId: null,
     date: range.start,
     slot: "Dinner",
@@ -2547,11 +2617,11 @@ it("saves, lists, edits and deletes note-only meals through RPC without shopping
   expect(meal.recipe).toBeNull();
   expect((await success("list_meals", range)).meals).toEqual([meal]);
   expect((await success("list_shopping_lists", {})).lists).toEqual([]);
-  expect((await call("save_meal", { ...meal, note: " \n\t" })).isError).toBe(true);
+  expect((await callAtCurrentRevision("save_meal", { ...meal, note: " \n\t" })).isError).toBe(true);
   const edited = { ...meal, note: "Dinner out", slot: "Lunch" };
-  await success("save_meal", edited);
+  await successAtCurrentRevision("save_meal", edited);
   expect((await success("list_meals", range)).meals).toEqual([{ ...edited, revision: expect.any(String) }]);
-  await success("delete_meal", { id: meal.id });
+  await successAtCurrentRevision("delete_meal", { id: meal.id });
   expect((await success("list_meals", range)).meals).toEqual([]);
 });
 
@@ -2599,7 +2669,7 @@ it("imports an unsaved non-NYT draft, refuses unsafe URLs, and saves the reviewe
   } = await success("create_recipes", { recipes: [imported.recipe] });
 
   expect(saved).toEqual({ ...imported.recipe, id: saved.id, revision: expect.any(String) });
-  await success("delete_recipe", { id: saved.id });
+  await successAtCurrentRevision("delete_recipe", { id: saved.id });
 });
 
 it.each(["lemon-chicken", "personal-soup"])(
@@ -2671,7 +2741,7 @@ it("does not derive shopping needs from scaled meals and seeds only an empty hou
     ],
   });
 
-  const { meal } = await success("save_meal", {
+  const { meal } = await successAtCurrentRevision("save_meal", {
     recipeId: large.id,
     date: "2032-01-01",
     slot: "Lunch",
@@ -2680,8 +2750,8 @@ it("does not derive shopping needs from scaled meals and seeds only an empty hou
   });
 
   expect((await success("list_shopping_lists", {})).lists).toEqual([]);
-  await success("delete_meal", { id: meal.id });
-  await success("delete_recipe", { id: large.id });
+  await successAtCurrentRevision("delete_meal", { id: meal.id });
+  await successAtCurrentRevision("delete_recipe", { id: large.id });
 
   // 2033-04-04 is Monday; samples are placed in the containing Saturday–Friday week.
   await success("add_demo_data", { today: "2033-04-04" });
@@ -2719,7 +2789,9 @@ it("exports MCP tool failures even under HTTP 200 and never exports OAuth creden
   const before = telemetryEvents.length;
   const payloadsBefore = telemetryPayloads.length;
   await success("search_recipes", { query: "PRIVATE-SEARCH-NEVER-EXPORT" });
-  expect((await call("delete_recipe", { id: "PRIVATE-MISSING-ID-NEVER-EXPORT" })).isError).toBe(true);
+  expect(
+    (await callAtCurrentRevision("delete_recipe", { id: "PRIVATE-MISSING-ID-NEVER-EXPORT" })).isError,
+  ).toBe(true);
   await expect
     .poll(() =>
       telemetryEvents

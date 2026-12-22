@@ -163,7 +163,20 @@ async function send(path: string, method = "GET", body?: JsonBody, background = 
 
   if (cancel) headers.set("X-Test-Cancel", "true");
 
-  // Fresh-write helper for ordinary matching scenarios; explicit regression guards pass through untouched.
+  return worker.dispatchFetch(`http://localhost/api/${path}`, {
+    method,
+    headers: Object.fromEntries(headers),
+    body: method === "GET" ? null : JSON.stringify(body ?? {}),
+  });
+}
+
+async function sendAtCurrentRevision(
+  path: string,
+  method: string,
+  body?: JsonBody,
+  background = false,
+  cancel = false,
+) {
   const table = path.split("/")[0];
 
   if ((method === "PUT" || method === "DELETE") && ["recipes", "groceries"].includes(table)) {
@@ -182,11 +195,7 @@ async function send(path: string, method = "GET", body?: JsonBody, background = 
     }
   }
 
-  return worker.dispatchFetch(`http://localhost/api/${path}`, {
-    method,
-    headers: Object.fromEntries(headers),
-    body: method === "GET" ? null : JSON.stringify(body ?? {}),
-  });
+  return send(path, method, body, background, cancel);
 }
 
 const state = async () => Schema.decodeUnknownSync(HouseholdSchema)(await (await send("household")).json());
@@ -441,6 +450,12 @@ afterAll(async () => {
   await worker?.dispose();
 });
 
+it("never renews permission to save a matching draft without a revision", async () => {
+  const before = await state();
+  expect((await send("recipes", "PUT", recipe)).status).toBe(409);
+  expect(await state()).toEqual(before);
+});
+
 it.each([
   ["http", "history"],
   ["mcp", "history"],
@@ -455,7 +470,7 @@ it.each([
 
   // Updating an existing recipe must not start AI work, even when background execution is available.
   const updated = await (transport === "http"
-    ? send("recipes", "PUT", recipe, true)
+    ? sendAtCurrentRevision("recipes", "PUT", recipe, true)
     : mcpRequest(
         "update_recipes",
         {
@@ -483,7 +498,7 @@ it.each([
 
   const pending = (
     transport === "http"
-      ? send("recipes", "PUT", { ...input, id: "new-recipe" }, true, outcome === "cancel")
+      ? sendAtCurrentRevision("recipes", "PUT", { ...input, id: "new-recipe" }, true, outcome === "cancel")
       : mcpRequest(
           "create_recipes",
           { recipes: [input, { ...input, title: "Second salad" }] },
@@ -530,7 +545,7 @@ it.each([
       for (const saved of created)
         expect(
           (
-            await send("recipes", "PUT", {
+            await sendAtCurrentRevision("recipes", "PUT", {
               ...saved,
               ingredients: [{ ...saved.ingredients[0], groceryItemId: null }, ...saved.ingredients.slice(1)],
             })
@@ -631,7 +646,7 @@ it("rejects stale browser ingredient replacements after matching, then accepts a
   expect((await state()).recipes.find((entry) => entry.id === input.id)?.ingredients).toEqual(
     input.ingredients,
   );
-  expect((await send(`recipes/${input.id}`, "DELETE")).status).toBe(200);
+  expect((await sendAtCurrentRevision(`recipes/${input.id}`, "DELETE")).status).toBe(200);
   expect((await send("recipes", "PUT", { ...input, expectedRevision: original.revision }, true)).status).toBe(
     409,
   );
@@ -675,7 +690,7 @@ it("persists completed background decisions when slow inference exceeds the dead
     ingredients: [recipe.ingredients[0], { ...recipe.ingredients[0], name: "Slow onion" }],
   };
 
-  expect((await send("recipes", "PUT", input, true)).status).toBe(200);
+  expect((await sendAtCurrentRevision("recipes", "PUT", input, true)).status).toBe(200);
   await expect
     .poll(() => logEvents().some((event) => event.event === "ingredient_matching_completed"), {
       timeout: 25_000,
@@ -696,7 +711,7 @@ it.each(["success", "history", "outage"])(
   async (scenario) => {
     mode = scenario;
     const other = { ...recipe, id: "other-recipe", title: "Untouched onion salad" };
-    expect((await send("recipes", "PUT", other)).status).toBe(200);
+    expect((await sendAtCurrentRevision("recipes", "PUT", other)).status).toBe(200);
     const before = await state();
 
     const draft = {
@@ -733,7 +748,7 @@ it.each(["success", "history", "outage"])(
     expect(await state()).toEqual(before);
 
     if (scenario !== "outage") {
-      expect((await send("recipes", "PUT", result.recipe)).status).toBe(200);
+      expect((await sendAtCurrentRevision("recipes", "PUT", result.recipe)).status).toBe(200);
       const after = await state();
       const saved = after.recipes.find((entry) => entry.id === recipe.id);
       expect(saved?.title).toBe(draft.title);
@@ -770,7 +785,7 @@ it.each(["exact", "ai"])("keeps near-limit recipe inputs readable after %s linki
     input.instructions[99] += "🥘".repeat(Math.floor(padding / 4)) + "a".repeat(padding % 4);
   else input.photo += "A".repeat(Math.floor(padding / 4) * 4);
   expect(new TextEncoder().encode(JSON.stringify(input)).length).toBeGreaterThan(1_899_995);
-  expect((await send("recipes", "PUT", input)).status).toBe(200);
+  expect((await sendAtCurrentRevision("recipes", "PUT", input)).status).toBe(200);
 
   if (kind === "ai") expect(await match()).toMatchObject({ matched: 1 });
 
@@ -797,7 +812,7 @@ it.each(["exact", "ai"])("keeps near-limit recipe inputs readable after %s linki
 
   expect(mcpResult.result.structuredContent.recipes).toEqual([saved]);
   // Oversized structured input still fails; compact uploaded-photo references remain editable.
-  expect((await send("recipes", "PUT", saved)).status).toBe(kind === "exact" ? 400 : 200);
+  expect((await sendAtCurrentRevision("recipes", "PUT", saved)).status).toBe(kind === "exact" ? 400 : 200);
 });
 
 it.each(["http", "mcp"])(
@@ -872,7 +887,7 @@ it("persists a non-first selection from 60+ candidates with original context, wh
 
 it("deduplicates identical in-flight model work across recipes", async () => {
   for (const id of ["duplicate-1", "duplicate-2"])
-    expect((await send("recipes", "PUT", { ...recipe, id })).status).toBe(200);
+    expect((await sendAtCurrentRevision("recipes", "PUT", { ...recipe, id })).status).toBe(200);
   expect(await match()).toMatchObject({
     attempted: 3,
     matched: 3,
@@ -898,7 +913,7 @@ it("logs intermediate progress while running independent ingredients with at mos
   for (let index = 0; index < 28; index++)
     expect(
       (
-        await send("recipes", "PUT", {
+        await sendAtCurrentRevision("recipes", "PUT", {
           ...recipe,
           id: `parallel-${index}`,
           ingredients: [{ ...recipe.ingredients[0], name: `${recipe.ingredients[0].name} ${index}` }],
@@ -923,7 +938,7 @@ it("logs intermediate progress while running independent ingredients with at mos
 
 it("reuses both persistent caches, but invalidates selection when recipe context or catalog changes", async () => {
   await match();
-  expect((await send("recipes", "PUT", recipe)).status).toBe(200);
+  expect((await sendAtCurrentRevision("recipes", "PUT", recipe)).status).toBe(200);
   expect(await match()).toMatchObject({
     matched: 1,
     normalizationCalls: 0,
@@ -931,14 +946,18 @@ it("reuses both persistent caches, but invalidates selection when recipe context
     normalizationCacheHits: 1,
     selectionCacheHits: 1,
   });
-  expect((await send("recipes", "PUT", { ...recipe, title: "A different salad" })).status).toBe(200);
+  expect(
+    (await sendAtCurrentRevision("recipes", "PUT", { ...recipe, title: "A different salad" })).status,
+  ).toBe(200);
   expect(await match()).toMatchObject({ normalizationCalls: 0, selectionCalls: 1 });
-  expect((await send("groceries", "PUT", { ...catalog[60], aliases: ["white onions"] })).status).toBe(200);
-  expect((await send("recipes", "PUT", recipe)).status).toBe(200);
+  expect(
+    (await sendAtCurrentRevision("groceries", "PUT", { ...catalog[60], aliases: ["white onions"] })).status,
+  ).toBe(200);
+  expect((await sendAtCurrentRevision("recipes", "PUT", recipe)).status).toBe(200);
   expect(await match()).toMatchObject({ normalizationCalls: 0, selectionCalls: 1 });
   const db = await worker.getD1Database("DB");
   await db.prepare("UPDATE ingredient_match_cache SET created_at=unixepoch()-604801").run();
-  expect((await send("recipes", "PUT", recipe)).status).toBe(200);
+  expect((await sendAtCurrentRevision("recipes", "PUT", recipe)).status).toBe(200);
   expect(await match()).toMatchObject({ normalizationCalls: 1, selectionCalls: 1 });
 });
 
@@ -946,7 +965,7 @@ it("rejects corrupt cached decisions without making saved recipes unreadable", a
   mode = "history";
   expect(
     (
-      await send("recipes", "PUT", {
+      await sendAtCurrentRevision("recipes", "PUT", {
         ...recipe,
         id: "history",
         ingredients: [{ ...recipe.ingredients[0], groceryItemId: "white" }],
@@ -980,7 +999,7 @@ it("rejects corrupt cached decisions without making saved recipes unreadable", a
         .prepare("UPDATE ingredient_match_cache SET value=? WHERE key=?")
         .bind(row.key.startsWith(prefix) ? JSON.stringify(decision) : row.value, row.key)
         .run();
-    expect((await send("recipes", "PUT", recipe)).status).toBe(200);
+    expect((await sendAtCurrentRevision("recipes", "PUT", recipe)).status).toBe(200);
     const previousCalls = calls;
     expect(await match()).toMatchObject({ matched: 0, unmatched: 0, failed: 1, selectionCalls: 0 });
     expect(calls).toBe(previousCalls);
@@ -1032,10 +1051,10 @@ it("leaves uncertain, absent, malformed and unavailable model results unlinked w
 
 it("shares failed in-flight work without cancelling healthy ingredients, then retries failures on the next run", async () => {
   mode = "partial";
-  expect((await send("recipes", "PUT", { ...recipe, id: "duplicate" })).status).toBe(200);
+  expect((await sendAtCurrentRevision("recipes", "PUT", { ...recipe, id: "duplicate" })).status).toBe(200);
   expect(
     (
-      await send("recipes", "PUT", {
+      await sendAtCurrentRevision("recipes", "PUT", {
         ...recipe,
         id: "healthy",
         ingredients: [{ ...recipe.ingredients[0], name: "Fresh white onion, chopped" }],
@@ -1110,7 +1129,7 @@ it("persists ranked suggestions without linking, reuses them, and clears them on
   expect(await match()).toMatchObject({ matched: 0, unmatched: 1, selectionCalls: 0 });
   expect(
     (
-      await send("recipes", "PUT", {
+      await sendAtCurrentRevision("recipes", "PUT", {
         ...actual,
         ingredients: actual.ingredients.map((item, index) =>
           index ? item : { ...item, groceryItemId: "yellow-1" },
@@ -1127,7 +1146,7 @@ it("persists ranked suggestions without linking, reuses them, and clears them on
   for (const value of ["suggestions-none", "suggestions-invalid"]) {
     mode = value;
     await db.prepare("DELETE FROM ingredient_match_cache").run();
-    await send("recipes", "PUT", recipe);
+    await sendAtCurrentRevision("recipes", "PUT", recipe);
     expect(await match()).toMatchObject({ matched: 0, failed: value === "suggestions-invalid" ? 1 : 0 });
     expect((await state()).recipes[0].ingredients).toEqual(recipe.ingredients);
   }
@@ -1144,7 +1163,7 @@ it("uses at most ten distinct other recipes per shortlisted product and invalida
       groceryItemId: "white",
     };
 
-    await send("recipes", "PUT", {
+    await sendAtCurrentRevision("recipes", "PUT", {
       ...recipe,
       id: `history-${index}`,
       title: `History ${String(index).padStart(2, "0")}`,
@@ -1159,7 +1178,7 @@ it("uses at most ten distinct other recipes per shortlisted product and invalida
     ingredients: [{ name: "Diced yellow onion", quantity: 2, unit: "each", groceryItemId: "yellow-0" }],
   };
 
-  await send("recipes", "PUT", yellowRecipe);
+  await sendAtCurrentRevision("recipes", "PUT", yellowRecipe);
   expect(await match()).toMatchObject({ matched: 1, selectionCalls: 2 });
   expect(histories).toHaveLength(1);
   expect(histories[0]).toEqual({
@@ -1175,14 +1194,14 @@ it("uses at most ten distinct other recipes per shortlisted product and invalida
     groceryItemId: "yellow-0",
     grocerySuggestions: ["white", "yellow-0", "yellow-1"],
   });
-  await send("recipes", "PUT", recipe);
+  await sendAtCurrentRevision("recipes", "PUT", recipe);
   expect(await match()).toMatchObject({ matched: 1, selectionCalls: 0, selectionCacheHits: 2 });
-  await send("recipes", "PUT", {
+  await sendAtCurrentRevision("recipes", "PUT", {
     ...yellowRecipe,
     title: "Renamed dinner",
     ingredients: [{ ...yellowRecipe.ingredients[0], name: "New ingredient context" }],
   });
-  await send("recipes", "PUT", recipe);
+  await sendAtCurrentRevision("recipes", "PUT", recipe);
   expect(await match()).toMatchObject({ matched: 1, selectionCalls: 1 });
   expect(histories.at(-1)?.p1).toEqual([
     { recipeTitle: "Renamed dinner", ingredientName: "New ingredient context" },
@@ -1191,7 +1210,7 @@ it("uses at most ten distinct other recipes per shortlisted product and invalida
 
 it("keeps suggestions when the history pass fails, retries it, and guards suggestion-only writes against concurrent edits", async () => {
   mode = "suggestions-outage";
-  await send("recipes", "PUT", {
+  await sendAtCurrentRevision("recipes", "PUT", {
     ...recipe,
     id: "history",
     title: "Other recipe",
@@ -1209,7 +1228,7 @@ it("keeps suggestions when the history pass fails, retries it, and guards sugges
   const db = await worker.getD1Database("DB");
   await db.prepare("DELETE FROM recipes WHERE id='history'").run();
   await db.prepare("DELETE FROM ingredient_match_cache").run();
-  await send("recipes", "PUT", recipe);
+  await sendAtCurrentRevision("recipes", "PUT", recipe);
   await db.prepare("INSERT INTO collections(id,name) VALUES('matching-category','Changed category')").run();
   mode = "suggestions";
   beforeSelect = async () => {
@@ -1264,8 +1283,8 @@ it.each(["http", "marcus"])(
       ingredients: [linked, automatic, automatic, excluded, automatic],
     };
 
-    expect((await send("recipes", "PUT", stale)).status).toBe(200);
-    expect((await send("recipes", "PUT", current)).status).toBe(200);
+    expect((await sendAtCurrentRevision("recipes", "PUT", stale)).status).toBe(200);
+    expect((await sendAtCurrentRevision("recipes", "PUT", current)).status).toBe(200);
     const db = await worker.getD1Database("DB");
     beforeSelect = async () => {
       beforeSelect = undefined;
@@ -1316,7 +1335,7 @@ it("skips stale selections when another writer deletes or edits a product", asyn
 
   expect(await match()).toMatchObject({ matched: 0, conflicts: 1 });
   expect((await state()).recipes[0].ingredients).toEqual(recipe.ingredients);
-  expect((await send("groceries", "PUT", catalog[60])).status).toBe(200);
+  expect((await sendAtCurrentRevision("groceries", "PUT", catalog[60])).status).toBe(200);
   await db.prepare("DELETE FROM ingredient_match_cache").run();
   beforeSelect = async () => {
     await db.prepare("UPDATE groceries SET name='Red onion' WHERE id='white'").run();
@@ -1328,7 +1347,7 @@ it("skips stale selections when another writer deletes or edits a product", asyn
 it("batches oversized candidate sets and compares finalists without truncating candidates", async () => {
   for (const item of catalog) {
     const aliases = Array.from({ length: 8 }, (_, i) => `${i} ${"onion ".repeat(20)}`.trim());
-    expect((await send("groceries", "PUT", { ...item, aliases })).status).toBe(200);
+    expect((await sendAtCurrentRevision("groceries", "PUT", { ...item, aliases })).status).toBe(200);
   }
 
   expect(await match()).toMatchObject({ matched: 1, failed: 0 });
@@ -1339,7 +1358,7 @@ it("batches oversized candidate sets and compares finalists without truncating c
 
 it("fails oversized recipe context safely instead of truncating instructions or recursing indefinitely", async () => {
   const instructions = Array.from({ length: 4 }, () => "Follow this instruction. ".repeat(400));
-  expect((await send("recipes", "PUT", { ...recipe, instructions })).status).toBe(200);
+  expect((await sendAtCurrentRevision("recipes", "PUT", { ...recipe, instructions })).status).toBe(200);
   expect(await match()).toMatchObject({
     attempted: 1,
     matched: 0,

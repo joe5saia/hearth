@@ -2,6 +2,7 @@ import { afterEach, beforeAll, beforeEach, expect, it } from "vitest";
 import { convertV4MiniflareOptions } from "miniflare";
 import { TestWorker as Miniflare } from "./fixtures/test-worker";
 import { checkReplay, lateAnswer, waitForRetry } from "./fixtures/webhook";
+import { interceptWrite, writeRace } from "./fixtures/write-race";
 import { rolldown } from "rolldown";
 import { readFile, readdir } from "node:fs/promises";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
@@ -771,22 +772,7 @@ it("keeps a reply from the previous Worker immutable after the update migration"
 // Let the competing request commit after any preflight reads, just before the real website write batch.
 async function racingPost(path: string, body: Json, before?: () => Promise<void>) {
   const db = await worker.getD1Database("DB", "mcp");
-  let first = true;
-
-  const racingDb: D1Database = {
-    prepare: db.prepare.bind(db),
-    exec: db.exec.bind(db),
-    dump: db.dump.bind(db),
-    withSession: db.withSession.bind(db),
-    async batch<T>(statements: D1PreparedStatement[]) {
-      if (first) {
-        first = false;
-        await before?.();
-      }
-
-      return db.batch<T>(statements);
-    },
-  };
+  const { racingDb } = interceptWrite(db, "marcus_messages", before ? { before } : {});
 
   // SAFETY: The local website author and ticket endpoints require only DB in this fixture.
   const env = { DB: racingDb, LOCAL_DEV: "true" } as WebsiteEnv;
@@ -998,6 +984,172 @@ it.each(["stale count", "missing attachment target"])(
   },
 );
 
+function ticketRequest(messageId: string, name: string, args: Json, id = 1) {
+  return new Request(`${mcpOrigin}/mcp`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json, text/event-stream",
+      "MCP-Protocol-Version": "2026-07-28",
+      "Mcp-Method": "tools/call",
+      "Mcp-Name": name,
+      "Idempotency-Key": "soup",
+      "Hearth-Ticket-Message": messageId,
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id,
+      method: "tools/call",
+      params: {
+        name,
+        arguments: args,
+        _meta: {
+          "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+          "io.modelcontextprotocol/clientInfo": { name: "marcus", version: "1" },
+          "io.modelcontextprotocol/clientCapabilities": {},
+        },
+      },
+    }),
+  });
+}
+
+const answers = ["refused", "late", "lost"] as const;
+
+it.each(answers)("freezes shopping writes at the D1 boundary: %s", async (answer) => {
+  const db = await worker.getD1Database("DB", "mcp");
+  const messageId = randomUUID();
+  await site("joe", "/api/marcus/tickets", { ticketId: randomUUID(), messageId, text: "Shop" });
+  const message = await ticketMessage(db, messageId);
+
+  if (!message) throw new Error("Missing ticket message");
+  await db.batch([
+    db.prepare("INSERT INTO shopping_lists(id,date) VALUES('trip','2033-06-11'),('other','2033-06-12')"),
+    db.prepare(`INSERT INTO groceries(id,name,url,aisle,quantity,unit,aliases) VALUES
+      ('beans','Beans','','',1,'can','[]'),('rice','Rice','','',1,'bag','[]')`),
+    db.prepare(`INSERT INTO shopping_list_items(list_id,grocery_id,packages) VALUES
+      ('trip','beans',3),('other','beans',7)`),
+  ]);
+
+  const rows = async () =>
+    (
+      await db
+        .prepare(`SELECT list_id,grocery_id,packages,checked,sources
+    FROM shopping_list_items ORDER BY list_id,grocery_id`)
+        .all()
+    ).results;
+
+  const snapshot = async () => ({
+    rows: await rows(),
+    counts: await db
+      .prepare(`SELECT
+    (SELECT count(*) FROM marcus_actions) audits,
+    (SELECT count(*) FROM mcp_idempotency WHERE result IS NOT NULL) receipts,
+    (SELECT count(*) FROM event_outbox) outbox`)
+      .first(),
+  });
+
+  const neighbor = (await rows())[0];
+
+  for (const patch of [true, false]) {
+    await db.batch([
+      db.prepare("DELETE FROM marcus_actions"),
+      db.prepare("DELETE FROM mcp_idempotency"),
+      db.prepare("UPDATE shopping_list_items SET packages=3,checked=0 WHERE list_id='trip'"),
+    ]);
+    const refused = answer === "refused";
+    const target = { listId: "trip", groceryId: "beans" };
+
+    const request = patch
+      ? ticketRequest(messageId, "set_shopping_item", { ...target, expectedPackages: 3, packages: 2 })
+      : ticketRequest(messageId, "add_shopping_items", {
+          listId: "trip",
+          items: [
+            {
+              groceryId: "beans",
+              replace: true,
+              packages: 2,
+              expectedPurchase: { ...target, packages: 3, checked: false },
+            },
+            { groceryId: "rice" },
+          ],
+        });
+
+    const result = await writeRace(db, {
+      request,
+      answer,
+      table: "shopping_list_items",
+      snapshot,
+      async send(connection, input) {
+        const response = await recipeMcp(
+          connection,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          {},
+          { household: true, ticket: { principal: "support", message } },
+        ).fetch(input);
+
+        const rpc = JSONRPCResponseSchema.parse(await response.json());
+
+        if ("error" in rpc) throw new Error(rpc.error.message);
+
+        return CallToolResultSchema.parse(rpc.result);
+      },
+      async before() {
+        const change =
+          refused && !patch
+            ? "DELETE FROM shopping_list_items"
+            : `UPDATE shopping_list_items SET ${refused ? "packages=5" : "checked=1"}`;
+
+        expect((await db.prepare(`${change} WHERE list_id='trip'`).run()).meta.changes).toBe(1);
+      },
+      async committed() {
+        const saved = await snapshot();
+        expect(saved.counts).toEqual({ audits: refused ? 0 : 1, receipts: refused ? 0 : 1, outbox: 0 });
+        expect(saved.rows).toEqual([
+          neighbor,
+          ...(!patch && refused
+            ? []
+            : [
+                {
+                  list_id: "trip",
+                  grocery_id: "beans",
+                  packages: refused ? 5 : patch ? 2 : 3,
+                  checked: refused ? 0 : 1,
+                  sources: "[]",
+                },
+              ]),
+          ...(!patch && !refused
+            ? [{ list_id: "trip", grocery_id: "rice", packages: 1, checked: 0, sources: "[]" }]
+            : []),
+        ]);
+      },
+      async later() {
+        await db
+          .prepare(`INSERT INTO shopping_list_items(list_id,grocery_id,packages) VALUES('trip','beans',3)
+          ON CONFLICT(list_id,grocery_id) DO UPDATE SET packages=3,checked=0`)
+          .run();
+      },
+    });
+
+    expect((await snapshot()).counts).toEqual({ audits: refused ? 0 : 1, receipts: 1, outbox: 0 });
+
+    if (refused) expect(result.isError).toBe(true);
+    else
+      expect(result.structuredContent).toEqual(
+        patch
+          ? { ok: true }
+          : {
+              added: ["rice"],
+              updated: [],
+              unchanged: [],
+              conflicts: [{ groceryId: "beans", packages: 3, checked: true }],
+            },
+      );
+  }
+});
+
 const interruptions = ["audit rejected", "response lost", "catalog unavailable", "D1 acknowledgement lost"];
 
 it.each(interruptions)("replays one Marcus commit after %s", async (failure) => {
@@ -1020,50 +1172,15 @@ it.each(interruptions)("replays one Marcus commit after %s", async (failure) => 
   let lostAcknowledgement = false;
 
   // Commit to real D1, then lose the answer before the MCP handler can see the batch result.
-  const interruptedDb: D1Database = {
-    prepare: db.prepare.bind(db),
-    exec: db.exec.bind(db),
-    dump: db.dump.bind(db),
-    withSession: db.withSession.bind(db),
-    async batch<T>(statements: D1PreparedStatement[]) {
-      const results = await db.batch<T>(statements);
-
-      if (!lostAcknowledgement && (await db.prepare("SELECT 1 FROM recipes").first())) {
-        lostAcknowledgement = true;
-        throw new Error("D1 acknowledgement lost");
-      }
-
-      return results;
+  const { racingDb: interruptedDb } = interceptWrite(db, "recipes", {
+    async after() {
+      lostAcknowledgement = !!(await db.prepare("SELECT 1 FROM recipes").first());
+      throw new Error("D1 acknowledgement lost");
     },
-  };
+  });
 
   const create = async (id: number, title = soup.title) => {
-    const request = new Request(`${mcpOrigin}/mcp`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json, text/event-stream",
-        "MCP-Protocol-Version": "2026-07-28",
-        "Mcp-Method": "tools/call",
-        "Mcp-Name": "create_recipes",
-        "Idempotency-Key": "soup",
-        "Hearth-Ticket-Message": messageId,
-      },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id,
-        method: "tools/call",
-        params: {
-          name: "create_recipes",
-          arguments: { recipes: [{ ...soup, title }] },
-          _meta: {
-            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-            "io.modelcontextprotocol/clientInfo": { name: "marcus", version: "1" },
-            "io.modelcontextprotocol/clientCapabilities": {},
-          },
-        },
-      }),
-    });
+    const request = ticketRequest(messageId, "create_recipes", { recipes: [{ ...soup, title }] }, id);
 
     const response = await recipeMcp(
       failure === "D1 acknowledgement lost" ? interruptedDb : db,

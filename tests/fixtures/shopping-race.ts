@@ -1,3 +1,6 @@
+import { expect } from "vitest";
+import { interceptWrite } from "./write-race";
+
 /** Commit a competing deletion after any preflight reads, immediately before the real D1 batch. */
 export async function shoppingRace(db: D1Database) {
   await db.batch([
@@ -6,25 +9,24 @@ export async function shoppingRace(db: D1Database) {
       ('rice','Rice','','',1,'each','[]'), ('beans','Beans','','',1,'each','[]')`),
   ]);
 
-  const racingDb: D1Database = {
-    prepare: db.prepare.bind(db),
-    exec: db.exec.bind(db),
-    dump: db.dump.bind(db),
-    withSession: db.withSession.bind(db),
-    async batch<T>(statements: D1PreparedStatement[]) {
-      await db.prepare("DELETE FROM groceries WHERE id='beans'").run();
-
-      return db.batch<T>(statements);
+  const { racingDb, trace } = interceptWrite(db, "shopping_list_items", {
+    async before() {
+      const removed = await db.prepare("DELETE FROM groceries WHERE id='beans' RETURNING id").all();
+      expect(removed.results).toEqual([{ id: "beans" }]);
     },
-  };
+  });
 
   return {
     racingDb,
     input: { listId: "trip", items: [{ groceryId: "rice" }, { groceryId: "beans" }] },
-    snapshot: async () => ({
-      catalog: (await db.prepare("SELECT id FROM groceries WHERE id IN ('rice','beans')").all()).results,
-      items: (await db.prepare("SELECT grocery_id FROM shopping_list_items WHERE list_id='trip'").all())
-        .results,
-    }),
+    async snapshot() {
+      expect(trace).toEqual(["before", "committed", "answered"]);
+
+      return {
+        catalog: (await db.prepare("SELECT id FROM groceries WHERE id IN ('rice','beans')").all()).results,
+        items: (await db.prepare("SELECT grocery_id FROM shopping_list_items WHERE list_id='trip'").all())
+          .results,
+      };
+    },
   };
 }
