@@ -2,10 +2,11 @@ import { Effect, Layer, Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { Command, Component, UiHttpApi, UiSchema } from "effect/ui";
 import { Html, HtmlCommand } from "effect/ui/html";
-import { explained, failureText, HouseholdClient } from "../../api";
+import { explained, failureText, HouseholdClient, writeUnconfirmed } from "../../api";
 import { HouseholdApi } from "../../household-api";
 import { icon } from "../../icons";
-import { TicketDetailSchema, type TicketStatus } from "../../tickets-contract";
+import type { TicketStatus } from "../../tickets-contract";
+import { finish, FormAnswer, formJob, savingForm, submit, work } from "../Settlement";
 import type { Builder, State } from "../State";
 
 const statusLabel: Record<TicketStatus, string> = {
@@ -60,10 +61,12 @@ const composerField = Html.ref("Marcus.composer", "textarea");
 const selected = Schema.NullOr(Schema.String);
 
 const outgoing = Schema.Struct({
-  ticketId: selected,
-  messageId: Schema.String,
-  newTicketId: Schema.String,
-  text: Schema.String,
+  ...formJob(
+    Schema.Number,
+    Schema.Struct({ ticketId: selected, text: Schema.String }),
+    Schema.Struct({ messageId: Schema.String, newTicketId: Schema.String }),
+  ).fields,
+  edit: Schema.Number,
 });
 
 // The conversations themselves live in the query cache; the Model holds only what the person is doing.
@@ -71,10 +74,10 @@ const Model = Schema.Struct({
   selected,
   reading: Schema.Boolean,
   draft: Schema.String,
-  pending: Schema.NullOr(Schema.Literals(["submitted", "edited"])),
-  retry: Schema.NullOr(outgoing),
+  pending: Schema.NullOr(work(outgoing, FormAnswer)),
   error: Schema.String,
-  generation: Schema.Number,
+  visit: Schema.Number,
+  edit: Schema.Number,
 });
 
 const Message = UiSchema.TaggedEnum({
@@ -83,47 +86,33 @@ const Message = UiSchema.TaggedEnum({
   Edited: { draft: Schema.String },
   PressedSendShortcut: {},
   Submitted: {},
-  Sent: { generation: Schema.Number, detail: TicketDetailSchema },
-  Failed: { generation: Schema.Number, retry: outgoing, error: Schema.String },
+  Answered: FormAnswer.fields,
 });
 
 /** Only an unconfirmed send of the same text to the same ticket may reuse IDs. */
 export class Send extends Command.Service<Send>()("Marcus/Send", {
-  args: {
-    ticketId: selected,
-    text: Schema.String,
-    retry: Schema.NullOr(outgoing),
-    generation: Schema.Number,
-  },
+  args: outgoing,
   success: Message,
   // A send may have landed even when it wasn't confirmed, so the list and every open conversation reread.
   invalidates: () => [ListTickets, GetTicket],
 }) {
-  /** Posts through the signed-in household client and returns the conversation generation. */
+  /** The opening ticket and message IDs are fixed before the Command runs. */
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const { marcus } = yield* HouseholdClient;
 
-      return ({ ticketId, text, retry, generation }) => {
-        // An unconfirmed POST may already have succeeded. Only a different draft gets fresh IDs.
-        const message =
-          retry?.text === text && retry.ticketId === ticketId
-            ? retry
-            : { ticketId, text, messageId: crypto.randomUUID(), newTicketId: crypto.randomUUID() };
-
-        const { messageId, newTicketId } = message;
-
-        return explained(
+      return ({ operationId, proposal: { ticketId, text }, identity: { messageId, newTicketId } }) =>
+        explained(
           ticketId
             ? marcus.addTicketMessage({ params: { ticketId }, payload: { messageId, text } })
             : marcus.openTicket({ payload: { ticketId: newTicketId, messageId, text } }),
         ).pipe(
           Effect.match({
-            onSuccess: (detail) => Message.Sent({ generation, detail }),
+            onSuccess: () => Message.Answered({ operationId, outcome: "accepted", error: "" }),
             onFailure: (failure) =>
-              Message.Failed({
-                generation,
-                retry: message,
+              Message.Answered({
+                operationId,
+                outcome: writeUnconfirmed(failure) ? "unknown" : "rejected",
                 error: failureText(
                   failure,
                   "Your message couldn’t be confirmed. Send it again; Marcus won’t get it twice.",
@@ -131,7 +120,6 @@ export class Send extends Command.Service<Send>()("Marcus/Send", {
               }),
           }),
         );
-      };
     }),
   );
 }
@@ -160,9 +148,9 @@ export const Conversations = Html.component({
       reading: false,
       draft: "",
       pending: null,
-      retry: null,
       error: "",
-      generation: 0,
+      visit: 0,
+      edit: 0,
     }),
     update: {
       Opened: ($, { ticketId }) =>
@@ -172,44 +160,51 @@ export const Conversations = Html.component({
               selected: ticketId,
               reading: true,
               draft: "",
-              retry: null,
               error: "",
-              generation: (n) => n + 1,
+              visit: (n) => n + 1,
             }),
       ReturnedToList: ($) => $.evolve({ reading: false }),
       // Even retyping identical text starts a new draft once the previous one is on its way.
-      Edited: ($, { draft }) => $.evolve({ draft, pending: $.model.pending ? "edited" : null }),
+      Edited: ($, { draft }) => $.evolve({ draft, edit: (n) => n + 1 }),
       PressedSendShortcut: ($) => $.run(HtmlCommand.requestSubmit(composerField, () => Component.noop)),
       Submitted: ($) => {
-        const { selected, draft, pending, retry, generation } = $.model;
+        const { selected, draft, pending, visit, edit } = $.model;
         const text = draft.trim();
 
-        if (!text || pending) return $.model;
+        if (!text) return $.model;
+
+        const attempt = submit(
+          pending,
+          visit,
+          { ticketId: selected, text },
+          { messageId: crypto.randomUUID(), newTicketId: crypto.randomUUID() },
+        );
+
+        if (!attempt) return $.model;
+        const job = { ...attempt, edit };
 
         // The result waits for the reread it triggers, so the sent message shows as the composer clears.
-        return $.evolve({ pending: "submitted", error: "" }).run(
-          Send.make({ ticketId: selected, text, retry, generation }).pipe(Command.afterRefetch(poll)),
-        );
+        return $.evolve({ pending: { job }, error: "" }).run(Send.make(job).pipe(Command.afterRefetch(poll)));
       },
-      Sent: ($, { generation, detail }) => {
-        // A send answered after the person moved to another conversation leaves that one alone.
-        if (generation !== $.model.generation) return $.evolve({ pending: null });
+      Answered: ($, answer) => {
+        const result = finish($.model.pending, answer, $.model.visit);
+
+        if (!result) return $.model;
+        const { job, owns, pending } = result;
+
+        if (!owns) return $.evolve({ pending });
+
+        if (answer.outcome !== "accepted") return $.evolve({ pending, error: answer.error });
 
         return $.evolve({
-          pending: null,
-          selected: detail.ticketId,
-          draft: $.model.pending === "submitted" ? "" : $.model.draft,
-          retry: null,
-          generation: generation + 1,
+          pending,
+          selected: job.proposal.ticketId ?? job.identity.newTicketId,
+          draft: job.edit === $.model.edit ? "" : $.model.draft,
         });
       },
-      Failed: ($, { generation, retry, error }) =>
-        generation !== $.model.generation
-          ? $.evolve({ pending: null })
-          : $.evolve({ pending: null, retry, error }),
     },
     view: (h, { selected, reading, draft, pending, error }) => {
-      const sending = pending !== null;
+      const sending = savingForm(pending);
       const { touch } = h.props;
       // A failed reread keeps the last copy on screen; the next poll tries again.
       const tickets = AsyncResult.getOrElse(h.queries.tickets, () => []);

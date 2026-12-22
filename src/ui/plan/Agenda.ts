@@ -18,6 +18,7 @@ import {
   CookingActionSchema,
   CookingAdjustmentsSchema,
   CookingDayDraftSchema,
+  CookingDaySchema,
   dishTitle,
   prepDate,
   prepOf,
@@ -47,12 +48,35 @@ import {
   type LinkedTimer,
 } from "../cooking";
 import { Action, type Builder, type State } from "../State";
+import { finish, FormAnswer, formJob, reconcile, savingForm, submit, work } from "../Settlement";
 import { dispatchTimer, TimerAction, Timers } from "../timers/provider";
 
 const slots = MealSchema.fields.slot.literals;
 
 // Paired with the dish's name wherever it appears; never the only way to tell dishes apart.
 const dishColors = ["#c49233", "#b75c35", "#704c65", "#427481", "#738539", "#c66647"];
+
+const apply = formJob(
+  Schema.Number,
+  Schema.Struct({
+    date: DateSchema,
+    expectedRevision: Schema.NullOr(Schema.String),
+    draft: CookingDayDraftSchema,
+  }),
+  Schema.String,
+);
+
+const adjustDay = formJob(
+  Schema.Number,
+  Schema.Struct({
+    date: DateSchema,
+    expectedRevision: Schema.String,
+    adjustments: CookingAdjustmentsSchema,
+  }),
+  Schema.String,
+);
+
+const answer = Schema.Struct({ ...FormAnswer.fields, day: Schema.NullOr(CookingDaySchema) });
 
 const Model = Schema.Struct({
   tab: Schema.String,
@@ -74,10 +98,9 @@ const Model = Schema.Struct({
   /** Setup choices: meals left out, and serving targets by slot where they differ from the usual ones. */
   excluded: Schema.Array(Schema.String),
   serveAt: Schema.Record(Schema.String, Schema.Number),
-  saving: Schema.Boolean,
+  editor: Schema.Number,
+  pending: Schema.NullOr(work(Schema.Union([apply, adjustDay]), answer)),
   error: Schema.String,
-  /** The ID of a save that was never answered, reused when the same save is sent again. */
-  request: Schema.NullOr(Schema.Struct({ id: Schema.String, key: Schema.String })),
 });
 
 const press = {
@@ -104,8 +127,7 @@ const Message = UiSchema.TaggedEnum({
   NudgedSetup: { slot: Schema.String, by: Schema.Number },
   SubmittedSetup: { requestId: Schema.String, timeZone: Schema.String },
   Reconciled: { requestId: Schema.String },
-  Saved: {},
-  Failed: { error: Schema.String, unconfirmed: Schema.Boolean },
+  Answered: answer.fields,
   DismissedError: {},
   Requested: { action: Action },
 });
@@ -120,56 +142,59 @@ const scheduleOf = (day: CookingDay) =>
 const unconfirmed =
   "The agenda couldn’t be reached, so this may or may not have been saved. Try again; it won’t be applied twice.";
 
-const settle = <A, R>(call: Effect.Effect<A, ApiError | ApiUnavailable, R>) =>
+const response = <R>(
+  operationId: string,
+  call: Effect.Effect<{ readonly day: CookingDay | null }, ApiError | ApiUnavailable, R>,
+) =>
   call.pipe(
     Effect.match({
-      onSuccess: () => Message.Saved(),
+      onSuccess: ({ day }) => Message.Answered({ operationId, outcome: "accepted", day, error: "" }),
       onFailure: (failure) =>
-        Message.Failed({
+        Message.Answered({
+          operationId,
+          day: null,
           error: failureText(failure, unconfirmed),
-          unconfirmed: writeUnconfirmed(failure),
+          outcome: writeUnconfirmed(failure) ? "unknown" : "rejected",
         }),
     }),
   );
 
 /** Saves a whole agenda: the first setup, or a reconciliation with the meal plan. */
-class ApplyDay extends Command.Service<ApplyDay>()("Cooking/ApplyDay", {
-  args: {
-    date: DateSchema,
-    expectedRevision: Schema.NullOr(Schema.String),
-    requestId: Schema.String,
-    draft: CookingDayDraftSchema,
-  },
+export class ApplyDay extends Command.Service<ApplyDay>()("Cooking/ApplyDay", {
+  args: apply,
   success: Message,
   invalidates: () => [GetCookingDay],
 }) {
+  /** Send the original setup or reconciliation against the reviewed revision. */
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const { cooking } = yield* HouseholdClient;
 
-      return ({ date, ...payload }) =>
-        settle(explained(cooking.applyCookingDay({ params: { date }, payload })));
+      return ({ operationId, proposal: { date, ...proposal }, identity: requestId }) =>
+        response(
+          operationId,
+          explained(cooking.applyCookingDay({ params: { date }, payload: { ...proposal, requestId } })),
+        );
     }),
   );
 }
 
 /** Moves a serving time on the saved agenda. */
-class AdjustDay extends Command.Service<AdjustDay>()("Cooking/AdjustDay", {
-  args: {
-    date: DateSchema,
-    expectedRevision: Schema.String,
-    requestId: Schema.String,
-    adjustments: CookingAdjustmentsSchema,
-  },
+export class AdjustDay extends Command.Service<AdjustDay>()("Cooking/AdjustDay", {
+  args: adjustDay,
   success: Message,
   invalidates: () => [GetCookingDay],
 }) {
+  /** Send the serving time the cook chose, including its original retry identity. */
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const { cooking } = yield* HouseholdClient;
 
-      return ({ date, ...payload }) =>
-        settle(explained(cooking.adjustCookingDay({ params: { date }, payload })));
+      return ({ operationId, proposal: { date, ...proposal }, identity: requestId }) =>
+        response(
+          operationId,
+          explained(cooking.adjustCookingDay({ params: { date }, payload: { ...proposal, requestId } })),
+        );
     }),
   );
 }
@@ -222,10 +247,19 @@ const nudge = (minute: number, by: number) => Math.max(0, Math.min(1425, minute 
 /** Whether setup can list a meal: a note-only meal, or one whose recipe is at hand. */
 const listable = (meal: typeof MealSchema.Type) => meal.recipeId === null || Boolean(meal.recipe);
 
-const savedDay = (result: AsyncResult.AsyncResult<{ readonly day: CookingDay | null }, unknown>) =>
-  AsyncResult.getOrElse(result, () => undefined)?.day;
+// After a failed refetch the acknowledged day is still authoritative until the poll catches up.
+const savedDay = (
+  result: AsyncResult.AsyncResult<{ readonly day: CookingDay | null }, unknown>,
+  pending: typeof Model.Type.pending,
+) => {
+  const read = AsyncResult.getOrElse(result, () => undefined)?.day;
+  const saved = pending?.receipt?.day;
 
-const Agenda = Html.component({
+  return saved && (!read || saved.sequence > read.sequence) ? saved : read;
+};
+
+/** One editor per date, independent of the root's background task writes. */
+export const Agenda = Html.component({
   name: "CookingAgenda",
   props: Schema.Struct({ date: DateSchema, meals: Schema.Array(MealSchema) }),
   model: Model,
@@ -256,25 +290,32 @@ const Agenda = Html.component({
       dialog: null,
       excluded: [],
       serveAt: {},
-      saving: false,
+      editor: 0,
+      pending: null,
       error: "",
-      request: null,
     }),
     update: ($, message) => {
       const { date, meals } = $.props;
       const model = $.model;
-      const day = savedDay($.queries.day);
+      const day = savedDay($.queries.day, model.pending);
       const planned = meals.filter((meal) => meal.date === date);
 
-      // A save keeps its request ID while the same content is resent, so an unanswered save applies once.
-      const request = (requestId: string, key: string) => ({
-        id: model.request?.key === key ? model.request.id : requestId,
-        key,
-      });
-
       switch (message._tag) {
-        case "DayLoaded":
-          return $.send(Cooking, dispatchCooking(CookAction.Synced({ date, snapshot: message.snapshot })));
+        case "DayLoaded": {
+          const slot = model.pending;
+          const saved = slot?.receipt?.day;
+
+          const pending =
+            slot && saved
+              ? (reconcile([slot], () => message.snapshot.sequence >= saved.sequence).pending[0] ?? null)
+              : slot;
+
+          return $.evolve({ pending }).send(
+            Cooking,
+            dispatchCooking(CookAction.Synced({ date, snapshot: message.snapshot })),
+          );
+        }
+
         case "SelectedTab":
           return $.evolve({ tab: message.tab, earlier: false });
         case "ToggledPrep":
@@ -282,9 +323,10 @@ const Agenda = Html.component({
         case "ToggledEarlier":
           return $.evolve({ earlier: !model.earlier });
         case "OpenedStep":
-          return $.evolve({ dialog: { kind: "step", taskId: message.taskId } });
+          return $.evolve({ editor: model.editor + 1, dialog: { kind: "step", taskId: message.taskId } });
         case "OpenedServe":
           return $.evolve({
+            editor: model.editor + 1,
             dialog: {
               kind: "serve",
               groupId: message.groupId,
@@ -296,12 +338,13 @@ const Agenda = Html.component({
         case "NudgedServe":
           return model.dialog?.kind === "serve"
             ? $.evolve({
+                editor: model.editor + 1,
                 dialog: { ...model.dialog, serveAt: nudge(model.dialog.serveAt, message.by) },
                 error: "",
               })
             : model;
         case "ClosedDialog": {
-          const closed = $.evolve({ dialog: null, error: "" });
+          const closed = $.evolve({ editor: model.editor + 1, dialog: null, error: "" });
 
           return model.dialog?.kind === "step"
             ? closed.run(Refocus.make({ taskId: model.dialog.taskId }).pipe(Command.asNoop))
@@ -346,7 +389,7 @@ const Agenda = Html.component({
         case "SubmittedServe": {
           const dialog = model.dialog;
 
-          if (!day || dialog?.kind !== "serve" || model.saving) return model;
+          if (!day || dialog?.kind !== "serve" || savingForm(model.pending)) return model;
 
           // The cook chose this time against the schedule the dialog opened on. Someone's check or timer since
           // leaves that choice sound; moved times do not, and the server refuses anything not yet read here.
@@ -357,17 +400,24 @@ const Agenda = Html.component({
             });
 
           const adjustments = [{ kind: "serve" as const, groupId: dialog.groupId, serveAt: dialog.serveAt }];
-          const sent = request(message.requestId, JSON.stringify([day.revision, adjustments]));
 
-          return $.evolve({ saving: true, error: "", request: sent }).run(
-            AdjustDay.make({ date, expectedRevision: day.revision, requestId: sent.id, adjustments }).pipe(
-              Command.afterRefetch("5 seconds"),
-            ),
+          const job = submit(
+            model.pending,
+            model.editor,
+            { date, expectedRevision: day.revision, adjustments },
+            message.requestId,
+          );
+
+          if (!job) return model;
+
+          return $.evolve({ pending: { job }, error: "" }).run(
+            AdjustDay.make(job).pipe(Command.afterRefetch("5 seconds")),
           );
         }
 
         case "ToggledDish":
           return $.evolve({
+            editor: model.editor + 1,
             excluded: model.excluded.includes(message.mealId)
               ? model.excluded.filter((id) => id !== message.mealId)
               : [...model.excluded, message.mealId],
@@ -377,6 +427,7 @@ const Agenda = Html.component({
 
           return slot
             ? $.evolve({
+                editor: model.editor + 1,
                 serveAt: {
                   ...model.serveAt,
                   [slot]: nudge(model.serveAt[slot] ?? slotTargets[slot], message.by),
@@ -387,7 +438,7 @@ const Agenda = Html.component({
 
         case "SubmittedSetup":
         case "Reconciled": {
-          if (model.saving || day === undefined) return model;
+          if (day === undefined || (message._tag === "SubmittedSetup" && day)) return model;
 
           const draft =
             message._tag === "Reconciled"
@@ -403,23 +454,40 @@ const Agenda = Html.component({
 
           if ("error" in draft) return $.evolve({ error: draft.error });
           const expectedRevision = day?.revision ?? null;
-          const sent = request(message.requestId, JSON.stringify([expectedRevision, draft]));
 
-          return $.evolve({ saving: true, error: "", request: sent }).run(
-            ApplyDay.make({ date, expectedRevision, requestId: sent.id, draft }).pipe(
-              Command.afterRefetch("5 seconds"),
-            ),
+          const job = submit(
+            model.pending,
+            model.editor,
+            { date, expectedRevision, draft },
+            message.requestId,
+          );
+
+          if (!job) return model;
+
+          return $.evolve({ pending: { job }, error: "" }).run(
+            ApplyDay.make(job).pipe(Command.afterRefetch("5 seconds")),
           );
         }
 
-        case "Saved":
-          return $.evolve({ saving: false, dialog: null, error: "", request: null });
-        case "Failed":
+        case "Answered": {
+          const result = finish(
+            model.pending,
+            message,
+            model.editor,
+            !message.day || (!!day && day.sequence >= message.day.sequence),
+          );
+
+          if (!result) return model;
+
+          if (!result.owns) return $.evolve({ pending: result.pending });
+
           return $.evolve({
-            saving: false,
+            pending: result.pending,
             error: message.error,
-            request: message.unconfirmed ? model.request : null,
+            dialog: message.outcome === "accepted" ? null : model.dialog,
           });
+        }
+
         case "DismissedError":
           return $.evolve({ error: "" }).send(Cooking, dispatchCooking(CookAction.DismissedError({ date })));
         case "Requested":
@@ -430,7 +498,8 @@ const Agenda = Html.component({
       const { date, meals } = h.props;
       const cooking = h.reads.cooking;
       const result = h.queries.day;
-      const saved = savedDay(result);
+      const saved = savedDay(result, model.pending);
+      const saving = savingForm(model.pending);
 
       const planned = meals
         .filter((meal) => meal.date === date && listable(meal))
@@ -563,14 +632,14 @@ const Agenda = Html.component({
                   h.div.class("agenda-pair").children(
                     h.button
                       .class("primary")
-                      .disabled(model.saving || chosen.length === 0)
+                      .disabled(saving || chosen.length === 0)
                       .on("click", () =>
                         Message.SubmittedSetup({
                           requestId: crypto.randomUUID(),
                           timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
                         }),
                       )
-                      .children(model.saving ? "Saving…" : "Start cooking agenda"),
+                      .children(saving ? "Saving…" : "Start cooking agenda"),
                   ),
                 ),
           );
@@ -795,9 +864,9 @@ const Agenda = Html.component({
                 planned.length > 0
                   ? h.button
                       .class("secondary small-button")
-                      .disabled(model.saving)
+                      .disabled(saving)
                       .on("click", () => Message.Reconciled({ requestId: crypto.randomUUID() }))
-                      .children(model.saving ? "Updating…" : "Update agenda")
+                      .children(saving ? "Updating…" : "Update agenda")
                   : h.p("Nothing on this agenda is planned for this day any more."),
               ),
           h.nav
@@ -984,9 +1053,9 @@ const Agenda = Html.component({
                 h.div.class("agenda-pair").children(
                   h.button
                     .class("primary")
-                    .disabled(model.saving || dialog.serveAt === serving.serveAt)
+                    .disabled(saving || dialog.serveAt === serving.serveAt)
                     .on("click", () => Message.SubmittedServe({ requestId: crypto.randomUUID() }))
-                    .children(model.saving ? "Updating…" : "Update agenda"),
+                    .children(saving ? "Updating…" : "Update agenda"),
                   h.button.class("text-button").on("click", Message.ClosedDialog()).children("Cancel"),
                 ),
               ),

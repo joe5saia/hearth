@@ -61,3 +61,48 @@ export function reconcile<J, R extends Answer>(
 
   return { pending: remaining, retired };
 }
+
+/** The local operation changes on every attempt. Only the server identity can be reused. */
+export const formJob = <O extends Schema.Top, P extends Schema.Top, I extends Schema.Top>(
+  owner: O,
+  proposal: P,
+  identity: I,
+) => Schema.Struct({ operationId: Schema.String, owner, proposal, identity });
+
+/** A draft's attempt can fail without making it safe to issue a different write under its identity. */
+export const FormAnswer = Schema.Struct({
+  operationId: Schema.String,
+  outcome: Outcome,
+  error: Schema.String,
+});
+
+/** A form has one slot, independent of every other form and both optimistic queues. */
+export const savingForm = (slot: Work<Job, Answer> | null) => !!slot && slot.receipt?.outcome !== "unknown";
+
+/** A retry resends the original identity only for the same owner's unconfirmed proposal. */
+export function submit<O, P, I>(
+  slot: Work<Job & { readonly proposal: unknown; readonly identity: I }, Answer> | null,
+  owner: O,
+  proposal: P,
+  identity: I,
+) {
+  if (savingForm(slot)) return;
+  const retry = slot && owns(slot.job, owner) && Equal.equals(slot.job.proposal, proposal);
+
+  return review(owner, { proposal, identity: retry ? slot.job.identity : identity });
+}
+
+/** Keep only unresolved retries or acknowledgements still awaiting their covering read. */
+export function finish<J extends Job, R extends Answer>(
+  slot: Work<J, R> | null,
+  receipt: NoInfer<R>,
+  current: J["owner"],
+  covered = true,
+) {
+  if (!slot) return;
+  const result = settle([slot], receipt, current, () => receipt.outcome === "accepted" && covered);
+
+  if (!result) return;
+
+  return { job: result.job, owns: result.owns, pending: result.pending[0] ?? null };
+}

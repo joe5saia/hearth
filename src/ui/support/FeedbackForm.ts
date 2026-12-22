@@ -1,14 +1,14 @@
 import { Effect, Option, Schema } from "effect";
 import { Command, Component, UiSchema } from "effect/ui";
 import { Html, HtmlCommand } from "effect/ui/html";
+import { ApiError, writeUnconfirmed } from "../../api";
 import { browserEvent, browserResponse } from "../../browser-observability";
 import { FeedbackDraftSchema, FeedbackInputSchema, type FeedbackDraft } from "../../feedback-contract";
 import { icon } from "../../icons";
 import { Action, type Builder, type State } from "../State";
+import { finish, FormAnswer, formJob, savingForm, submit, work } from "../Settlement";
 
 const draftKey = "hearth-feedback-draft";
-
-const attemptKey = "hearth-feedback-attempt";
 
 const field = Html.ref("Feedback.request", "textarea");
 
@@ -17,21 +17,23 @@ const context = FeedbackDraftSchema.fields.context;
 // Unlike a restored or submitted ticket, the field being edited can be empty.
 const draft = Schema.Struct({ ...FeedbackDraftSchema.fields, request: Schema.String });
 
+const { id, clientSubmittedAt, ...content } = FeedbackInputSchema.fields;
+
+const submission = formJob(id, Schema.Struct(content), Schema.Struct({ id, clientSubmittedAt }));
+
 const Model = Schema.Struct({
   ticket: Schema.NullOr(draft),
-  attempted: Schema.Boolean,
-  busy: Schema.Boolean,
+  pending: Schema.NullOr(work(submission, FormAnswer)),
   sent: Schema.Boolean,
   error: Schema.String,
 });
 
 const Message = UiSchema.TaggedEnum({
-  Loaded: { ticket: draft, attempted: Schema.Boolean },
+  Loaded: { ticket: draft },
   Edited: { request: Schema.String },
   PressedEnter: {},
   Submitted: {},
-  Failed: { ticket: FeedbackInputSchema, error: Schema.String },
-  Sent: {},
+  Answered: FormAnswer.fields,
   StartedNew: {},
   Closed: {},
 });
@@ -51,7 +53,8 @@ function persist(ticket: FeedbackDraft) {
   stored((storage) => storage.setItem(draftKey, JSON.stringify(ticket)));
 }
 
-const Load = Command.make(
+/** Restore a tab's ticket or explicitly start another one. */
+export const Load = Command.make(
   "Feedback/Load",
   { args: { context, fresh: Schema.Boolean } },
   ({ context, fresh }) =>
@@ -59,42 +62,35 @@ const Load = Command.make(
       if (!fresh) {
         const saved = readDraft(stored((storage) => storage.getItem(draftKey)));
 
-        if (Option.isSome(saved))
-          return Message.Loaded({
-            ticket: saved.value,
-            attempted: stored((storage) => storage.getItem(attemptKey)) === saved.value.id,
-          });
+        if (Option.isSome(saved)) return Message.Loaded({ ticket: saved.value });
       }
 
       const ticket: FeedbackDraft = { schemaVersion: 2, id: crypto.randomUUID(), request: "", context };
 
-      if (fresh) {
-        persist(ticket);
-        stored((storage) => storage.removeItem(attemptKey));
-      }
+      if (fresh) persist(ticket);
 
-      return Message.Loaded({ ticket, attempted: false });
+      return Message.Loaded({ ticket });
     }),
 );
 
-const Save = Command.make("Feedback/Save", { args: { ticket: draft } }, ({ ticket }) =>
+/** Keep an editable draft across dismissal. */
+export const Save = Command.make("Feedback/Save", { args: { ticket: draft } }, ({ ticket }) =>
   Effect.sync(() => persist(ticket)).pipe(Effect.as(Component.noop)),
 );
 
-class Submit extends Command.Service<Submit>()("Feedback/Submit", {
-  args: { ticket: draft },
+/** A retry carries the same ticket ID, original timestamp and page context. */
+export class Submit extends Command.Service<Submit>()("Feedback/Submit", {
+  args: submission,
   success: Message,
 }) {
+  /** Only a matching queue receipt releases the persisted draft. */
   static readonly layer = this.toLayer(
-    Effect.succeed(({ ticket }) =>
+    Effect.succeed(({ operationId, proposal, identity }) =>
       Effect.gen(function* () {
-        const submission = {
-          ...ticket,
-          clientSubmittedAt: ticket.clientSubmittedAt ?? new Date().toISOString(),
-        };
+        const ticket = { ...proposal, ...identity };
 
-        persist(submission);
-        stored((storage) => storage.setItem(attemptKey, ticket.id));
+        // A single tab-local write freezes both the content and the first attempt across reload.
+        persist(ticket);
 
         const started = performance.now();
         const request = { operation: "feedback", method: "POST", relatedOperationId: ticket.id } as const;
@@ -104,7 +100,7 @@ class Submit extends Command.Service<Submit>()("Feedback/Submit", {
           const response = await fetch("/api/feedback", {
             method: "POST",
             headers: { "Content-Type": "application/json", "X-Hearth-Operation-Id": ticket.id },
-            body: JSON.stringify(submission),
+            body: JSON.stringify(ticket),
             signal: AbortSignal.timeout(15000),
           });
 
@@ -122,22 +118,31 @@ class Submit extends Command.Service<Submit>()("Feedback/Submit", {
           if (!response.ok) {
             const failure = Schema.decodeUnknownOption(Schema.Struct({ error: Schema.String }))(body);
 
-            if (Option.isSome(failure))
-              return Message.Failed({ ticket: submission, error: failure.value.error });
+            if (Option.isSome(failure)) {
+              const error = new ApiError({ status: response.status, message: failure.value.error });
+
+              return Message.Answered({
+                operationId,
+                outcome: writeUnconfirmed(error) ? "unknown" : "rejected",
+                error: error.message,
+              });
+            }
           } else if (
             Schema.is(Schema.Struct({ id: Schema.Literal(ticket.id), status: Schema.Literal("queued") }))(
               body,
             )
           ) {
             stored((storage) => {
+              const current = readDraft(storage.getItem(draftKey));
+
+              if (Option.isNone(current) || current.value.id !== ticket.id) return;
               storage.removeItem(draftKey);
-              storage.removeItem(attemptKey);
             });
 
-            return Message.Sent();
+            return Message.Answered({ operationId, outcome: "accepted", error: "" });
           }
 
-          return unconfirmed(submission);
+          return unconfirmed(operationId);
         }).pipe(
           Effect.orElseSucceed(() => {
             if (!received)
@@ -147,7 +152,7 @@ class Submit extends Command.Service<Submit>()("Feedback/Submit", {
                 durationMs: performance.now() - started,
               });
 
-            return unconfirmed(submission);
+            return unconfirmed(operationId);
           }),
         );
       }),
@@ -155,11 +160,16 @@ class Submit extends Command.Service<Submit>()("Feedback/Submit", {
   );
 }
 
-function unconfirmed(ticket: typeof FeedbackInputSchema.Type) {
-  return Message.Failed({ ticket, error: "We couldn’t confirm delivery. Retry safely with this draft." });
+function unconfirmed(operationId: string) {
+  return Message.Answered({
+    operationId,
+    outcome: "unknown",
+    error: "We couldn’t confirm delivery. Retry safely with this draft.",
+  });
 }
 
-const Feedback = Html.component({
+/** The mounted ticket owns its draft even when a previous request is still in flight. */
+export const Feedback = Html.component({
   name: "Feedback",
   props: Schema.Struct({ context }),
   model: Model,
@@ -169,36 +179,60 @@ const Feedback = Html.component({
 })
   .make({
     init: ($) =>
-      $.set({ ticket: null, attempted: false, busy: false, sent: false, error: "" }).run(
+      $.set({ ticket: null, pending: null, sent: false, error: "" }).run(
         Load.make({ context: $.props.context, fresh: false }),
       ),
     update: {
-      Loaded: ($, { ticket, attempted }) => {
-        const next = $.evolve({ ticket, attempted, error: "" });
+      Loaded: ($, { ticket }) => {
+        const next = $.evolve({ ticket, pending: null, sent: false, error: "" });
 
         return $.model.ticket ? next : next.run(HtmlCommand.focus(field, () => Component.noop));
       },
       Edited: ($, { request }) => {
-        if (!$.model.ticket || $.model.attempted) return $.model;
+        if (!$.model.ticket || $.model.ticket.clientSubmittedAt) return $.model;
         const ticket = { ...$.model.ticket, request };
 
         return $.evolve({ ticket }).run(Save.make({ ticket }));
       },
       PressedEnter: ($) => $.run(HtmlCommand.requestSubmit(field, () => Component.noop)),
       Submitted: ($) => {
-        const { ticket, busy, sent } = $.model;
+        const { ticket, pending, sent } = $.model;
 
-        if (!ticket?.request.trim() || busy || sent) return $.model;
+        if (!ticket?.request.trim() || sent) return $.model;
+        const { id, clientSubmittedAt, ...proposal } = ticket;
 
-        return $.evolve({ attempted: true, busy: true, error: "" }).run(Submit.make({ ticket }));
+        const job = submit(pending, id, proposal, {
+          id,
+          clientSubmittedAt: clientSubmittedAt ?? new Date().toISOString(),
+        });
+
+        if (!job) return $.model;
+
+        return $.evolve({
+          ticket: { ...job.proposal, ...job.identity },
+          pending: { job },
+          error: "",
+        }).run(Submit.make(job));
       },
-      Failed: ($, { ticket, error }) => $.evolve({ ticket, error, busy: false }),
-      Sent: ($) => $.evolve({ sent: true, busy: false }),
+      Answered: ($, answer) => {
+        if (!$.model.ticket) return $.model;
+        const result = finish($.model.pending, answer, $.model.ticket.id);
+
+        if (!result || !result.owns) return $.model;
+
+        return $.evolve({
+          pending: result.pending,
+          error: answer.error,
+          sent: answer.outcome === "accepted",
+        });
+      },
       StartedNew: ($) => $.run(Load.make({ context: $.props.context, fresh: true })),
       Closed: ($) => $.emit(Action.Closed()),
     },
-    view: (h, { ticket, attempted, busy, sent, error }) => {
+    view: (h, { ticket, pending, sent, error }) => {
       if (!ticket) return h.text("");
+      const busy = savingForm(pending);
+      const attempted = !!ticket.clientSubmittedAt;
 
       if (sent)
         return h.div

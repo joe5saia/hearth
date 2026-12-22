@@ -1,6 +1,25 @@
+import { Schema } from "effect";
 import type { Command } from "effect/ui";
 import type { Story } from "effect/ui/testing";
 import { expect } from "vitest";
+
+/** Read the attempt from the issued form Command, never from the component's private slot. */
+export const attempt = Schema.decodeUnknownSync(
+  Schema.Struct({
+    operationId: Schema.String,
+    proposal: Schema.Unknown,
+    identity: Schema.Unknown,
+  }),
+);
+
+/** A lost answer allows a new local attempt but never another durable write. */
+export function expectRetry(original: ReturnType<typeof attempt>, next: ReturnType<typeof attempt>) {
+  expect(next.operationId).not.toBe(original.operationId);
+  expect(next.identity).toEqual(original.identity);
+  expect(next.proposal).toEqual(original.proposal);
+
+  return next.operationId;
+}
 
 /** Hold the actual issued Command across competing steps. Count writes, not transport retries or reads. */
 export function freezeSave<D extends Command.Definition.Any & { readonly key: string }>(

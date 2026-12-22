@@ -1,6 +1,8 @@
+import { Schema } from "effect";
 import { Story } from "effect/ui/testing";
-import { it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { TicketDetail } from "../../tickets-contract";
+import { attempt, expectRetry, freezeSave } from "../saveRace";
 
 vi.stubGlobal("location", new URL("http://localhost/?device=desktop"));
 
@@ -17,30 +19,72 @@ const ticket: TicketDetail = {
   changes: [],
 };
 
-const sending = () =>
-  Story.start(Conversations, { touch: false })
-    .loaded("tickets", [ticket])
-    .send({ _tag: "Opened", ticketId: ticket.ticketId })
-    .loaded("detail", ticket)
-    .send({ _tag: "Edited", draft: "Plan soup" })
-    .send({ _tag: "Submitted" })
-    .keepPending(Send);
+function sending(ticketId: string | null) {
+  const s = Story.start(Conversations, { touch: false }).loaded("tickets", [ticket]);
 
-it("keeps the next reply when the submitted one arrives", () => {
-  sending()
-    .send({ _tag: "Edited", draft: "Add bread" })
-    .resolve(Send, { _tag: "Sent", generation: 1, detail: ticket })
-    .waitExpired(Send)
-    .send({ _tag: "Submitted" })
-    .expectHas(Send.make({ ticketId: ticket.ticketId, text: "Add bread", retry: null, generation: 2 }));
-});
+  if (ticketId) s.send({ _tag: "Opened", ticketId }).loaded("detail", ticket);
 
-it("leaves another conversation's draft alone when the reply arrives", () => {
-  sending()
-    .send({ _tag: "Opened", ticketId: null })
-    .send({ _tag: "Edited", draft: "Plan lunch" })
-    .resolve(Send, { _tag: "Sent", generation: 1, detail: ticket })
-    .waitExpired(Send)
-    .send({ _tag: "Submitted" })
-    .expectHas(Send.make({ ticketId: null, text: "Plan lunch", retry: null, generation: 2 }));
+  return s.send({ _tag: "Edited", draft: "Plan soup" }).send({ _tag: "Submitted" });
+}
+
+it.each([null, ticket.ticketId])(
+  "retries one message to %s and keeps a retyped reply through a late answer",
+  (ticketId) => {
+    const s = sending(ticketId);
+    const save = freezeSave(s, Send);
+    const first = attempt(save.original);
+    expect(first.proposal).toEqual({ ticketId, text: "Plan soup" });
+    save.compete(
+      () => s.send({ _tag: "Edited", draft: "Add bread" }),
+      () => s.send({ _tag: "Edited", draft: "Plan soup" }),
+    );
+    save.answer({
+      _tag: "Answered",
+      operationId: first.operationId,
+      outcome: "unknown",
+      error: "Not confirmed",
+    });
+    save.noReplay();
+    s.send({ _tag: "Submitted" });
+    const retry = freezeSave(s, Send);
+    const operationId = expectRetry(first, attempt(retry.original));
+    s.send({ _tag: "Answered", operationId: first.operationId, outcome: "rejected", error: "Old refusal" });
+    s.send({ _tag: "Submitted" });
+    s.send({ _tag: "Edited", draft: "Add butter" });
+    retry.answer({ _tag: "Answered", operationId, outcome: "accepted", error: "" });
+
+    if (!ticketId) s.keepPending("detail");
+    s.send({ _tag: "Submitted" });
+    const next = attempt(freezeSave(s, Send).original);
+    expect(next.identity).not.toEqual(first.identity);
+
+    const { newTicketId } = Schema.decodeUnknownSync(Schema.Struct({ newTicketId: Schema.String }))(
+      first.identity,
+    );
+
+    expect(next.proposal).toEqual({ text: "Add butter", ticketId: ticketId ?? newTicketId });
+  },
+);
+
+it("leaves a reopened conversation's new reply alone when its previous send arrives", () => {
+  const s = sending(ticket.ticketId);
+  const save = freezeSave(s, Send);
+  save.compete(
+    () => s.send({ _tag: "Opened", ticketId: null }).send({ _tag: "Edited", draft: "Plan lunch" }),
+    () =>
+      s
+        .send({ _tag: "Opened", ticketId: ticket.ticketId })
+        .loaded("detail", ticket)
+        .send({ _tag: "Edited", draft: "Plan soup" }),
+  );
+  save.answer({
+    _tag: "Answered",
+    operationId: attempt(save.original).operationId,
+    outcome: "accepted",
+    error: "",
+  });
+  s.send({ _tag: "Submitted" });
+  const next = attempt(freezeSave(s, Send).original);
+  expect(next.proposal).toEqual({ ticketId: ticket.ticketId, text: "Plan soup" });
+  expect(next.identity).not.toEqual(attempt(save.original).identity);
 });
