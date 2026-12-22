@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { Schema } from "effect";
-import { AsyncResult } from "effect/reactivity";
 import { Component } from "effect/ui";
 import { Story } from "effect/ui/testing";
+import { freezeSave } from "./saveRace";
 
 // The telemetry module reads the page address when it loads.
 vi.stubGlobal("location", new URL("http://localhost/?device=desktop"));
@@ -17,6 +17,8 @@ const { emptyHousehold, householdView, Job, Message, RecordSave, Refresh, Write 
   await import("./Household");
 
 const { Action } = await import("./State");
+
+const { shared } = await import("./model");
 
 const { DateSchema, GroceryId } = await import("../domain");
 
@@ -43,7 +45,10 @@ const jobs = (s: Story.Steps<typeof Hearth>) =>
     .filter((run) => run.command.name === "Hearth/Write")
     .map((run) => Schema.decodeUnknownSync(writeArgs)(run.command.args).job);
 
-const receipt = (job: typeof Job.Type, outcome: "accepted" | "rejected") => ({
+const rows = (s: Story.Steps<typeof Hearth>) =>
+  householdView(s.queries.household, shared(s.model).pending).shoppingItems;
+
+const receipt = (job: typeof Job.Type, outcome: "accepted" | "rejected" | "unknown") => ({
   operationId: job.operationId,
   path: "shopping-lists",
   close: false,
@@ -55,6 +60,38 @@ const receipt = (job: typeof Job.Type, outcome: "accepted" | "rejected") => ({
 });
 
 describe("Hearth", () => {
+  it("leaves the reopened meal draft alone when the previous visit's save arrives", () => {
+    const s = start();
+    const route = { ...readRoute("#/plan"), view: "meal" as const };
+
+    const visit = (index: number) =>
+      s
+        .send(Message.Visited({ action: "pop", route: index === 1 ? route : readRoute("#/plan"), index }))
+        .resolve(Measure, undefined);
+
+    const draft = () => shared(s.model).modal;
+    visit(1);
+    const opened = draft();
+
+    if (opened?.kind !== "meal") throw new Error("Expected a meal draft");
+    const meal = { ...opened.meal, note: "Soup" };
+    s.send(dispatch(Action.SubmittedMeal({ meal })));
+    const save = freezeSave(s, Write);
+    const { job } = Schema.decodeUnknownSync(writeArgs)(save.original);
+    expect(job.action).toMatchObject({ meal });
+    save.compete(
+      () => visit(2),
+      () => visit(1),
+    );
+    const reopened = draft();
+    expect(reopened).toMatchObject({ kind: "meal", meal: { note: "" } });
+    expect(reopened).not.toEqual(opened);
+    save.answer(Message.Written({ receipt: { ...receipt(job, "accepted"), close: true } }));
+    s.resolve(RecordSave, undefined);
+    expect(draft()).toEqual(reopened);
+    save.noReplay();
+  });
+
   it("shows a mixed receipt over an older read, beneath later edits, until a covering read", () => {
     const beans = GroceryId.make("beans"),
       oil = GroceryId.make("oil");
@@ -70,7 +107,8 @@ describe("Hearth", () => {
     };
 
     const sources = [{ title: "Stew" }];
-    const snapshot = { ...data, shoppingLists: [list], shoppingItems: [prior] };
+    const neighbor = { ...prior, listId: crypto.randomUUID(), packages: 11 };
+    const snapshot = { ...data, shoppingLists: [list], shoppingItems: [prior, neighbor] };
     const s = start().loaded("household", { data: snapshot, through: 0 }).resolve(Measure, undefined);
     s.send(
       dispatch(
@@ -85,7 +123,8 @@ describe("Hearth", () => {
     )
       .keepPending(Write)
       .resolve(Measure, undefined);
-    const [job] = jobs(s);
+    const save = freezeSave(s, Write);
+    const { job } = Schema.decodeUnknownSync(writeArgs)(save.original);
     const kept = { ...prior, packages: 5 };
     const inserted = { ...prior, groceryId: oil, packages: 1, sources, addedAt: "after" };
 
@@ -98,20 +137,105 @@ describe("Hearth", () => {
     };
 
     const answer = { ...receipt(job, "accepted"), additions };
-    const pending = [{ job, receipt: answer }];
-    const stale = AsyncResult.success({ data: snapshot, through: 0 });
-    expect(householdView(stale, pending).shoppingItems).toEqual([kept, inserted]);
+    expect(rows(s)).toMatchObject([{ packages: 2 }, neighbor, { groceryId: oil }]);
+    save.compete(
+      () => {
+        s.loaded(
+          "household",
+          { data: { ...snapshot, shoppingItems: [kept, neighbor] }, through: 0 },
+          { patched: true },
+        ).resolve(Measure, undefined);
+        expect(rows(s)[0]).toEqual(kept);
+      },
+      () =>
+        s.loaded("household", { data: snapshot, through: 0 }, { patched: true }).resolve(Measure, undefined),
+    );
+    save.answer(Message.Written({ receipt: answer }));
+    s.resolve(RecordSave, undefined);
+    expect(rows(s)).toEqual([kept, neighbor, inserted]);
+    s.loaded("household", { data: snapshot, through: 0 }).resolve(Measure, undefined);
+    s.send(Message.Written({ receipt: receipt(job, "rejected") }));
+    expect(rows(s)).toEqual([kept, neighbor, inserted]);
+    save.noReplay();
     s.send(dispatch(Action.ToggledChecked({ id: beans })));
-    const later = [...pending, { job: jobs(s)[1] }];
-    expect(householdView(stale, later).shoppingItems[0]).toMatchObject({ packages: 5, checked: 1 });
+    s.keepPending(Write).resolve(Measure, undefined);
+    expect(rows(s)).toMatchObject([{ packages: 5, checked: 1 }, neighbor, inserted]);
 
-    const fresh = AsyncResult.success({
-      data: { ...snapshot, shoppingItems: [{ ...prior, packages: 7 }] },
-      through: 1,
-    });
+    s.loaded(
+      "household",
+      {
+        data: { ...snapshot, shoppingItems: [{ ...prior, packages: 7 }, neighbor] },
+        through: 1,
+      },
+      { patched: true },
+    );
 
-    expect(householdView(fresh, later).shoppingItems).toMatchObject([{ packages: 7, checked: 1 }]);
+    expect(rows(s)).toMatchObject([{ packages: 7, checked: 1 }, neighbor]);
   });
+
+  it.each(["unknown", "rejected"] as const)(
+    "reconciles a package change (%s) without resending it",
+    (outcome) => {
+      const id = GroceryId.make("rice");
+
+      const item = {
+        listId: list.id,
+        groceryId: id,
+        packages: 3,
+        checked: 0 as const,
+        checkedAt: null,
+        addedAt: "before",
+        sources: [],
+      };
+
+      const other = { ...item, groceryId: GroceryId.make("milk"), packages: 9 };
+      const s = start();
+
+      const load = (items: (typeof item)[], through = 0, patched = false) =>
+        s
+          .loaded(
+            "household",
+            { data: { ...data, shoppingLists: [list], shoppingItems: items }, through },
+            { patched },
+          )
+          .resolve(Measure, undefined);
+
+      load([item, other]);
+      s.send(
+        dispatch(
+          Action.ChangedPackages({
+            list,
+            id,
+            expectedPackages: 3,
+            packages: 2,
+            operationId: crypto.randomUUID(),
+          }),
+        ),
+      ).resolve(Measure, undefined);
+      const save = freezeSave(s, Write);
+      const { job } = Schema.decodeUnknownSync(writeArgs)(save.original);
+      expect(job).toMatchObject({
+        edit: { listId: list.id, groceryId: id, expectedPackages: 3, packages: 2 },
+      });
+      save.compete(
+        () => {
+          load([other], 0, true);
+          expect(rows(s)).toEqual([other]);
+        },
+        () => load([item, other], 0, true),
+      );
+      expect(rows(s)).toEqual([{ ...item, packages: 2 }, other]);
+      save.answer(Message.Written({ receipt: receipt(job, outcome) }));
+      s.resolve(RecordSave, undefined);
+      s.send(Message.Written({ receipt: receipt(job, "accepted") }));
+      load([item, other]);
+      expect(rows(s)).toEqual([{ ...item, packages: outcome === "unknown" ? 2 : 3 }, other]);
+      s.send(dispatch(Action.Retried())).resolve(Refresh, Component.noop);
+      load([{ ...item, packages: 6 }, other], 1);
+      expect(rows(s)).toEqual([{ ...item, packages: 6 }, other]);
+      save.noReplay();
+    },
+  );
 
   it("reports only the matching operation, even for reversed, duplicate and unrelated receipts", () => {
     const s = start();
