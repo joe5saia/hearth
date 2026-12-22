@@ -2,6 +2,7 @@ import { Equal } from "effect";
 import { Command } from "effect/ui";
 import {
   type Change,
+  covers,
   isShoppingAction,
   type Job,
   type ShoppingAction,
@@ -13,7 +14,8 @@ import {
 import { currentList, type ShoppingEdit } from "./State";
 import { base, go, open, openInitial, refocus, restore } from "./history";
 import { listName } from "./lists/format";
-import { type Next, type Commands, needsRead, saving } from "./model";
+import { type Next, type Commands, editor, needsRead, saving } from "./model";
+import { owns as stillOwns, reconcile, review, settle } from "./Settlement";
 
 type Refreshed = Extract<typeof Message.Type, { _tag: "Refreshed" }>;
 
@@ -194,15 +196,16 @@ export function save(m: Next, commands: Commands, action: typeof Change.Type) {
 
   m.error = "";
 
-  const job: typeof Job.Type = {
-    ...change,
-    operationId: "operationId" in action ? action.operationId : crypto.randomUUID(),
-    sequence: ++m.issued,
-    entry: m.entry,
-    editorGeneration: m.editorGeneration,
-    depth: saving(m).shoppingPending + 1,
-    started: performance.now(),
-  };
+  const job: typeof Job.Type = review(
+    editor(m),
+    {
+      ...change,
+      sequence: ++m.issued,
+      depth: saving(m).shoppingPending + 1,
+      started: performance.now(),
+    },
+    "operationId" in action ? action.operationId : undefined,
+  );
 
   // Writes run one at a time in issue order. A result waits for the household it changed, except a rejection
   // that needs no reread, which is reported and rolled back at once.
@@ -216,10 +219,6 @@ export function save(m: Next, commands: Commands, action: typeof Change.Type) {
     ),
   );
   m.pending = [...m.pending, { job }];
-}
-
-function ownsEditor(m: Next, owner: Pick<Next, "entry" | "editorGeneration">) {
-  return owner.entry === m.entry && owner.editorGeneration === m.editorGeneration;
 }
 
 // An amount and a check on the same grocery are independent writes.
@@ -299,9 +298,8 @@ function reflected(data: Next["data"], job: typeof Job.Type) {
   });
 }
 
-function complete(m: Next, commands: Commands, job: typeof Job.Type, receipt: Receipt) {
+function complete(m: Next, commands: Commands, job: typeof Job.Type, receipt: Receipt, owns: boolean) {
   const { action, operationId } = job;
-  const owns = ownsEditor(m, job);
   const accepted = receipt.outcome === "accepted";
   const ok = accepted || (receipt.outcome === "unknown" && reflected(m.data, job));
 
@@ -356,16 +354,13 @@ function complete(m: Next, commands: Commands, job: typeof Job.Type, receipt: Re
 
 /** Settle one operation exactly once. A failed read keeps its place in issue order, never a replay command. */
 export function written(m: Next, commands: Commands, receipt: Receipt, through: number) {
-  const pending = m.pending.find(({ job }) => job.operationId === receipt.operationId);
+  const result = settle(m.pending, receipt, editor(m), covers(through));
 
-  if (!pending || pending.receipt) return;
-  const { job } = pending;
-  const refreshFailed = receipt.outcome !== "rejected" && through < job.sequence;
-  m.pending = refreshFailed
-    ? m.pending.map((work) => (work === pending ? { job, receipt } : work))
-    : m.pending.filter((work) => work !== pending);
+  if (!result) return;
+  const { job, waiting: refreshFailed, owns } = result;
+  m.pending = result.pending;
 
-  if (!refreshFailed || !needsRead({ job, receipt })) complete(m, commands, job, receipt);
+  if (!refreshFailed || !needsRead({ job, receipt })) complete(m, commands, job, receipt, owns);
   commands.push(RecordSave.make({ job, receipt, refreshFailed }).pipe(Command.asNoop));
 }
 
@@ -374,13 +369,15 @@ export function loaded(m: Next, commands: Commands, through: number) {
   if (!m.loaded) openInitial(m, commands);
   m.loaded = true;
 
-  for (const work of m.pending) {
+  const { pending, retired } = reconcile(m.pending, covers(through));
+
+  for (const work of retired) {
     const { job, receipt } = work;
 
-    if (receipt && job.sequence <= through && needsRead(work)) complete(m, commands, job, receipt);
+    if (needsRead(work)) complete(m, commands, job, receipt, stillOwns(job, editor(m)));
   }
 
-  m.pending = m.pending.filter(({ job, receipt }) => !receipt || job.sequence > through);
+  m.pending = pending;
 }
 
 /** A failed read during a save is reported with the save; a failed read keeps an error already shown. */
@@ -398,7 +395,7 @@ export function refreshed(m: Next, { resume, recovery }: Refreshed, ok: boolean)
   if (!recovery || m.recovery?.operationId !== recovery.operationId) return;
   m.recovery = null;
 
-  if (!ownsEditor(m, recovery)) return;
+  if (!stillOwns(recovery, editor(m))) return;
 
   if (recovery.id) {
     const grocery = ok ? m.data.groceries.find((item) => item.id === recovery.id) : undefined;

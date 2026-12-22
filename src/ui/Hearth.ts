@@ -10,7 +10,8 @@ import { failed, loaded, openList, refresh, refreshed, save, written } from "./S
 import { type Action, currentList, LocationState, State } from "./State";
 import { Capture } from "./feedback";
 import { base, close, go, open, restore } from "./history";
-import { type Commands, Model, type Next, saving, shared } from "./model";
+import { type Commands, editor, Model, type Next, saving, shared } from "./model";
+import { review } from "./Settlement";
 import { resolveModal } from "./resolve";
 
 /** Wraps the page event for delivery to the provider, keeping internal responses private. */
@@ -85,12 +86,11 @@ function act(m: Next, commands: Commands, a: Action) {
       return openList(m, commands, a.id);
     case "RecoveredGrocery":
     case "Recovered":
-      m.recovery = {
-        operationId: a._tag === "RecoveredGrocery" ? a.operationId : crypto.randomUUID(),
-        entry: m.entry,
-        editorGeneration: m.editorGeneration,
-        id: a._tag === "RecoveredGrocery" ? a.id : undefined,
-      };
+      m.recovery = review(
+        editor(m),
+        { id: a._tag === "RecoveredGrocery" ? a.id : undefined },
+        a._tag === "RecoveredGrocery" ? a.operationId : undefined,
+      );
 
       return refresh(commands, { recovery: m.recovery });
     default:

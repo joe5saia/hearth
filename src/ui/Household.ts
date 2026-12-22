@@ -17,6 +17,7 @@ import {
 } from "../domain";
 import { BadRequestFailure, ShoppingAdditionResultSchema } from "../household-api";
 import { applyShoppingEdit } from "./Optimistic";
+import { Outcome, work } from "./Settlement";
 import { Action, LocationState, OperationId, ShoppingEdit, type State } from "./State";
 import { listName } from "./lists/format";
 
@@ -61,11 +62,15 @@ export const Change = Schema.Union([ShoppingAction, Mutation]).pipe(Schema.toTag
 /** Shopping taps are written as optimistic edits; every other change is a plain mutation. */
 export const isShoppingAction = Change.isAnyOf(ShoppingAction.discriminants);
 
-const queued = {
-  operationId: OperationId,
-  sequence: Schema.Number,
+const Editor = Schema.Struct({
   entry: Schema.Number,
   editorGeneration: Schema.Number,
+});
+
+const queued = {
+  operationId: OperationId,
+  owner: Editor,
+  sequence: Schema.Number,
   depth: Schema.Number,
   started: Schema.Number,
 };
@@ -91,7 +96,7 @@ const receipt = Schema.Struct({
   toast: Schema.String,
   dequeued: Schema.Number,
   written: Schema.Number,
-  outcome: Schema.Literals(["accepted", "rejected", "unknown"]),
+  outcome: Outcome,
   status: Schema.optional(Schema.Number),
   error: Schema.String,
   report: Schema.optional(MatchReportSchema),
@@ -100,13 +105,15 @@ const receipt = Schema.Struct({
 });
 
 /** A receipt stays with its job only while a fresh household is still due. */
-export const Pending = Schema.Struct({ job: Job, receipt: Schema.optionalKey(receipt) });
+export const Pending = work(Job, receipt);
+
+/** A GET covers only the writes already answered when it began, even on the render before Loaded. */
+export const covers = (through: number) => (job: typeof Job.Type) => job.sequence <= through;
 
 /** A draft replacement belongs to the editor that requested it, even across navigation. */
 export const Recovery = Schema.Struct({
   operationId: OperationId,
-  entry: Schema.Number,
-  editorGeneration: Schema.Number,
+  owner: Editor,
   id: Schema.optional(Schema.String),
 });
 
@@ -154,10 +161,11 @@ export function householdView(
 
   if (!snapshot) return emptyHousehold;
   const { data, through } = snapshot;
+  const covered = covers(through);
   let view = data;
 
   for (const { job, receipt } of pending) {
-    if (job.sequence <= through) continue;
+    if (covered(job)) continue;
 
     if ("edit" in job) view = applyShoppingEdit(view, job.edit, receipt?.additions);
     else if (receipt?.catalogOnly) {

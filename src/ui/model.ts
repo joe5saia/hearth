@@ -20,8 +20,10 @@ export const Model = Schema.Struct({
   recovery: Schema.NullOr(Recovery),
 });
 
-// A closing form and an optimistic shopping edit can finish on acknowledgement alone. Other editors need
-// the new record or revision. An unknown write always needs a read before the editor can submit again.
+/** A new visit or a replacement dialog owns a different draft even at the same address. */
+export const editor = ({ entry, editorGeneration }: typeof Model.Type) => ({ entry, editorGeneration });
+
+/** Editors that need a saved revision, and all unknown writes, stay blocked until read-back. */
 export function needsRead({ job, receipt }: typeof Pending.Type) {
   return !!receipt && (receipt.outcome === "unknown" || (!receipt.close && !("edit" in job)));
 }

@@ -6,6 +6,7 @@ import { explained, HouseholdClient, writeUnconfirmed } from "../api";
 import { CookingActionSchema, stepsOf, type CookingDay } from "../cooking-contract";
 import { DateSchema } from "../domain";
 import { HouseholdApi } from "../household-api";
+import { Outcome, reconcile, review, settle, work } from "./Settlement";
 import { Alarm } from "./timers/provider";
 
 const storageKey = "hearth-cooking-day-v1";
@@ -50,14 +51,16 @@ export const WorkSnapshot = Schema.Struct({
   timers: Schema.Array(LinkedTimerSchema),
 });
 
-const Pending = Schema.Struct({
-  requestId: Schema.String,
+const TaskJob = Schema.Struct({
+  operationId: Schema.String,
+  owner: DateSchema,
   ...Target.fields,
   name: Schema.String,
   action: CookingActionSchema,
   at: Schema.Number,
-  state: Schema.Literals(["sending", "uncertain"]),
 });
+
+const Pending = work(TaskJob, Schema.Struct({ operationId: Schema.String, outcome: Outcome }));
 
 // An empty owner list still follows another cook's timer, silently.
 const Followed = Schema.Struct({
@@ -123,7 +126,8 @@ function readOwners(): (typeof Stored.Type)["days"] {
   return stored.date === null ? [] : [{ date: stored.date, own: stored.own }];
 }
 
-const Restore = Command.make("Cooking/Restore", {}, () =>
+/** Restores timer ownership without replacing a day already in use. */
+export const Restore = Command.make("Cooking/Restore", {}, () =>
   Effect.sync(() => {
     try {
       return Message.Restored({ days: readOwners() });
@@ -134,7 +138,8 @@ const Restore = Command.make("Cooking/Restore", {}, () =>
   }),
 );
 
-const Remember = Command.make(
+/** Persists changed timer owners, preserving unrelated days. */
+export const Remember = Command.make(
   "Cooking/Remember",
   { args: { ...Stored.fields, removed: Schema.Array(DateSchema) } },
   ({ days, removed }) =>
@@ -158,23 +163,19 @@ const Remember = Command.make(
  * Changes to one day are sent in the order they were tapped: a quick check, undo and check again would
  * otherwise race, and the server would keep whichever arrived last.
  */
-class UpdateTask extends Command.Service<UpdateTask>()("Cooking/UpdateTask", {
-  args: {
-    date: DateSchema,
-    ...Target.fields,
-    requestId: Schema.String,
-    action: CookingActionSchema,
-  },
+export class UpdateTask extends Command.Service<UpdateTask>()("Cooking/UpdateTask", {
+  args: TaskJob,
   success: Message,
   mode: "queue",
-  group: ["date"],
-  invalidates: ({ date }) => [GetCookingDay.entry({ date })],
+  group: ["owner"],
+  invalidates: ({ owner }) => [GetCookingDay.entry({ date: owner })],
 }) {
+  /** Only transport retries of this exact proposal may reuse its durable ID. */
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const { cooking } = yield* HouseholdClient;
 
-      return ({ date, taskId, mealId, requestId, action }) =>
+      return ({ owner: date, taskId, mealId, operationId: requestId, action }) =>
         explained(
           cooking.updateCookingTask({ params: { date, taskId }, payload: { requestId, mealId, action } }),
         ).pipe(
@@ -223,7 +224,7 @@ function workOf({ date, confirmed, pending }: Day) {
   const checked = new Map(confirmed?.checked.map(({ taskId, mealId }) => [taskId, mealId]));
   let list = [...(confirmed?.timers ?? [])];
 
-  for (const change of pending) {
+  for (const { job: change } of pending) {
     const { action } = change;
 
     if (action.type === "complete") checked.set(change.taskId, change.mealId);
@@ -232,7 +233,7 @@ function workOf({ date, confirmed, pending }: Day) {
     } else if (action.type === "startTimer") {
       if (action.minutes && !list.some((t) => t.taskId === change.taskId))
         list.push({
-          id: change.requestId,
+          id: change.operationId,
           date,
           taskId: change.taskId,
           mealId: change.mealId,
@@ -277,7 +278,7 @@ export function agendaWork({ days }: typeof Model.Type, saved: CookingDay) {
       current.confirmed && current.confirmed.sequence >= saved.sequence
         ? current.confirmed
         : snapshotOf(saved),
-    pending: current.pending.filter(belongs),
+    pending: current.pending.filter(({ job }) => belongs(job)),
   });
 
   const day: CookingDay = {
@@ -298,32 +299,19 @@ function changeDay(days: readonly Day[], date: Day["date"], change: (day: Day) =
   return current ? days.map((day) => (day === current ? next : day)) : [...days, next];
 }
 
-// A late answer retires its own request without replacing a newer snapshot. The queue orders saves
-// by date, and invalidation restarts any GET in flight before the write finished. Either the next
-// such read or a later save covers prior uncertain edits. Mounting an agenda can replay cached data.
-function settle(
-  day: Day,
-  result:
-    | Extract<typeof Message.Type, { _tag: "Saved" | "Refused" }>
-    | { _tag: "Read" | "Synced"; snapshot: typeof WorkSnapshot.Type },
-): Day {
-  const snapshot = result._tag === "Refused" ? null : result.snapshot;
+// Invalidation restarts an in-flight GET. A completed poll covers all prior uncertainty on its own
+// date, a queued save covers only earlier taps, and a cached agenda on mount covers none.
+function progress(day: Day, snapshot: Day["confirmed"], before: number): Day {
   const fresh = snapshot && snapshot.sequence >= (day.confirmed?.sequence ?? 0);
   const confirmed = fresh ? snapshot : day.confirmed;
-  const reconciles = fresh && result._tag !== "Synced";
-
-  const pending = day.pending.filter(
-    (change) =>
-      !("requestId" in result && change.requestId === result.requestId) &&
-      !(reconciles && change.state === "uncertain"),
-  );
+  const { pending } = fresh ? reconcile(day.pending, (_, index) => index < before) : day;
 
   const own = day.own.filter(
     (id) =>
-      confirmed?.timers.some((timer) => timer.id === id) || pending.some((change) => change.requestId === id),
+      confirmed?.timers.some((timer) => timer.id === id) || pending.some(({ job }) => job.operationId === id),
   );
 
-  return { ...day, confirmed, pending, own, error: result._tag === "Refused" ? result.error : day.error };
+  return { ...day, confirmed, pending, own };
 }
 
 const tick = () => Message.Ticked({ now: Date.now() });
@@ -397,23 +385,42 @@ export const Cooking = Component.define({
         return update(
           message.changes.reduce<readonly Day[]>(
             (days, { date, snapshot }) =>
-              changeDay(days, date, (day) => settle(day, { _tag: "Read", snapshot })),
+              changeDay(days, date, (day) => progress(day, snapshot, day.pending.length)),
             model.days,
           ),
         );
       case "Saved":
       case "Refused":
-        return update(changeDay(model.days, message.date, (day) => settle(day, message)));
       case "Unanswered":
         return update(
-          changeDay(model.days, message.date, (day) => ({
-            ...day,
-            pending: day.pending.map((change) =>
-              change.requestId === message.requestId ? { ...change, state: "uncertain" } : change,
-            ),
-            error:
-              "That change couldn’t be confirmed. Check the connection and the agenda before making it again.",
-          })),
+          model.days.map((day) => {
+            if (day.date !== message.date) return day;
+
+            const outcome =
+              message._tag === "Saved" ? "accepted" : message._tag === "Refused" ? "rejected" : "unknown";
+
+            const result = settle(
+              day.pending,
+              { operationId: message.requestId, outcome },
+              day.date,
+              () => message._tag === "Saved",
+            );
+
+            if (!result) return day;
+
+            const error =
+              message._tag === "Unanswered"
+                ? "That change couldn’t be confirmed. Check the connection and the agenda before making it again."
+                : message._tag === "Refused"
+                  ? message.error
+                  : day.error;
+
+            return progress(
+              { ...day, pending: result.pending, error },
+              message._tag === "Saved" ? message.snapshot : null,
+              result.index,
+            );
+          }),
         );
       case "Dispatched":
         break;
@@ -425,23 +432,19 @@ export const Cooking = Component.define({
       case "DismissedError":
         return update(changeDay(model.days, action.date, (day) => ({ ...day, error: "" })));
       case "Synced":
-        return update(changeDay(model.days, action.date, (day) => settle(day, action)));
+        return update(changeDay(model.days, action.date, (day) => progress(day, action.snapshot, 0)));
       case "Acted": {
         const { date, taskId, mealId, name, requestId, now } = action;
+        const job = review(date, { taskId, mealId, name, action: action.action, at: now }, requestId);
 
         const days = changeDay(model.days, date, (day) => ({
           ...day,
           error: "",
           own: action.action.type === "startTimer" ? [...day.own, requestId] : day.own,
-          pending: [
-            ...day.pending,
-            { requestId, taskId, mealId, name, action: action.action, at: now, state: "sending" },
-          ],
+          pending: [...day.pending, { job }],
         }));
 
-        return update(days, now).run(
-          UpdateTask.make({ date, taskId, mealId, requestId, action: action.action }),
-        );
+        return update(days, now).run(UpdateTask.make(job));
       }
     }
   },
