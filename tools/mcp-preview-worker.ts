@@ -4,6 +4,7 @@ import worker, { type McpEnv } from "../src/mcp-worker";
 import { recipeMcp } from "../src/mcp";
 import { cookingEventsEnabled, deliverEvents } from "../src/events";
 import { observedDelivery } from "../src/observability";
+import { Storage } from "../src/storage";
 
 interface PreviewEnv extends McpEnv {
   AMP_EVAL_PROJECT_ID: string;
@@ -47,7 +48,7 @@ export default {
         return new Response(null, { status: clean ? 204 : 500, headers: { "Cache-Control": "no-store" } });
       }
       // The eval thread may watch a cooking day: its changes go to that thread's own Amp plugin webhook.
-      const delivered = () => ctx.waitUntil(observedDelivery(env, deliverEvents(env)));
+      const delivered = () => ctx.waitUntil(observedDelivery(env, deliverEvents({ ...env, DB: new Storage(env.DB) })));
       const cooking = { principal: `${payload.thread_id} ${payload.sub}`, env, delivered };
       return recipeMcp(env.DB, env.AI, undefined, undefined, ctx, {}, {
         household: true, changed: delivered, ...(cookingEventsEnabled(env) && { cooking }),
